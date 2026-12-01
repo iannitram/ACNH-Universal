@@ -359,7 +359,7 @@ void boot() {
 #else
     constexpr bool kDynamic = false;
 #endif
-    acnh_loader_boot(kDynamic);
+    acnh_loader_boot(kDynamic, kRuntimeAbi);
 }
 
 }  // namespace nx
