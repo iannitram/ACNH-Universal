@@ -87,6 +87,6 @@ It starts the player against the prepared game (`<install>/game` by default) and
 only when both happen. A crash, an early exit or the timeout (default 90 s) exits 1, naming the last stage reached
 (none / nn::init::Start / nnMain / frames) and the last log lines.
 
-The gate needs a prepared game on a machine that holds one; CI only has the synthetic `fake_game`. It puts
+The gate needs a prepared game folder outside the checkout, on a machine that holds one (never in the repo); CI only has the synthetic `fake_game`. It puts
 `NX_DATA_ROOT` in a fresh temporary folder that it removes at the end, so it never touches the owner's saves or
 settings. A batch does not move `main` while the gate fails.

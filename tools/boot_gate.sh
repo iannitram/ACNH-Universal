@@ -162,6 +162,9 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 highest_present() {
     local k=""
@@ -233,6 +236,12 @@ while :; do
         fi
         pid=""
         if [ "$code" -eq 0 ]; then
+            # A clean exit right after the last frame: read the log once more before judging.
+            last_k=$(highest_present)
+            if grep -q 'entering nnMain' "$log" 2>/dev/null && [ "$last_k" -ge "$frames" ]; then
+                echo "boot_gate: ok (nnMain reached, present #$last_k, player exited 0)"
+                exit 0
+            fi
             fail_gate "player exited 0 before the boot gate passed"
         elif [ "$code" -gt 128 ]; then
             sig=$((code - 128))
