@@ -507,7 +507,35 @@ pub fn download_game_from_remote(
     expected_build_id: &str,
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
-    let mut transport = RemoteDownloadTransport::new(remote, format!("acnh-universal-game/{os}"));
+    download_game_from_remote_watched(
+        remote,
+        private_dir,
+        dest,
+        free_bytes,
+        os,
+        expected_build_id,
+        expected_abi,
+        &mut |_, _| true,
+    )
+}
+
+/// [`download_game_from_remote`] reporting `watch(done, total)` bytes as they arrive; `watch`
+/// returning `false` cancels (the partial files stay for a resume).
+#[allow(clippy::too_many_arguments)]
+pub fn download_game_from_remote_watched(
+    remote: Arc<dyn Remote>,
+    private_dir: &Path,
+    dest: &Path,
+    free_bytes: u64,
+    os: &str,
+    expected_build_id: &str,
+    expected_abi: &str,
+    watch: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<std::path::PathBuf> {
+    let mut transport = crate::appgame::Watched::new(
+        RemoteDownloadTransport::new(remote, format!("acnh-universal-game/{os}")),
+        watch,
+    );
     crate::appgame::download(
         private_dir,
         dest,
@@ -531,10 +559,37 @@ pub fn download_game_from_relay(
     expected_build_id: &str,
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
+    download_game_from_relay_watched(
+        relay,
+        private_dir,
+        dest,
+        free_bytes,
+        os,
+        expected_build_id,
+        expected_abi,
+        &mut |_, _| true,
+    )
+}
+
+/// [`download_game_from_relay`] reporting `watch(done, total)` bytes as they arrive; `watch`
+/// returning `false` cancels (the partial files stay for a resume).
+#[allow(clippy::too_many_arguments)]
+pub fn download_game_from_relay_watched(
+    relay: &SaveRelay,
+    private_dir: &Path,
+    dest: &Path,
+    free_bytes: u64,
+    os: &str,
+    expected_build_id: &str,
+    expected_abi: &str,
+    watch: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<std::path::PathBuf> {
     #[cfg(feature = "cloud-stream")]
     if let Some(tokens) = relay.dropbox_tokens() {
-        let mut transport =
-            DropboxStreamTransport::new(tokens, format!("acnh-universal-game/{os}"));
+        let mut transport = crate::appgame::Watched::new(
+            DropboxStreamTransport::new(tokens, format!("acnh-universal-game/{os}")),
+            watch,
+        );
         return crate::appgame::download(
             private_dir,
             dest,
@@ -544,7 +599,7 @@ pub fn download_game_from_relay(
             &mut transport,
         );
     }
-    download_game_from_remote(
+    download_game_from_remote_watched(
         Arc::clone(relay.remote()),
         private_dir,
         dest,
@@ -552,6 +607,7 @@ pub fn download_game_from_relay(
         os,
         expected_build_id,
         expected_abi,
+        watch,
     )
 }
 
