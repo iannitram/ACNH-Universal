@@ -900,6 +900,13 @@ pub fn config_apply() {
             } else {
                 find_val(entries, m.key).unwrap_or("").to_string()
             };
+            // SpeedFix on with no explicit frame rate behaves as if video.frame_rate = 60.
+            // An explicit value (e.g. 30) still wins.
+            let value = if m.key == "video.frame_rate" && value.is_empty() && speedfix_enabled {
+                "60".to_string()
+            } else {
+                value
+            };
             if value.is_empty() {
                 continue;
             }
@@ -1406,6 +1413,44 @@ video.frame_rate = 60
         assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
         assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
         assert_eq!(std::env::var("NX_MODS").unwrap(), "speedfix60");
+    }
+
+    #[test]
+    fn speedfix_on_without_frame_rate_defaults_to_60() {
+        let g = TestGuard::new("speedfix_default60");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+
+        config_load();
+        config_set("mods.speedfix", "1");
+        config_apply();
+
+        assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
+        assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
+        assert_eq!(std::env::var("NX_MODS").unwrap(), "speedfix60");
+    }
+
+    #[test]
+    fn speedfix_on_with_explicit_30_respects_30() {
+        let g = TestGuard::new("speedfix_explicit30");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+
+        config_load();
+        config_set("mods.speedfix", "1");
+        config_set("video.frame_rate", "30");
+        config_apply();
+
+        assert!(std::env::var_os("NX_SPEEDFIX").is_none());
+        assert!(std::env::var_os("NX_PRESENT_INTERVAL").is_none());
+    }
+
+    #[test]
+    fn speedfix_off_without_frame_rate_stays_unset() {
+        let _g = TestGuard::new("speedfix_off_norate");
+
+        config_load();
+        config_apply();
+
+        assert!(std::env::var_os("NX_SPEEDFIX").is_none());
     }
 
     #[test]
