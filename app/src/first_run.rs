@@ -183,11 +183,15 @@ impl FirstRun {
             let final_event = !matches!(event, Event::Stage(_));
             if self.cancelling_build {
                 if final_event {
+                    let pulled = matches!(self.active.as_ref(), Some(Request::Pull(..)));
                     self.cancelling_build = false;
                     self.active = None;
                     self.vm.busy = false;
-                    self.vm.message =
-                        "Setup cancelled. Finished preparation stages are kept.".into();
+                    self.vm.message = if pulled {
+                        "Game download cancelled. Retry to continue where it stopped.".into()
+                    } else {
+                        "Setup cancelled. Finished preparation stages are kept.".into()
+                    };
                     self.vm.step = Step::FindGame;
                     self.vm.focus = 0;
                 }
@@ -359,10 +363,17 @@ fn pull_event(result: Result<Option<String>, String>) -> Event {
 }
 /// Pull the prepared game after the player (M11). `None`: the game is here and the device has
 /// all it needs; `Some(message)`: the hub could not give it, with what to tell the owner.
-fn pull_game(addr: std::net::SocketAddr, dirs: &AppDirs, id: &str, name: &str) -> Option<String> {
+fn pull_game(
+    addr: std::net::SocketAddr,
+    dirs: &AppDirs,
+    id: &str,
+    name: &str,
+    cancelled: &AtomicU8,
+) -> Option<String> {
     let os = Os::current();
     let free = crate::fleet_report::free_bytes(dirs);
-    match hub::pull_hub_prepared_desktop(addr, dirs, id, name, os, free) {
+    let cancel = || cancelled.load(Ordering::SeqCst) != 0;
+    match hub::pull_hub_prepared_desktop(addr, dirs, id, name, os, free, &cancel) {
         Ok(_) => {
             let player = acnh_core::assemble::player(
                 os,
@@ -376,10 +387,20 @@ fn pull_game(addr: std::net::SocketAddr, dirs: &AppDirs, id: &str, name: &str) -
             (!builds.has_game_here(&player))
                 .then(|| "The game from the hub could not be verified on this device.".into())
         }
-        Err(error) if error.to_string().contains("free space") => {
-            Some("There is not enough free space on this device for the game.".into())
+        Err(error) => {
+            let io = matches!(error, acnh_core::Error::Io(_));
+            let text = error.to_string();
+            Some(if text.contains("free space") {
+                "There is not enough free space on this device for the game.".into()
+            } else if text.contains("cancelled") {
+                "Game download cancelled. Retry to continue where it stopped.".into()
+            } else if io || text.contains("prepared data is not available") {
+                "This hub has no prepared game for this device.".into()
+            } else {
+                "The game download from the hub was interrupted. Retry to continue where it stopped."
+                    .into()
+            })
         }
-        Err(_) => Some("This hub has no prepared game for this device.".into()),
     }
 }
 fn run(
@@ -482,8 +503,10 @@ fn run(
                 hub::report_hub_build(addr, dirs, &id, &name, &bundle)?;
                 // The player is in place. The prepared game comes next (M11); a hub with none
                 // for this device leaves the player alone and says so, and the wizard offers
-                // the local preparation instead.
-                Ok(pull_game(addr, dirs, &id, &name))
+                // the local preparation instead. A cancel during the prepared pull keeps its
+                // stage for the retry, so it is armed afresh here.
+                cancelled.store(0, Ordering::SeqCst);
+                Ok(pull_game(addr, dirs, &id, &name, cancelled))
             })()
             .map_err(|e| safe_error(e, &vars.home)),
         ),
