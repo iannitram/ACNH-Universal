@@ -154,10 +154,7 @@ fn a_distance_that_needs_the_high_nibble() {
 #[test]
 fn the_longest_copy_is_273_bytes() {
     // Third byte 0xff: length 0xff + 0x12 = 273.
-    let data = stream(
-        1 + 273,
-        &[Item::Lit(0x5a), Item::Ref(1, 273)],
-    );
+    let data = stream(1 + 273, &[Item::Lit(0x5a), Item::Ref(1, 273)]);
     assert_eq!(decompress(&data).unwrap(), vec![0x5a; 274]);
 }
 
