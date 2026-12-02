@@ -14,6 +14,8 @@ Needs the .NET 10 SDK. The translator's sources (Ryubing, at the commit tools/ve
 the checkout's private/third_party/ryubing when missing, checked against their SHA-256 (RYUBING_SHA256).
 """
 import hashlib
+import http.client
+import time
 import io
 import os
 import re
@@ -43,7 +45,15 @@ def fetch_ryubing(repo):
         sys.exit(f"Ryubing {commit} (tools/versions.env) has no SHA-256 in RYUBING_SHA256 (tools/build_shader_tool.py)")
     url = f"https://codeberg.org/Software_arch/Ryubing/archive/{commit}.tar.gz"
     print("downloading", url, flush=True)
-    data = urllib.request.urlopen(url, timeout=120).read()
+    for attempt in range(3):  # Codeberg times out now and then (a release job failed on it once)
+        try:
+            data = urllib.request.urlopen(url, timeout=120).read()
+            break
+        except (OSError, http.client.HTTPException) as e:  # a timeout, an HTTP error, a download cut short
+            if attempt == 2:
+                raise
+            print(f"{url}: {e}, trying again", flush=True)
+            time.sleep(10 * (attempt + 1))
     got = hashlib.sha256(data).hexdigest()
     if got != want:
         sys.exit(f"{url}: SHA-256 {got}, not the expected {want}: not extracted")
@@ -57,6 +67,35 @@ def fetch_ryubing(repo):
             m.name = parts[1]
             members.append(m)
         t.extractall(dest, members=members, filter="tar")
+
+
+def copy_dotnet_notices(repo, rid, dest):
+    """The licence and third-party notices of .NET's NativeAOT runtime, compiled into the tool: from the NuGet package
+    ILC's response file says it was taken from (microsoft.netcore.app.runtime.nativeaot.<rid>/<version>)."""
+    rsp = os.path.join(repo, "private", "build", "spirv_harness", "obj", "SpirvHarness", "Release", "net10.0", rid,
+                       "native", "spirv_harness.ilc.rsp")
+    packs = set()
+    if os.path.exists(rsp):
+        with open(rsp, encoding="utf-8-sig") as f:
+            packs = set(re.findall(r'^(?:-r|--reference)[: ]"?(.+?[\\/]microsoft\.netcore\.app\.runtime\.nativeaot\.'
+                                   r'[^\\/]+[\\/][^\\/]+)[\\/]', f.read(), re.M | re.I))
+    missing = [] if len(packs) == 1 else [f"one runtime package in {rsp} ({len(packs)} found)"]
+    for pack in packs if not missing else ():
+        for name, to in (("LICENSE.TXT", "LICENSE-dotnet.txt"),
+                         ("THIRD-PARTY-NOTICES.TXT", "THIRD-PARTY-NOTICES-dotnet.txt")):
+            src = os.path.join(pack, name)
+            if os.path.isfile(src):
+                shutil.copyfile(src, os.path.join(dest, to))
+                print("licence of .NET:", src)
+            else:
+                missing.append(src)
+    if not missing:
+        return
+    if rid.startswith("linux"):  # the layout is known there (bionic too)
+        sys.exit("ERROR: .NET's licence texts were not found: " + ", ".join(missing))
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("::warning::the shader tool is packaged without .NET's licence texts")
+    print("WARNING: .NET's licence texts were not found, add them before a release:", ", ".join(missing), flush=True)
 
 
 def main():
@@ -81,6 +120,7 @@ def main():
     exe = "spirv_harness.exe" if rid.startswith("win") else "spirv_harness"
     os.makedirs(dest, exist_ok=True)
     shutil.copy2(os.path.join(out, exe), os.path.join(dest, exe))
+    copy_dotnet_notices(repo, rid, dest)
     print("shader tool:", os.path.join(dest, exe), os.path.getsize(os.path.join(dest, exe)), "bytes")
 
 

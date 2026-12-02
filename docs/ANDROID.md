@@ -1,6 +1,6 @@
 # Android
 
-ACNHRecomp runs on Android phones with a Snapdragon (Adreno 6xx or newer), through Turnip (Mesa's Vulkan driver
+Project Dodo runs on Android phones with a Snapdragon (Adreno 6xx or newer), through Turnip (Mesa's Vulkan driver
 for Adreno, carried inside the app). It was brought up and tuned on a Galaxy S20 FE (Snapdragon 865, Adreno 650):
 on the island the game holds a steady 30 frames a second at 900 rendered rows, upscaled with AMD FSR 1 to the
 2400x1080 screen (the full 20:9 screen, under the camera cutout), with the battery under ~41 °C after 20 minutes.
@@ -18,10 +18,10 @@ XCI are ever used.
 1. With your emulator, extract the ExeFS and the RomFS of your own copy of the game, with update 3.0.3 (Ryujinx:
    right-click the game, *Extract Data* > *ExeFS*, then *RomFS*; yuzu or Eden: *Dump RomFS*, and *Dump ExeFS* in the
    debug settings), into one folder as `exefs/` and `romfs/`; the add-on (Happy Home Paradise), extracted the same
-   way, as `aoc/1/` beside them or picked on the phone.
+   way, as `aoc/1000/` beside them or picked on the phone.
 2. Copy that folder to the phone (about 11 GB; e.g. to `ACNH` on the memory card).
 3. Install `ACNHRecomp-<version>-android.apk` from the
-   [releases](https://github.com/Nycolazs/ACNHRecomp/releases), open **ACNH Recomp**, choose *Choose the game folder*
+   [releases](https://github.com/Nycolazs/ACNHRecomp/releases), open **Project Dodo**, choose *Choose the game folder*
    and pick that folder (the app asks once for access to all files).
 4. The app sees the extracted files and opens *Prepare the game*: their check (version 3.0.3, the RomFS whole, what
    is wrong said there), the game folder it writes (`ACNH Recomp Game` beside the extracted one, another one chosen,
@@ -35,7 +35,7 @@ XCI are ever used.
    into the game. The extracted ExeFS and RomFS are not needed any more (except the `romfs` the game folder itself
    holds, when it is the extracted folder).
 
-**A computer does it much faster**: ACNHRecomp's launcher, or `acnh_prepare GAME --out DIR --platforms
+**A computer does it much faster**: Project Dodo's launcher, or `acnh_prepare GAME --out DIR --platforms
 android-arm64` (prepare/README.md), prepares a folder for Android; copy it to the phone and choose it in step 3.
 Folders ACNHRecomp-Importer prepared for Android (`game/android-arm64/`) are taken as they are.
 
@@ -53,6 +53,9 @@ The rest of this page builds the app and the game folder from this repository in
 - Turnip: `tools/build_turnip.sh` builds it from Mesa's sources (needs Homebrew's `bison`, `flex` and Python 3.10+),
   or take `libvulkan_freedreno.so` from a release of this repository and put it in
   `private/third_party/mesa/build-android/src/freedreno/vulkan/`.
+- libvpx, which decodes the game's movies: `tools/build_libvpx_android.sh` downloads a pinned release and builds its
+  decoders with the NDK (under a minute; needs `curl`, `make` and `perl`). Without it the movies are black, and
+  `tools/build_android.sh` says so.
 - The phone: Android 10 or newer, USB debugging on (Settings > About > tap the build number 7 times, then
   Developer options > USB debugging), connected by USB, `adb devices` listing it. About 11 GB free on the memory card
   or the phone's storage.
@@ -87,7 +90,7 @@ script stops and says so when it is missing (or put a `spirv_harness` built else
 
 ### Opening the app
 
-The first time, **ACNH Recomp** shows its home screen:
+The first time, **Project Dodo** shows its home screen:
 
 - *Download the game from Dropbox*: the prepared game from your own Dropbox, into the app's private storage
   (`<files>/game/`), with nothing of it outside the app (issue #230, #192). The app signs in with save-relay's Dropbox
@@ -152,15 +155,23 @@ install signed in to Dropbox before this, for the download only, is asked to sig
 
 ## Playing
 
-Open **ACNH Recomp** on the phone. The first start takes a minute or two: shaders are prepared once, then kept.
+Open **Project Dodo** on the phone. The first start takes a minute or two: shaders are prepared once, then kept.
 
 - **Touch controls**: the left half of the screen is the stick; A, B, X, Y at the bottom right; L/ZL, R/ZR in the
   top corners; - and + at the top centre with the settings gear between them; a small d-pad bottom left. Slid past
   its ring for a moment, the stick also holds B (run; the ring lights up): *Run with the stick* in Settings >
-  Controls turns that off.
+  Controls turns that off. *Hide the stick at rest* draws it only while a thumb is on it.
+  The *Right stick* (the camera: up looks at the sky) is down and left of the face buttons. It is on by default only
+  where it covers no button and none of the left half; *Edit layout* moves it, and a button it overlaps comes first.
+- **The game's touch screen**: a touch on none of the controls, nor just beside a button, reaches the game as the
+  mouse does on PC: tap the keys of its keyboard, menu items and answers. The left half still starts the stick, so
+  there only a quick tap that does not move reaches the game. *Smaller stick area* (off by default) leaves the stick
+  a smaller part of that half, shaded in *Edit layout*, and lets drags on the rest reach the game. *Touch the game's
+  screen* off: touches away from the controls do nothing.
 - **A controller** (Bluetooth or USB) hides the touch controls by itself while it is connected. The settings can
   also hide them for good. *Confirm / cancel buttons* (Settings > Controls) puts the game's A on its bottom button
-  (Xbox layout), and on the touch controls too.
+  (Xbox layout), and on the touch controls too. The controller vibrates (*Vibration* in Settings > Controls), where
+  Android can drive its motors; the phone itself does not.
 - **Text fields** of the settings (the Online page's address and friend code) bring up the phone's keyboard; what
   is typed also shows at the top of the screen, above it.
 - **Settings**: the gear at the top centre (or Minus + Plus on a controller); drag a finger over a page to scroll
@@ -207,6 +218,11 @@ how warm the phone may get (runtime/src/thermal.cpp):
 Every cap written is put back when the game goes to the background and when it ends (the root shell restores them
 when the app's end of its socket closes: also after a crash or a kill).
 
+### Known limitations
+
+- Very quick taps on lists and confirmations: the game gets an A press for each, one at a time, so some may be merged
+  or come a little late. Tap again once the screen has answered.
+
 ## Measured (Galaxy S20 FE, island)
 
 20 minutes of walking, menus and talking at the game's noon, 900 rows + FSR 1, frame generation off (2026-10-28):
@@ -232,7 +248,12 @@ Benchmarks: `NX_TIME_OFFSET=<seconds>` in `config.txt` moves the game's clock, f
 ## GPU driver
 
 *Settings > Video > GPU driver* (`video.gpu_driver` in `config.ini`, `NX_GPU_DRIVER` in `config.txt`) chooses the
-Vulkan driver; it applies after a restart:
+Vulkan driver; it applies after a restart. If the game ends by itself two starts in a row before it has run for 20
+seconds with another driver (from its first picture), it goes back to the last driver that worked, or to Automatic, and
+says so. Leaving the game or going to another app doesn't count, and neither does `NX_GPU_DRIVER`. A driver that
+shows a wrong picture (black or noise), or fails later, has to be changed by hand; one that ran for those 20 seconds
+counts as working. Android ending
+the game for lack of memory can look like a driver that ends it; the game's own memory limit doesn't count:
 
 - **Automatic** (default): the bundled Turnip on Adreno 6xx/7xx; the phone's own driver on Adreno 8xx (the bundled
   Turnip draws only noise there), on Mali and on Xclipse.
@@ -250,5 +271,8 @@ Vulkan driver; it applies after a restart:
   the extracted `exefs/` and `romfs/` too: pick the folder that has them, or run `tools/push_android.sh` again.
 - **The preparation on the phone stopped**: its screen says why; the whole log is `.import/prepare.log` in the game
   folder (or `Android/data/io.github.acnhrecomp/files/prepare.log`), and `adb logcat -s acnh_prepare` shows it live.
+- **The game freezes and closes with "GPU hang" in `nx.log`**: put `NX_GPU_CHECKPOINTS=1` in `config.txt` (a little
+  slower) and do the same thing again. The `checkpoints:` lines at the end of `nx.log` then say which work the GPU
+  never finished: send that file.
 - **Settings for testing** go in `config.txt` in the data folder, one `NX_...=value` per line (they win over the
   settings screen). E.g. `NX_RENDER_HEIGHT=1080` for native 1080 rows.

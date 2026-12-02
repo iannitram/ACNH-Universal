@@ -26,6 +26,11 @@ while IFS= read -r -d '' f; do
   fi
   case "$lf" in
     *.dat|*.zip|*.7z) echo "BLOCKED (game/derived file type): $f"; bad=1; continue ;;
+    /assets/fonts/*.ttf) continue ;;  # the menus' fonts (Fredoka, Nunito: SIL OFL; Lucide's icons: ISC), docs/UI_DESIGN.md
+  esac
+  case "$lf" in
+    *.nsp|*.xci|*.nca|*.nso|*.npdm|*.keys|*.tik|*.cert|*.spv|*.bin|*.bfsha|*.bntx|*.szs|*.zs|*.sarc|*.bfres|*.ttf|*.otf)
+      echo "BLOCKED (game/derived file type): $f"; bad=1; continue ;;
   esac
   case "$lf" in
     /android/res/mipmap-*/*.png|/android/icon_512.png) continue ;;  # the launcher icon, drawn by tools/make_android_icon.py

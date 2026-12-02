@@ -1,6 +1,15 @@
-# ACNHRecomp
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/logo-dark.svg">
+  <img src="./assets/logo.svg" alt="Project Dodo's logo: a cream dodo on a green tile" height="200">
+</picture>
+
+# Project Dodo — New Horizons Recomp
 
 **A native PC port of Animal Crossing: New Horizons, made by static recompilation.**
+
+</div>
 
 <p align="center">
   <a href="https://discord.gg/VJW9Dtdu7a">
@@ -17,9 +26,9 @@
   </a>
 </p>
 
-ACNHRecomp turns the Switch code of *Animal Crossing: New Horizons* (title ID `01006F8002326000`; version 3.0.3
-recommended, which Nextendo Online needs; 3.0.2, 2.0.7 and 1.0.0 supported) into native code for your computer. It is not an emulator: the game's AArch64 machine code is
-translated ahead of time into C++ and compiled for the host, the system services the game calls are reimplemented
+**Project Dodo** (formerly ACNHRecomp) turns the Switch code of *Animal Crossing: New Horizons* (title ID
+`01006F8002326000`; version 3.0.3 recommended, which Nextendo Online needs; 3.0.2, 2.0.7 and 1.0.0 supported) into
+native code for your computer. It is not an emulator: the game's AArch64 machine code is translated ahead of time into C++ and compiled for the host, the system services the game calls are reimplemented
 natively, and the game's NVN graphics calls are translated to **Vulkan**. It is built on the framework of
 [SuperMarioWonderRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp).
 
@@ -50,7 +59,7 @@ Whether you're playing, helping test builds across different hardware, or follow
 
 ## Support the project
 
-ACNHRecomp and ACNHRecomp-Importer are free and open source, and they will stay that way. They are made in our free
+Project Dodo and ACNHRecomp-Importer are free and open source, and they will stay that way. They are made in our free
 time, and every release, fix and answer on Discord takes many hours. If you enjoy the project and want to help it
 keep going, you can support it:
 
@@ -103,10 +112,12 @@ starring the repository help just as much. Thank you! 💚
   choices take a click; a click while a message waits advances it), and the PC keyboard types names and messages
   wherever the game's text entry is open.
 - **Save management:** import from Switch backups (JKSV, Checkpoint), from emulators (yuzu and its forks,
-  Ryujinx/Ryubing) or from another ACNHRecomp; export in a format JKSV and Checkpoint can restore on a console;
+  Ryujinx/Ryubing) or from another Project Dodo; export in a format JKSV and Checkpoint can restore on a console;
   automatic backups.
-- **Mod management (launcher):** import RomFS LayeredFS mod folders or zips, toggle them on or off, reorder
-  priority, open a mod's folder, or delete it (ExeFS / Skyline plugins are not loaded).
+- **Mod management (launcher):** import RomFS LayeredFS mod folders or zips and NookKit JSON patch mods, toggle them
+  on or off, reorder priority, rename, open a mod's folder, or delete it (ExeFS / Skyline plugins are not loaded).
+- **NookKit JSON patch mods:** Message, Bcsv and Pack patches are applied to the game's files in memory when it
+  starts; the files on disk are never changed.
 - **All 14 game languages**, plus Brazilian Portuguese through a fan translation you install yourself, loaded as a
   RomFS mod (LayeredFS).
 - **DLC** (add-on content) from your game folder's `aoc/`.
@@ -155,7 +166,7 @@ GPU; see [docs/STATUS.md](docs/STATUS.md) for the full, regularly updated log.
 
 ## Disclaimer
 
-ACNHRecomp is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Nintendo.
+Project Dodo is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Nintendo.
 *Animal Crossing* is a trademark of Nintendo. The project does not provide, and will not help you obtain, game
 files, keys or firmware, and contains no tool to decrypt or unpack them. It only works with a copy of the game you
 prepared yourself from hardware and software you own.
@@ -171,7 +182,7 @@ via Claude Code), directed and tested by a person. Its base, SuperMarioWonderRec
 
 ### Your game folder
 
-A game folder **prepared by ACNHRecomp** from your own copy of the game, with update 3.0.3.
+A game folder **prepared by Project Dodo** from your own copy of the game, with update 3.0.3.
 
 > **You prepare it in the launcher.** Extract the ExeFS and the RomFS of your own copy with your emulator's Extract
 > feature (update 3.0.3 installed first): in Ryujinx, right-click the game > *Extract Data* > *ExeFS*, and again >
@@ -179,7 +190,7 @@ A game folder **prepared by ACNHRecomp** from your own copy of the game, with up
 > Then open the launcher, choose **Prepare the game from your extracted files**, pick what you extracted (one folder
 > holding `exefs/` and `romfs/`, or the two folders), and it writes the game folder: it recompiles the game's code,
 > converts the shaders and compiles the game for this computer (and, if you tick them, for other platforms, the
-> Android app included). It takes a while, once. ACNHRecomp never reads NSP, XCI or NCA files and never uses keys,
+> Android app included). It takes a while, once. Project Dodo never reads NSP, XCI or NCA files and never uses keys,
 > and it provides no game files: it only reads what you extracted from your own copy. `acnh_prepare` (beside the
 > launcher in a release) does the same from the command line ([prepare/README.md](prepare/README.md)).
 >
@@ -192,7 +203,7 @@ The folder's layout:
 | `exefs/` | `main`, `sdk`, `subsdk0` (the game's executables, NSO) and `main.npdm` | Yes |
 | `romfs.pak` or `romfs/` | The game's files, with the update applied (about 10.5 GB): packed into `romfs.pak`, or left where they are (`romfs/`, `extract/romfs/`) when prepared in place | Yes |
 | `aoc/<index>/` | Add-on content (DLC), one folder per add-on | Optional |
-| `game.ini`, `.import/` | What was prepared (title, update version, main's build id) and the record of a finished preparation: how the launcher and the setup recognise a prepared folder (ACNHRecomp's or ACNHRecomp-Importer's) | Yes |
+| `game.ini`, `.import/` | What was prepared (title, update version, main's build id) and the record of a finished preparation: how the launcher and the setup recognise a prepared folder (Project Dodo's or ACNHRecomp-Importer's) | Yes |
 | `game/<platform>/`, `analysis/`, `spirv.pak` | The game's code compiled for each platform chosen, the executables as the loader maps them, the converted shaders | Yes (a release's player) |
 | `gen/` | The game's code recompiled to C++ (ACNHRecomp-Importer's folders; the launcher removes it once compiled). When it was made by the same recompiler as this repository's `recomp/`, the setup uses it instead of recompiling | Optional |
 
@@ -201,7 +212,34 @@ with Nextendo; 2.0.7 and 1.0.0 play
 with picture, sound and the mouse; any other version is built as it is ([docs/VERSIONS.md](docs/VERSIONS.md)). The
 setup links to this folder instead of copying it: keep it where it is.
 
-### Computer
+### To play
+
+With a package from the [releases](#downloads), you don't need a compiler, nor what
+[building from source](#to-build-from-source) needs.
+
+| System | What the package needs |
+|---|---|
+| Windows 10 or 11, x64 | A CPU with SSE4.2 (faster with AVX2); a GPU whose driver has Vulkan 1.3 |
+| Linux, x86-64 | The same, and glibc 2.35 or newer (Ubuntu 22.04, Fedora 36, Debian 12 and newer) |
+| macOS 15 or newer | Apple Silicon (M1 or newer). Intel Macs aren't supported |
+| Android 10 or newer | Snapdragon with an Adreno 6xx or newer GPU and an ARMv8.2 processor ([docs/ANDROID.md](docs/ANDROID.md)). Some Mali phones work, but they have known problems ([#94](https://github.com/Nycolazs/ProjectDodo/issues/94)) |
+
+**Space:** the game's files are about 10.5 GB, and preparing needs more. On a computer, the launcher checks the free
+space before it starts. On a phone, preparing needs about 15 GB free, or about 5 GB when the extracted folder itself
+becomes the game folder.
+
+**There are no tested minimum or recommended specifications for 30 or 60 FPS yet**, nor a tested minimum of memory.
+The speed depends a lot on the place. These are what players reported, or what their logs showed, with 0.12.0. They
+are examples, not promises:
+
+| Hardware | Result |
+|---|---|
+| i5-10400F, RX 6600 (Bazzite) | 60 FPS by the waterfalls, in Happy Home Paradise too; some flicker (like [#79](https://github.com/Nycolazs/ProjectDodo/issues/79)) |
+| i7-9700, RTX 2070 (Windows, 2560×1440) | 59 FPS or more in about 80% of the readings; drops in some places, where the processor seems to be the limit ([#97](https://github.com/Nycolazs/ProjectDodo/issues/97)) |
+| POCO F4 (Snapdragon 870) | About 15 FPS in heavy scenes |
+| Moto G15 (Mali) | Preparing and the game work; speed not reported |
+
+### To build from source
 
 | | Linux (x86-64) | macOS (Apple Silicon, untested) |
 |---|---|---|
@@ -238,41 +276,104 @@ has .NET 10), the Ryubing shader translator source and Dear ImGui.
 
 ### Downloads
 
-The releases hold the launcher (`acnh-app`), the CLI (`acnh-universal`), and the packaged source (`source/`) — no game
-data and no player. Each hub builds the game from your own game folder (update 3.0.3 or another supported version,
-extracted with your emulator's Extract feature; see [how](#your-game-folder)).
+The [releases](https://github.com/Nycolazs/ACNHRecomp/releases) are ready to play: none of them has any part of the
+game, and none needs a compiler. You need two things:
+
+1. **The ExeFS and RomFS of your own copy** (update 3.0.3), extracted with your emulator's Extract feature
+   ([how](#your-game-folder)). The launcher prepares the game folder from them, once (a folder prepared before, by
+   Project Dodo or ACNHRecomp-Importer, works as it is).
+2. **The package for your system** from the [latest release](https://github.com/Nycolazs/ACNHRecomp/releases/latest)
+   (the files keep the project's former name, so older launchers find them to update):
 
 | File | System |
 |---|---|
-| `ACNH-Universal-<version>-windows-x64.zip` | Windows 10/11, x64 |
-| `ACNH-Universal-<version>-mac.zip` | macOS 15 or newer, Apple Silicon (M1 or newer) |
-| `ACNH-Universal-<version>-linux-x86_64.AppImage` | Linux x86-64 |
+| `ACNHRecomp-<version>-windows-x64.zip` | Windows 10/11, x64, a CPU with SSE4.2 (faster with AVX2) |
+| `ACNHRecomp-<version>-macOS-arm64.zip` | macOS 15 or newer, Apple Silicon (M1 or newer) |
+| `ACNHRecomp-<version>-linux-x64.tar.gz` | Linux x86-64, a CPU with SSE4.2 (faster with AVX2), glibc 2.35+ (Ubuntu 22.04, Fedora 36, Debian 12 and newer) |
+| `ACNHRecomp-<version>-android.apk` | Android 10+, Snapdragon (Adreno 6xx or newer, an ARMv8.2 processor): see [docs/ANDROID.md](docs/ANDROID.md) |
+| `libvulkan_freedreno.so` | The Turnip Vulkan driver (Mesa, MIT), already inside the APK; for `tools/android_install.sh` |
 
 #### Windows
 
-1. Unzip `ACNH-Universal-<version>-windows-x64.zip` into a folder of your own (for example `Documents\ACNH-Universal`),
-   not inside the zip viewer.
-2. Run **`acnh-app.exe`** (or `acnh-universal.exe` from the command line). If SmartScreen warns about an unknown app:
-   *More info* > *Run anyway*.
-3. Use Prepare to build the game from your own game folder.
+1. Unzip `ACNHRecomp-<version>-windows-x64.zip` into a folder of your own (for example `Documents\ACNHRecomp`), not
+   inside the zip viewer.
+2. Double-click **`ACNHRecomp Launcher.exe`** (or `Start ACNHRecomp.bat`). If SmartScreen warns about an unknown
+   app: *More info* > *Run anyway*.
+3. **Prepare the game from your extracted files** (or choose a game folder prepared before). The game starts.
+4. On the launcher's home page, **Add to desktop** puts a shortcut named Project Dodo on the desktop and in the
+   Start menu (search for "Project Dodo"). Keep the unzipped folder where it is: the shortcut points into it.
 
 #### macOS
 
-1. Unzip `ACNH-Universal-<version>-mac.zip`. It holds **`ACNH-Universal.app`**.
-2. Open **`ACNH-Universal.app`** (if macOS blocks an unsigned app, right-click > *Open* > *Open*, or *System Settings* >
-   *Privacy & Security* > *Open Anyway*).
-3. Prepare builds the one contained **`ACNH-Universal.app`** with your prepared game inside and delivers it to your own
-   Dropbox.
+1. Unzip `ACNHRecomp-<version>-macOS-arm64.zip`. It holds **`ACNHRecomp.app`** and `Start ACNHRecomp.command`.
+2. The first time, double-click **`Start ACNHRecomp.command`**: the app is not signed by Apple, and this lets macOS
+   open it (it removes the download quarantine) and then opens it. If macOS still refuses, right-click
+   `ACNHRecomp.app` > *Open* > *Open*, or *System Settings* > *Privacy & Security* > *Open Anyway*.
+3. **Prepare the game from your extracted files** (or choose a game folder prepared before). The game starts.
+4. On the launcher's home page, **Install in Applications** copies `ACNHRecomp.app` into Applications (or
+   `~/Applications` without administrator rights) and puts it on the desktop (as Project Dodo). From then
+   on open it from Launchpad, Spotlight or the Dock like any app (its file name is still `ACNHRecomp.app`); the
+   downloaded folder can be deleted.
 
 #### Linux
 
-1. Make the AppImage executable (`chmod +x ACNH-Universal-<version>-linux-x86_64.AppImage`) and run it. You need a
+1. Extract the package: `tar -xzf ACNHRecomp-<version>-linux-x64.tar.gz`.
+2. Run **`./Start ACNHRecomp.sh`** in the `ACNHRecomp` folder (or double-click it in your file manager). You need a
    Vulkan driver: `sudo apt install mesa-vulkan-drivers` (or your distribution's, or NVIDIA's).
-2. Use Prepare to build the game from your own game folder.
+3. **Prepare the game from your extracted files** (or choose a game folder prepared before). The game starts.
+4. On the launcher's home page, **Add to desktop** adds Project Dodo, with its icon, to the applications menu and to
+   the desktop (`~/.local/share/applications/io.github.acnhrecomp.desktop`). Keep the extracted folder where it is.
 
-The release packages are built by `.github/workflows/release.yml` (the icons are in `assets/`).
+#### The first start, updates and versions
+
+- **Brazilian Portuguese and 60 FPS** come with the package: the first start copies the pt-BR fan translation and
+  the files of tmouh's 60 FPS SpeedFix into your game folder (no download). Português (Brasil) is then in the game's
+  languages (chosen by itself on a Portuguese system). *Settings* > *Video* > *Frame rate* > *60* then plays at 60 FPS
+  at the game's normal speed (30 is the default); it needs a game folder prepared with *Native 60 FPS* (on by
+  default; a folder from ACNHRecomp-Importer 1.0.6 or newer has it too), which builds the SpeedFix into the game's
+  code (an older folder stays at 30). A new package with newer files copies
+  them again; `game.mod_fetch = off` in `config.ini` turns the copy off.
+- **New versions:** the launcher looks for a newer release on GitHub each time it opens and says so on its home page,
+  with a button to its download page. *Settings* > *Look for new versions when the launcher opens* turns it off. To
+  update, download the new package and replace the old folder (or app): your game folder, saves and settings are
+  not in it, so nothing is lost.
+- **The version in use** is at the bottom of the launcher's *Settings*, and in the game's settings (F1) > *About*.
+- **The icon:** the launcher, the game's window, the taskbar / Dock and the shortcuts all show the Project Dodo icon.
+
+The launcher prepares the game folder from what you extracted (or takes one prepared before) and starts the game;
+the player beside it (`acnh`) loads the game's code from that folder (`game/<platform>/`, see
+[Building from source](#building-from-source)). The preparation's tools come in the package: `tools/zig/` (the zig
+compiler, trimmed, that builds the game's code) and `tools/shaders/` (the shader converter), beside the launcher
+(inside `ACNHRecomp.app/Contents/Resources/` on macOS), with `acnh_prepare`, its command line. A new version of
+Project Dodo whose runtime changed asks to **Prepare again** on the home page: only the game's code is built again.
+Each package carries what it needs (SDL3, and on macOS the Vulkan loader and MoltenVK); a GPU with a Vulkan 1.3
+driver is the one requirement. The packages are made by the repository's **Build** workflow (`.github/workflows/build.yml`,
+`tools/package_release_*.sh`; the icons are in `assets/`).
 
 The sections below are for building from this repository instead (developers, other versions of the game).
+
+### With RecompLauncher
+
+From the first release after 0.12.0, the desktop packages also work with
+[RecompLauncher](https://recomplauncher.com), a launcher for PC recomps made by someone else. It installs and updates
+the package, prepares the game from your own extracted copy (a folder with `exefs/` and `romfs/`, update 3.0.3; the
+add-on is optional), starts it, and shows some of its settings. `recomplauncher.json` tells it how. **Packages (NSP,
+XCI) and keys are never asked for.** This has not been tried with RecompLauncher itself yet, on any system.
+
+- **It prepares a game folder of its own** (`recompdata/game` in its folder for the game), so an island you already
+  have is not in it. Use **Back up now** or **Export** in the old game's *Saves* page, then **Import** it in the new
+  one. Keep the old game folder until your island is there.
+- **Saves:** RecompLauncher makes its own copies of your saves and profiles, this computer's list of players
+  (`users.txt`) and `config.ini`, and of the saves in its cloud too when you sign in to it. Your Nextendo account's file
+  and keys are not in what it is given to copy. Before you uninstall the game in RecompLauncher, copy
+  `recompdata/game/user` somewhere else, and choose to keep your saves: its copies don't include the backups
+  (`user/backups`).
+- **Keep your extracted files.** After the preparation, RecompLauncher's *Free Up Space* can move the folders you chose
+  for your copy and the add-on **to the trash, whole**. A later version may need them again (to convert the shaders).
+- **Privacy:** `users.txt` can hold the first 10 characters of your account name on this computer. The game's log can
+  hold that name, folder names and your Nextendo user name. A report that you send from RecompLauncher can include the
+  log by itself, and more of it than its window shows. Look at `recompdata/game/nx_play.log` before you send one.
+- **Updates:** when RecompLauncher starts Project Dodo's own launcher, that one leaves updates to it.
 
 ### From the repository, with the launcher
 
@@ -395,11 +496,10 @@ Useful environment variables (they take precedence over `config.ini`):
 | `NX_AUDIO_REVERB=0` | Bypass the audio reverb |
 | `NX_MUTE=1` | No sound |
 | `NX_LOG=<file>` | Runtime log (default `private/acnh/nx_play.log`) |
-| `NX_MEM_LIMIT_GB=<n>` | Stop the process above this memory use (Linux preset default: 10) |
+| `NX_MEM_LIMIT_GB=<n>` | Stop the process above this memory use (default on Linux: 10) |
 | `NX_HEADLESS=1` | No window (automated tests) |
 
-Debugging switches are listed in [docs/STATUS.md](docs/STATUS.md) and
-[docs/upstream/nvn/SWITCHES.md](docs/upstream/nvn/SWITCHES.md).
+Debugging switches are listed in [docs/STATUS.md](docs/STATUS.md).
 
 ## Settings
 
@@ -411,7 +511,7 @@ Japanese, Korean, Simplified Chinese and Traditional Chinese.
 | Page | Options |
 |---|---|
 | Game | Game language (automatic from the system, the game's 14 languages, Brazilian Portuguese fan translation); menu language |
-| Video | Quality preset (quality, balanced, low), windowed / fullscreen, window size, game mode (1080p TV mode or 720p handheld mode), internal resolution (360p to 2160p/4K, or the window's), upscaling (bilinear or FSR 1, with sharpness), anti-aliasing (FXAA, supersampling), anisotropic filtering, aspect ratio (16:9, automatic from the window, 16:10, 4:3, 21:9, 32:9, phone ratios; applied live), frame rate, frame generation (built-in, or lsfg-vk if installed), GPU (automatic, dedicated, integrated), prepare shaders at startup |
+| Video | Quality preset (quality, balanced, low), windowed / fullscreen, window size, game mode (1080p TV mode or 720p handheld mode), internal resolution (360p to 2160p/4K, or the window's), upscaling (bilinear or FSR 1, with sharpness), anti-aliasing (FXAA, supersampling), anisotropic filtering, shadows (on, low at half resolution, or off for slower computers and phones; applied live), aspect ratio (16:9, automatic from the window, 16:10, 4:3, 21:9, 32:9, phone ratios; applied live), frame rate, frame generation (built-in, or lsfg-vk if installed), GPU (automatic, dedicated, integrated), prepare shaders at startup |
 | Audio | Master volume, environmental reverb, mute when the window is in the background |
 | Controls | Connected controller, confirm/cancel layout, button icons, vibration, stick dead zone, keyboard remapping |
 | Saves | Open the save folder, back up now, import, export, saves found on this computer, restore backups |
@@ -437,6 +537,7 @@ restart are marked on the screen. Environment variables set on the command line 
 | `video.resolution` | `native`, `360`, `432`, `480`, `540`, `720`, `900`, `1080`, `1440`, `2160`, `window` | `NX_RENDER_HEIGHT` |
 | `video.antialiasing` | `off`, `fxaa`, `ssaa15`, `ssaa2` (supersampling 1.5x / 2x) | `NX_AA` |
 | `video.anisotropy` | `game`, `2`, `4`, `8`, `16` | `NX_ANISOTROPY` |
+| `video.shadows` | `on`, `low`, `off` (read live) | `NX_SHADOWS` |
 | `video.aspect` | `16:9`, `auto`, `16:10`, `4:3`, `21:9`, `32:9`, phone ratios, any `W:H` | `NX_ULTRAWIDE` |
 | `video.gpu` | `auto`, `discrete`, `integrated` | `NX_GPU` |
 | `video.frame_rate` | `30`, `60` | `NX_PRESENT_INTERVAL` |
@@ -446,8 +547,10 @@ restart are marked on the screen. Environment variables set on the command line 
 | `audio.reverb` | `0`, `1` | `NX_AUDIO_REVERB` |
 | `audio.mute_background` | `0`, `1` | |
 | `input.layout` | `console`, `xbox` (`nintendo` is read as `console`) | |
+| `input.swap_xy` | `0`, `1` (Android: a controller whose X and Y arrive swapped) | |
 | `controls.glyphs` | `auto`, `switch`, `xbox`, `playstation` | |
 | `input.rumble` | `0`, `1` | |
+| `input.background` | `0`, `1` | Controllers work while another window is in front (not on Android; off by default) |
 | `input.deadzone` | `5`-`50` (percent) | |
 | `input.key.<action>` | An SDL key name | |
 
@@ -476,13 +579,20 @@ uses [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) instead, with your own cop
 ## Controls
 
 Any controller that SDL3 recognises works: Xbox, PlayStation, Switch Pro Controller and Joy-Con, and generic
-gamepads.
+gamepads. On Windows one of them plays: the first one found, until a button of another is pressed and the first one
+does not react to it. Two copies of one controller (the real one and DS4Windows' virtual one, say) count as one, and the
+first of them plays. A button the virtual copy does not have set can still come from the real controller: hide the real
+one from games to use only the copy's settings.
 
 - **Confirm / cancel layout:** Nintendo (A on the right) or Xbox/PlayStation (confirm on the bottom).
 - **Button icons:** the game's own on-screen button prompts are redrawn for Xbox, PlayStation or Switch, or match
   the connected controller automatically. The icons are generated during setup from the game's own icon font
   (`tools/make_button_glyphs.py`), so no game artwork is shipped.
-- **Keyboard:** every key can be remapped on the Controls page.
+- **Keyboard:** every key can be remapped on the Controls page. Except on 2.0.7, a letter, digit, Space or punctuation
+  key set to a button has to be held for a moment (about 0.12 s, longer at a very low frame rate), so that typing a
+  name in the game presses no buttons. One exception: with the text already full, a held key still is one. The keys
+  set to the sticks act at once, and so do keys that do not type (Enter, Shift, Ctrl, Tab, the arrows): set one of these
+  as A to press it quickly.
 
 Default keyboard layout:
 
@@ -505,8 +615,17 @@ As on the Switch, *New Horizons* keeps one island per console. The save lives in
 `private/acnh/user/device_save/`. The game writes its first save at the end of the first day.
 
 The **launcher** can keep several **save profiles** under `private/acnh/user/profiles/` (each holds a copy of
-`device_save`). The profile you select on the home screen is swapped into `user/device_save` before Play. That is
+`device_save`). When you choose another profile, its island takes the place of `user/device_save`. That is
 separate from automatic **backups** in `user/backups/` (import, restore, and “Back up now” in the game settings).
+The island in play changes when you choose, make or import a profile, or delete the one in play. Opening the launcher
+and *Play* don't choose another one; they only finish sorting out a switch that was cut short. If it isn't known which
+profile the island in play is of, it gets a profile of its own, and the launcher says so. These changes don't work
+while the game is open, or while another launcher is changing the saves (where the folder's file system has locks; on
+others, close them yourself).
+When a profile's copy is replaced, the one before goes to `user/replaced/`. **Project Dodo never deletes anything
+there**, as nothing in a save tells two islands of the same name apart. The Saves window says how much space it takes:
+only delete copies there yourself when you are sure that you don't need them. To get one back, close everything and
+copy the `device_save` folder inside it somewhere else: the launcher can import that.
 Quit the game before switching profiles.
 
 From the **Saves** page you can import a save from:
@@ -516,12 +635,12 @@ From the **Saves** page you can import a save from:
 | **JKSV** or **Checkpoint** backups | A folder or `.zip`, including straight from a mounted SD card (the newest backup is detected) |
 | **yuzu** and forks: **suyu**, **sudachi**, **citron**, **eden**, **torzu** | Detected automatically, including Flatpak installs |
 | **Ryujinx** / **Ryubing** | Detected automatically, including Flatpak installs |
-| Another **ACNHRecomp** folder | |
+| Another **Project Dodo** folder | |
 
 - **Before every import or restore, the current save is backed up** to `user/backups/<island> <id>/`, a folder per
   island (two islands with the same name share one). Per island, the 10 newest backups are kept, and "Back up now"
   makes one on demand. The game's own *Island Backup* makes automatic ones (`.auto`) at the start, at the title screen
-  and when quitting (not on Android), of which the 3 newest are kept apart from the others. The Saves tab lists every
+  and when quitting (on Android only with *Quit game* in the settings), of which the 3 newest are kept apart from the others. The Saves tab lists every
   island's backups.
 - Imports are staged next to the save folder and moved in at once, so a failure never leaves a half-written save.
 - After an import or restore, **quit and restart the game**, so it does not write the old island over the new one.
@@ -553,7 +672,18 @@ the same path wins; otherwise the original is used. Mods can only replace files 
 
 In a **release build**, open the launcher home screen and use the **Mods** pill (next to add-ons and save profiles)
 to import a mod folder or zip, toggle mods on or off, reorder priority, open a mod's folder, or delete it. Enablement
-is stored as `game.mods = <name>[,<name>...]` in `config.ini` and applies the next time you Play.
+is stored as `game.mods = <name>[,<name>...]` in `config.ini` and applies the next time you Play. Each mod shows
+chips for what it contains (RomFS, NookKit, ExeFS not supported, Native for the bundled ones); click a mod's name to
+rename it.
+
+**NookKit JSON patch mods** ([NookKit](https://github.com/acnhmodding/nookkit)) edit the game's data instead of
+replacing whole files. The launcher imports them in any of these layouts: an Atmosphere pack
+(`atmosphere/contents/01006F8002326000/romfs/NookKit/...`, NookKit's own Skyline runtime is not needed and is left
+out), a bare `NookKit/` folder, a folder or zip of loose `.json` patches, or a single `.json` file. They are stored
+in `mods/<name>/romfs/NookKit/{Message,Bcsv,Pack}/`. When the game mounts its RomFS, Project Dodo reads the patches of
+the enabled mods and applies them in memory (MSBT text, BCSV rows, BYML files in SARC packs, recompressing with
+zstd and raising the ResourceSizeTable as needed); the game files on disk are never modified. Patches from a mod
+higher in the list win over a lower one.
 
 From a **source checkout**, you can still install with setup:
 
@@ -613,7 +743,24 @@ the previous one (where a crash or freeze shows up), your settings and the compu
 your home folder's path replaced by `~`. Attach it to a GitHub issue. If the game crashes before the settings screen
 opens, run `NX_REPORT=1 private/acnh/build/acnh` once after the crash.
 
+**Windows Defender removes `acnh.exe` or calls it a trojan.**
+The executables are not signed with a paid certificate and few people have run each new version, which is what
+Defender's guesses go by. Check first that the file is the release's: download the `.zip` only from this repository's
+[releases](https://github.com/Nycolazs/ACNHRecomp/releases) and compare its SHA-256 (`Get-FileHash <file>.zip` in
+PowerShell) with the one GitHub shows next to it. If they differ, delete the download and do not run it. If they match
+and it is the same version, restore that one file: Windows Security > Virus & threat protection > Protection history >
+the entry for `acnh.exe` > Actions > **Restore**. Leave Defender on and add no exclusion for the folder. Please also
+send the file to Microsoft as [incorrectly detected](https://www.microsoft.com/wdsi/filesubmission), which fixes it for
+everyone.
+
 **The picture tears in full screen.** Settings > Video > VSync (on by default).
+
+**The frame rate is an exact half or quarter of the one chosen.**
+The cause is not known yet. Compare each of these on its own and say in a GitHub issue which one changed it: Settings >
+Video > VSync off; a frame rate limit in the graphics driver or another program (Radeon Chill, RivaTuner) removed; and,
+with VSync on, `vsync_pacing = 0` under `[video]` in `config.ini` and a restart, which paces the game with a timer
+(remove the line afterwards). Attach a problem report of a run without any of them: its log has what was measured
+(`nvn/vk: slow presents`), and add your display's refresh rate.
 
 **Native 60 FPS at the normal game speed.** Run `tools/setup_60fps.sh` once: it downloads tmouh's
 [ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) (CC BY-NC 4.0; its patches of main are in
@@ -626,15 +773,16 @@ computer cannot hold 60.
 The game folder has not been linked yet: pass `--game <your game folder>` on the first run.
 
 **The launcher or the setup says the folder is not prepared yet.**
-ACNHRecomp plays prepared game folders. Choose **Prepare the game from your extracted files** on the launcher's first
+Project Dodo plays prepared game folders. Choose **Prepare the game from your extracted files** on the launcher's first
 page (a folder of extracted files chosen as the game folder is offered the same), pick the ExeFS and RomFS you
 extracted from your own copy with update 3.0.3 ([how](#your-game-folder)), and let it finish. A preparation stopped
 half way is not taken as finished: Prepare again continues where it stopped. Folders from ACNHRecomp-Importer are
 accepted as they are.
 
 **The launcher says the preparation's tools are missing.**
-`tools/zig/` and `tools/shaders/` beside the launcher are part of the package: unpack it again, whole. An antivirus
-may have removed some of zig's files; allow the ACNHRecomp folder.
+`tools/zig/` and `tools/shaders/` beside the launcher are part of the package: unpack it again, whole. If an
+antivirus removed some of zig's files, check the package's SHA-256 and restore only those files, as for `acnh.exe`
+above, with no exclusion for the folder.
 
 **The setup says the game folder has no exefs/ and romfs/, or that romfs/ has no Shader/ folder.**
 Choose the folder that holds both `exefs/` and `romfs/` (see [Requirements](#your-game-folder)), with the update
@@ -689,7 +837,7 @@ Join our [Discord Community](https://discord.gg/VJW9Dtdu7a) with your hardware d
 | `tools/acnh_version.py`, `games/acnh/versions.txt` | The game version a folder holds, by main's build id, and its hooks |
 | `tools/check_no_game_data.sh` | Pre-commit hook that blocks game data |
 | `tests/` | Recompiler differential test (Unicorn) and runtime unit tests |
-| `docs/` | `STATUS.md` (progress), `ACNH.md` (the game), `REFERENCES.md` (reference projects), `upstream/` (framework docs) |
+| `docs/` | `STATUS.md` (progress), `ACNH.md` (the game), `REFERENCES.md` (reference projects), `UI_DESIGN.md` (the design every menu follows) |
 | `private/` | Your dump, generated code and build (git-ignored, never committed) |
 
 ## How it works
@@ -732,8 +880,8 @@ Join our [Discord Community](https://discord.gg/VJW9Dtdu7a) with your hardware d
    the CPU has it (the software path cost about 1000 times more). Vulkan pipelines are cached on disk and can be
    prepared at startup.
 
-More detail: [docs/ACNH.md](docs/ACNH.md) (the game's modules, RomFS and shader containers),
-[docs/STATUS.md](docs/STATUS.md) (problems found and fixed) and [docs/upstream/](docs/upstream/) (the framework).
+More detail: [docs/ACNH.md](docs/ACNH.md) (the game's modules, RomFS and shader containers)
+and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
 
 ## Credits and references
 
@@ -744,8 +892,8 @@ More detail: [docs/ACNH.md](docs/ACNH.md) (the game's modules, RomFS and shader 
 - [erickgodev](https://github.com/erickgodev): controller navigation in the launcher and in-game settings, controller
   vibration, launcher fullscreen, and related UI fixes.
 - [SirOMGitsYOU](https://github.com/SirOMGitsYOU): Amiibo / NFC support, Time Travel, Auto-start overhaul, Mod Manager,
-  Multi Save system, Discord Rich Presence integration, Camera App functionality, Nextendo + Online support,
-  Ultrawide flicker fix, and FidelityFX / DLSS in the Windows release.
+  NookKit JSON patch mod support, Multi Save system, Discord Rich Presence integration, Camera App functionality,
+  Nextendo + Online support, Ultrawide flicker fix, and FidelityFX / DLSS in the Windows release.
 - [vzeol](https://github.com/vzeol): online / local play between computers, Discord Rich Presence, Windows packaging
   fixes, present pacing, and SpeedFix for 3.0.3.
 - [YaBoi69er](https://github.com/YaBoi69er): HDR output (scRGB / HDR10) and temporal AA / upscaling — NVIDIA DLSS,
@@ -754,6 +902,7 @@ More detail: [docs/ACNH.md](docs/ACNH.md) (the game's modules, RomFS and shader 
 - [RonyNjr](https://github.com/RonyNjr): Party Play — up to four controllers on macOS and Linux.
 - [cashcon57](https://github.com/cashcon57): recompiler — SADALP / UADALP 64-bit forms clear the destination's upper
   half.
+- [Norin](https://www.artstation.com/norinn): the Project Dodo name.
 
 ### Project references
 
@@ -773,8 +922,16 @@ More detail: [docs/ACNH.md](docs/ACNH.md) (the game's modules, RomFS and shader 
   rescaling, downloaded by `tools/setup_60fps.sh` (or, with a release, at the first start) and applied on your
   machine. Its patches of main for 3.0.2 and 3.0.3 are in `prepare/recomp/acnh/`, unchanged, under that license
   (`prepare/recomp/acnh/SPEEDFIX.md`).
+- [NookKit](https://github.com/acnhmodding/nookkit) by acnhmodding: the JSON patch mod format (Message, Bcsv, Pack)
+  that Project Dodo applies in memory (`runtime/src/nookkit.cpp`, reimplemented in C++).
+- [zstd](https://github.com/facebook/zstd) (BSD): decompressing and recompressing the game's `.zs` files for NookKit
+  patches.
 - [SDL3](https://github.com/libsdl-org/SDL), [Capstone](https://www.capstone-engine.org/),
   [Unicorn](https://www.unicorn-engine.org/), libvpx, libvorbis, AMD FidelityFX FSR 1.
+- The menus' look (the launcher and the settings screen, [docs/UI_DESIGN.md](docs/UI_DESIGN.md)):
+  [Fredoka](https://github.com/hafontia/Fredoka-One) and [Nunito](https://github.com/googlefonts/nunito) (SIL OFL 1.1)
+  for their text, [Lucide](https://lucide.dev) (ISC) for their icons, through
+  [IconFontCppHeaders](https://github.com/juliettef/IconFontCppHeaders) by Juliette Foucaut and Doug Binks (zlib).
 - Projects studied before starting (summary in [docs/REFERENCES.md](docs/REFERENCES.md)):
   [LASRecomp](https://github.com/peiikai/LASRecomp) (clock, saves, shared fonts, keyboard),
   [SwitchRecomp](https://github.com/bgyss/SwitchRecomp) (HIPC/CMIF/TIPC specifications, validation) and
@@ -784,10 +941,13 @@ More detail: [docs/ACNH.md](docs/ACNH.md) (the game's modules, RomFS and shader 
 
 ## License
 
-ACNHRecomp is released under the [MIT License](LICENSE). Code inherited from SuperMarioWonderRecomp keeps its
+Project Dodo is released under the [MIT License](LICENSE). Code inherited from SuperMarioWonderRecomp keeps its
 original copyright notice. Third-party code and data in the repository keep their own licenses: Capstone
 (`third_party/capstone/`) is BSD-3-Clause (`LICENSE.TXT`; its LLVM-derived tables: `LICENSE_LLVM.TXT`), and tmouh's
-SpeedFix (`prepare/recomp/acnh/speedfix-*.pchtxt`) is CC BY-NC 4.0 (`prepare/recomp/acnh/SPEEDFIX.md`).
+SpeedFix (`prepare/recomp/acnh/speedfix-*.pchtxt`) is CC BY-NC 4.0 (`prepare/recomp/acnh/SPEEDFIX.md`). The
+menus' fonts in `assets/fonts/` keep theirs: Fredoka and Nunito are SIL OFL 1.1 (`OFL-Fredoka.txt`,
+`OFL-Nunito.txt`), Lucide's icons ISC (`LICENSE-Lucide.txt`); `runtime/src/ui/IconsLucide.h` is zlib
+(`runtime/src/ui/IconsLucide-LICENSE.txt`).
 
 This license covers the project's own source code only. It grants no rights to *Animal Crossing: New Horizons*,
 which is the property of Nintendo.

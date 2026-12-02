@@ -24,6 +24,23 @@ for f in $files; do
     fi
 done
 
+dodo_files="$files android/AndroidManifest.xml runtime/src/brand.h runtime/src/cpu_guard.cpp
+runtime/src/mod_manager.cpp prepare/prepare.cpp prepare/prepare_cli.cpp prepare/io/inputs.cpp
+prepare/gamelib/gamelib.cpp recomplauncher.json"
+for f in $dodo_files; do
+    # The same: code comments, credits and upstream URLs may name upstream's project.
+    hits=$(grep -n "Project Dodo" "$f" \
+        | grep -v -E '^[0-9]+:[[:space:]]*(//|\*|<!--)' \
+        | grep -v "launcher.credits" \
+        | sed -e 's#Nycolazs/Project Dodo##g' \
+        | grep "Project Dodo" || true)
+    if [ -n "$hits" ]; then
+        echo "FAIL: $f still names the product Project Dodo:" >&2
+        echo "$hits" | cut -c1-140 >&2
+        fail=1
+    fi
+done
+
 if grep -rn "discord.gg" runtime/src crates app android/java ios 2>/dev/null | grep -v -E ':[0-9]+:[[:space:]]*//'; then
     echo "FAIL: a link to a Discord server is back in the code" >&2
     fail=1

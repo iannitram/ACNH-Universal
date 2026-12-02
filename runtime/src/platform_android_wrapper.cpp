@@ -33,13 +33,16 @@
 #include <chrono>
 #include <cmath>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #define VK_NO_PROTOTYPES
@@ -49,15 +52,20 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "amiibo_import.h"
 #include "game_clock.h"
 #include "kernel.h"
+#include "nfp_host.h"
 #include "platform.h"
 
 #include <acnh_runtime.h>
 
 #include "controller_kind.h"
 #include "config.h"
+#include "driver_trial.h"
 #include "platform_android.h"
+#include "ui/amiibo_importer.h"
+#include "ui/i18n.h"
 #include "ui/ui.h"
 
 #ifndef MAP_FIXED_NOREPLACE
@@ -85,6 +93,9 @@ extern "C" void acnh_relay_android_sync_status(const char* data_root, const char
 
 namespace nx::plat {
 
+void driver_trial_paused(bool paused);  // the GPU driver's trial, with load_vulkan
+void driver_trial_picture();
+
 std::string g_native_lib_dir;  // ApplicationInfo.nativeLibraryDir: Turnip and libadrenotools' hooks
 std::string g_cache_dir;       // the app's own internal folder
 
@@ -95,6 +106,7 @@ std::string g_game_root;
 std::atomic<ANativeWindow*> g_window{nullptr};
 std::atomic<uint64_t> g_window_gen{0};  // bumped for every new window
 std::atomic<bool> g_visible{false};
+std::atomic<uint64_t> g_shown_count{0};  // window_shown_count
 
 // This thread's JNIEnv: attached for the scope when it was not already, and detached again at its end. A thread that
 // ends while attached aborts the app (ART: "Native thread exited without calling DetachCurrentThread"), which is what
@@ -193,7 +205,10 @@ void relay_after_game(bool bounded = false) {
 }
 
 void exit_process(int code) {
-    if (code == 0) relay_after_game();
+    if (code == 0) {
+        relay_after_game();
+        driver_trial_left();
+    }
     nx::log_flush();
     _exit(code);
 }
@@ -357,14 +372,18 @@ bool https_request(const std::string& method, const std::string& url,
         env->ExceptionClear();
         error = what;
         if (t) {
-            jclass tc = env->GetObjectClass(t);
-            if (jstring m = static_cast<jstring>(env->CallObjectMethod(t, env->GetMethodID(tc, "toString", "()Ljava/lang/String;")))) {
-                const char* c = env->GetStringUTFChars(m, nullptr);
-                if (c) error += std::string(": ") + c, env->ReleaseStringUTFChars(m, c);
-                env->DeleteLocalRef(m);
+            // The exception's class (java.net.SocketTimeoutException), never its message: this text goes into the log,
+            // which players post, and a connection's message can have the phone's own address.
+            jclass tc = env->GetObjectClass(t), cc = env->GetObjectClass(tc);
+            if (jmethodID name = env->GetMethodID(cc, "getName", "()Ljava/lang/String;")) {
+                if (jstring m = static_cast<jstring>(env->CallObjectMethod(tc, name)); m && !env->ExceptionCheck()) {
+                    const char* c = env->GetStringUTFChars(m, nullptr);
+                    if (c) error += std::string(": ") + c, env->ReleaseStringUTFChars(m, c);
+                    env->DeleteLocalRef(m);
+                }
             }
             if (env->ExceptionCheck()) env->ExceptionClear();
-            env->DeleteLocalRef(tc), env->DeleteLocalRef(t);
+            env->DeleteLocalRef(cc), env->DeleteLocalRef(tc), env->DeleteLocalRef(t);
         }
         return true;
     };
@@ -744,13 +763,16 @@ void* create_window() {
 
 void release_window(void* w) { ANativeWindow_release(static_cast<ANativeWindow*>(w)); }
 // The window is shown from the start here (the launcher's hand-over, NX_WINDOW_RECT, is Windows only).
-void picture_shown() {}
+void picture_shown() { driver_trial_picture(); }
 uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
+uint64_t display_generation() { return 0; }
 
 uint64_t window_generation() { return g_window_gen; }
 
 ANativeWindow* android_window() { return g_window.load(); }  // platform_android.h
+JavaVM* java_vm() { return g_app ? g_app->activity->vm : nullptr; }
 
+uint64_t window_shown_count() { return g_shown_count; }
 bool window_minimized() { return !g_visible || !g_window; }
 
 // The window's size as the app sees it: landscape as the game asks (sensorLandscape), or portrait when the screen
@@ -784,9 +806,34 @@ void window_size(uint32_t& w, uint32_t& h) {
     h = uint32_t(float(sh) * scale + 0.5f) & ~1u;
 }
 
-// A GPU tier from the Vulkan device name (queried once, before the game starts its renderer): current Adreno 7xx
-// and 8xx, Mali-G7xx and newer, Immortalis, Xclipse render at 1; Adreno 6xx at 900 rows; anything older at 2/3
-// (about 720p, the Switch's handheld resolution).
+// The default render scale for a Vulkan device name: 1 (1080 rows) for current fast GPUs (Adreno 725 and newer 7xx, 8xx
+// from the 820 on, Mali-G7xx, Immortalis, Xclipse), 900 rows for what is about an Adreno 650 or a little below it, else
+// 2/3 (720 rows, the Switch's handheld resolution). A model's number alone is not its speed: the Adreno 702-722 and 810
+// and the Mali-G310 and G510 are small GPUs with a high number, and got what the fast ones do.
+float scale_for_gpu(const std::string& name) {
+    int adreno = 0, mali = 0, cores = 0;
+    // "Adreno (TM) 740" (the phone's driver), "Turnip Adreno (TM) 740" or "Adreno 7c+ Gen 3" (Turnip's names)
+    if (size_t a = name.find("Adreno"); a != std::string::npos) {
+        const char* c = name.c_str() + a + 6;
+        while (*c == ' ') c++;
+        if (std::strncmp(c, "(TM)", 4) == 0) c += 4;
+        std::sscanf(c, "%d", &adreno);
+    }
+    if (auto m = name.find("Mali-G"); m != std::string::npos) std::sscanf(name.c_str() + m, "Mali-G%d MC%d", &mali, &cores);
+    // Names that aren't a three-digit model: Adreno "7c+ Gen 3" / "8cx" (the compute parts, about a 6xx),
+    // read as 7 or 8; Arm's 2025 Mali-G1 (-Ultra: high end, -Premium / -Pro: mid), read as 1.
+    const bool g1 = name.find("Mali-G1-") != std::string::npos || name.find("Mali-G1 ") != std::string::npos;
+    if (name.find("Immortalis") != std::string::npos || name.find("Xclipse") != std::string::npos) return 1.0f;
+    if (g1) return name.find("Ultra") != std::string::npos ? 1.0f : 900.0f / 1080;
+    constexpr float k900 = 900.0f / 1080;  // Adreno 650 at 900 rows: 27 ms of GPU a frame, 66 C; 1080 rows needed 35 ms
+    if (adreno >= 820 || (adreno >= 725 && adreno < 800)) return 1.0f;
+    if (adreno >= 710 || (adreno >= 630 && adreno < 700) || (adreno > 0 && adreno < 100)) return k900;
+    if (mali >= 710) return 1.0f;
+    if (mali == 310 || mali == 510 || (mali >= 600 && cores > 0 && cores <= 2)) return 2.0f / 3;
+    return mali >= 76 ? k900 : 2.0f / 3;
+}
+
+// scale_for_gpu of this phone's GPU (queried once, before the game starts its renderer).
 float default_render_scale() {
     static float scale = [] {
         auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(vulkan_get_instance_proc_addr());
@@ -807,25 +854,7 @@ float default_render_scale() {
         if (enumerate(inst, &n, &pd) >= 0 && n && pd) {
             VkPhysicalDeviceProperties p{};
             props(pd, &p);
-            std::string name = p.deviceName;
-            int adreno = 0, mali = 0;
-            // "Adreno (TM) 740" (the phone's driver), "Turnip Adreno (TM) 740" or "Adreno 7c+ Gen 3" (Turnip's names)
-            if (size_t a = name.find("Adreno"); a != std::string::npos) {
-                const char* c = name.c_str() + a + 6;
-                while (*c == ' ') c++;
-                if (std::strncmp(c, "(TM)", 4) == 0) c += 4;
-                std::sscanf(c, "%d", &adreno);
-            }
-            if (auto m = name.find("Mali-G"); m != std::string::npos) std::sscanf(name.c_str() + m, "Mali-G%d", &mali);
-            // Names that aren't a three-digit model: Adreno "7c+ Gen 3" / "8cx" (the compute parts, about a 6xx),
-            // read as 7 or 8; Arm's 2025 Mali-G1 (-Ultra: high end, -Premium / -Pro: mid), read as 1.
-            const bool g1 = name.find("Mali-G1-") != std::string::npos || name.find("Mali-G1 ") != std::string::npos;
-            const bool adreno_compute = adreno > 0 && adreno < 100;
-            if (adreno >= 700 || (mali >= 710 && !g1) || (g1 && name.find("Ultra") != std::string::npos) ||
-                name.find("Immortalis") != std::string::npos || name.find("Xclipse") != std::string::npos)
-                s = 1.0f;
-            else if (adreno >= 610 || adreno_compute || mali >= 76 || g1)
-                s = 900.0f / 1080;  // Adreno 650 at 900 rows: 27 ms of GPU a frame, 66 C; 1080 rows needed 35 ms
+            s = scale_for_gpu(p.deviceName);
             nx::log("gpu: %s -> default render scale %.2f", p.deviceName, s);
         }
         destroy(inst, nullptr);
@@ -1017,8 +1046,73 @@ bool driver_finds_gpu(void* gipa_ptr) {
     return n > 0;
 }
 
+// The trial of a driver chosen in the settings (driver_trial.h). It ends kTrialTime after the first picture; a start
+// that the player ended or left for another app before then doesn't count, nor one the memory limit ended.
+constexpr auto kTrialTime = std::chrono::seconds(20);
+std::mutex g_trial_mu;
+std::unique_ptr<nx::DriverTrial> g_trial;  // null: none
+std::string g_trial_notice;                // the driver was changed: told once there is a picture
+bool g_trial_paused = false;               // the app is in the background
+bool g_trial_seen = false;                 // it hasn't been since the first picture: the notice was on screen
+
+std::string custom_driver_id() {
+    const std::string so = custom_driver_file();
+    struct stat st {};
+    if (so.empty() || stat(so.c_str(), &st) != 0) return "";
+    return "custom:" + std::filesystem::path(so).filename().string() + ":" + std::to_string(st.st_size) + ":" +
+           std::to_string(st.st_mtime);
+}
+
+// The driver to load: `pick`, or another one when it ended the game too early too many times.
+std::string driver_trial_start(const std::string& pick) {
+    if (g_cache_dir.empty()) return pick;
+    const std::string custom = custom_driver_id();
+    std::lock_guard lk(g_trial_mu);
+    if (g_trial_paused) return pick;  // left already: Android may end the app
+    g_trial = std::make_unique<nx::DriverTrial>(g_cache_dir + "/driver_trial.txt");
+    const std::string to = g_trial->start(pick == "custom" && !custom.empty() ? custom : pick, custom);
+    if (g_trial->notice()) g_trial_notice = nx::ui::tr("video.gpu_driver.recovered");
+    if (to.empty()) return pick;
+    nx::log("vulkan: the game ended early %d times in a row with video.gpu_driver = %s: %s instead",
+            nx::DriverTrial::kStarts, pick.c_str(), to.c_str());
+    nx::config_set("video.gpu_driver", to);
+    if (!nx::config_save()) nx::log("vulkan: config.ini could not be saved");
+    return to;
+}
+
+void driver_trial_left() {
+    std::lock_guard lk(g_trial_mu);
+    if (g_trial) g_trial->left();
+}
+
+void driver_trial_paused(bool paused) {
+    std::lock_guard lk(g_trial_mu);
+    g_trial_paused = paused;
+    if (!paused) return;
+    g_trial_seen = false;
+    if (g_trial) g_trial->left();
+}
+
+void driver_trial_picture() {
+    std::string notice;
+    {
+        std::lock_guard lk(g_trial_mu);
+        notice.swap(g_trial_notice);
+        g_trial_seen = !g_trial_paused;
+        if (g_trial)
+            std::thread([] {
+                std::this_thread::sleep_for(kTrialTime);
+                std::lock_guard lk(g_trial_mu);
+                g_trial->worked();
+                if (g_trial_seen) g_trial->notice_shown();
+            }).detach();
+    }
+    if (!notice.empty()) nx::ui::ui_notice(notice, 10.0f);
+}
+
 void* load_vulkan() {
-    std::string pick = std::getenv("NX_GPU_DRIVER") ? std::getenv("NX_GPU_DRIVER") : nx::config_get("video.gpu_driver", "auto");
+    const char* env = std::getenv("NX_GPU_DRIVER");
+    std::string pick = env ? env : driver_trial_start(nx::config_get("video.gpu_driver", "auto"));
     char vk[PROP_VALUE_MAX] = {};
     __system_property_get("ro.hardware.vulkan", vk);
     const std::string turnip = g_native_lib_dir + "/libvulkan_freedreno.so";
@@ -1099,24 +1193,42 @@ void set_fullscreen(bool) {}
 std::atomic<int> g_refresh_hz{60};
 
 void show_fatal(const char*) {}  // the app's own screens explain (Home.java reads nx.log's FATAL line)
-
-// The connected controller's name and kind, from gamepad_connected's poll (every 2 s; android_main's loop).
-std::mutex g_pad_info_lock;
-std::string g_pad_name, g_pad_kind;
-std::string controller_name() {
-    std::lock_guard lk(g_pad_info_lock);
-    return g_pad_name;
-}
-std::string controller_kind() {
-    std::lock_guard lk(g_pad_info_lock);
-    return g_pad_kind;
-}
-void rumble(float, float, uint32_t) {}
+void set_master_volume(float) {}
+// controller_name, controller_kind: platform_android_input.cpp (the controllers set_gamepads gets)
+// rumble: platform_android_rumble.cpp
 // The folder picker and "open folder" (the settings screen's Saves page) are android/java Picker: NativeActivity gets
-// no activity results, so the picked path comes back through a file in the app's own folder.
+// no activity results, so each request's answer comes back through a file of its own in the app's own folder,
+// pick/<this process>-<request>.txt. One request of each kind (a folder, a driver, a file) can be pending: a newer one
+// of the same kind replaces it. What an answer nobody waits for any more leaves (a replaced request's, or one from a
+// process Android ended while its picker was up) is deleted before the next request.
 namespace {
-std::string pick_answer_file() { return std::string(g_app ? g_app->activity->internalDataPath : "") + "/pick_result.txt"; }
-std::atomic<bool> g_picking{false};
+enum PickKind { kPickFolder, kPickDriver, kPickFile, kPickKinds };
+struct PickRequest {
+    uint32_t id = 0;  // 0: none
+    bool failed = false;  // its picker did not start: an empty answer, so the screen does not wait forever
+    uint64_t next_look = 0;
+    std::string base;  // its files: this and .txt (the answer), .bin (a picked file's copy)
+};
+std::mutex g_pick_lock;
+PickRequest g_picks[kPickKinds];
+
+std::string pick_dir() { return std::string(g_app ? g_app->activity->internalDataPath : "") + "/pick"; }
+
+// With g_pick_lock held: every file in pick/ but the pending requests'.
+void sweep_picks() {
+    const std::string dir = pick_dir();
+    mkdir(dir.c_str(), 0700);
+    std::remove((dir + "_result.txt").c_str());  // the one file every request shared, up to 0.11.0
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    while (dirent* e = readdir(d)) {
+        const std::string path = dir + "/" + e->d_name;
+        bool pending = e->d_type == DT_DIR;  // "." and ".."
+        for (const PickRequest& r : g_picks) pending |= r.id && path.rfind(r.base + ".", 0) == 0;
+        if (!pending) std::remove(path.c_str());
+    }
+    closedir(d);
+}
 
 bool start_picker(const char* key, const std::string& value, const char* key2 = nullptr, const std::string& value2 = "") {
     JNIEnv* env = nullptr;
@@ -1140,28 +1252,29 @@ bool start_picker(const char* key, const std::string& value, const char* key2 = 
     return true;
 }
 
-void empty_answer() {
-    std::remove(pick_answer_file().c_str());
-    if (FILE* f = std::fopen(pick_answer_file().c_str(), "w")) std::fputs("\n", f), std::fclose(f);
-    g_picking = true;
+// Starts the picker with `key` = `value` (a file: where its copy goes, the request's .bin); its request's id.
+uint32_t request_pick(PickKind kind, const char* key = nullptr, const std::string& value = "") {
+    static const std::string process = std::to_string(getpid()) + "-" + std::to_string(monotonic_ns());
+    static uint32_t last = 0;
+    std::lock_guard lk(g_pick_lock);
+    PickRequest& r = g_picks[kind];
+    r = {};
+    r.id = ++last;
+    r.base = pick_dir() + "/" + process + "-" + std::to_string(r.id);
+    sweep_picks();
+    const std::string arg = kind == kPickFile ? r.base + ".bin" : value;
+    r.failed = !(key ? start_picker(key, arg, "out", r.base + ".txt") : start_picker("out", r.base + ".txt"));
+    return r.id;
 }
 }  // namespace
 
 void open_path(const std::string& path) { start_picker("open", path); }
 
-void pick_path(bool, const std::string&) {
-    std::remove(pick_answer_file().c_str());
-    g_picking = start_picker("out", pick_answer_file());
-    if (!g_picking) empty_answer();  // no picker: an empty answer, so the screen does not wait forever
-}
+uint32_t pick_path(bool, const std::string&) { return request_pick(kPickFolder); }
 
 // A GPU driver (.so, or the .zip emulators' drivers come in) copied into the game folder's drivers/ by the picker
 // activity (Picker.java): pick_result then gives "ok:<file>", "error:<why>" or "" (cancelled).
-void import_gpu_driver() {
-    std::remove(pick_answer_file().c_str());
-    g_picking = start_picker("driver", g_root + "/drivers", "out", pick_answer_file());
-    if (!g_picking) empty_answer();
-}
+uint32_t import_gpu_driver() { return request_pick(kPickDriver, "driver", g_root + "/drivers"); }
 
 void wifi_multicast(bool on) {
     static std::mutex mu;
@@ -1207,21 +1320,60 @@ void wifi_multicast(bool on) {
     nx::log("ldn: Wi-Fi multicast lock held");
 }
 
-// Android's picker activity chooses a folder. A file pick (Amiibo .bin) has no dialog here: answer empty.
-void pick_file(const std::string&, const char*) { empty_answer(); }
+// A file (the Amiibo .bin): the picker activity copies it into pick/, the only place it writes it to, and pick_result
+// checks the copy and puts it in the game folder's amiibo/ (or the app's own files/amiibo; amiibo_import.h): its path,
+// "error:<why>" or "" (cancelled). It answered "" at once before, without a dialog, and nothing
+// read that answer on this platform (android_main's loop now does): "Choose .bin" did nothing (Discord, 0.11.0).
+uint32_t pick_file(const std::string&, const char* extension) {
+    const uint32_t id = request_pick(kPickFile, "file");
+    nx::log("app: file picker (.%s) requested (%u)", extension ? extension : "", id);
+    return id;
+}
 
-bool pick_result(std::string& path) {
+bool pick_result(uint32_t id, std::string& path) {
     path.clear();
-    if (!g_picking) return false;
-    FILE* f = std::fopen(pick_answer_file().c_str(), "r");
-    if (!f) return false;
-    char buf[4096];
-    size_t n = std::fread(buf, 1, sizeof buf - 1, f);
-    std::fclose(f);
-    std::remove(pick_answer_file().c_str());
-    g_picking = false;
-    path.assign(buf, n);
-    while (!path.empty() && (path.back() == '\n' || path.back() == '\r')) path.pop_back();
+    std::unique_lock lk(g_pick_lock);
+    auto r = std::find_if(std::begin(g_picks), std::end(g_picks), [id](const PickRequest& p) { return p.id == id; });
+    if (!id || r == std::end(g_picks)) return true;  // another request replaced it
+    if (!r->failed) {
+        // The settings screen asks every frame: the file is looked for 10 times a second.
+        const uint64_t now = monotonic_ns();
+        if (now < r->next_look) return false;
+        r->next_look = now + 90'000'000;
+        if (FILE* f = std::fopen((r->base + ".txt").c_str(), "r")) {
+            char buf[4096];
+            size_t n = std::fread(buf, 1, sizeof buf, f);
+            std::fclose(f);
+            std::remove((r->base + ".txt").c_str());
+            path.assign(buf, n);
+        } else if (access((r->base + ".fail").c_str(), F_OK) == 0) {  // the picker could not write it (Picker.write)
+            std::remove((r->base + ".fail").c_str());
+            nx::log("app: the picker could not write its answer");
+            // A folder's answer is a path, so a failed one is an empty one, as a cancelled one is.
+            if (r - std::begin(g_picks) != kPickFolder) path = "error:the answer could not be written (is the storage full?)";
+        } else {
+            return false;
+        }
+        while (!path.empty() && (path.back() == '\n' || path.back() == '\r')) path.pop_back();
+    }
+    std::vector<uint8_t> copy;
+    const bool file = r - std::begin(g_picks) == kPickFile;
+    if (file) {
+        if (FILE* f = std::fopen((r->base + ".bin").c_str(), "rb")) {
+            uint8_t buf[4096];
+            for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) copy.insert(copy.end(), buf, buf + n);
+            std::fclose(f);
+        }
+        std::remove((r->base + ".bin").c_str());
+    }
+    *r = {};
+    lk.unlock();  // the game folder may be on a slow memory card
+    if (file && path.rfind("ok:", 0) == 0) {
+        std::string why;
+        const std::string imported = nx::amiibo::import_dump(
+            copy, path.substr(3), {g_root + "/amiibo", std::string(g_app->activity->internalDataPath) + "/amiibo"}, &why);
+        path = imported.empty() ? "error:" + why : imported;
+    }
     return true;
 }
 
@@ -1313,13 +1465,14 @@ int read_refresh_rate(android_app* app) {
     return value;
 }
 
-// Whether a physical game controller is connected (InputDevice: a gamepad or joystick source, not virtual), through
-// JNI on android_main's thread.
-bool gamepad_connected(android_app* app) {
+// The physical game controllers connected (InputDevice: a gamepad or joystick source, not virtual), with their names
+// and USB/Bluetooth ids, through JNI on android_main's thread.
+std::vector<nx::plat::GamepadInfo> gamepads_connected(android_app* app) {
+    std::vector<nx::plat::GamepadInfo> pads;
     static JNIEnv* env = nullptr;
-    if (!env && app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+    if (!env && app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return pads;
     jclass dev = env->FindClass("android/view/InputDevice");
-    if (!dev || env->ExceptionCheck()) return env->ExceptionClear(), false;
+    if (!dev || env->ExceptionCheck()) return env->ExceptionClear(), pads;
     jmethodID ids_m = env->GetStaticMethodID(dev, "getDeviceIds", "()[I");
     jmethodID get_m = env->GetStaticMethodID(dev, "getDevice", "(I)Landroid/view/InputDevice;");
     jmethodID src_m = env->GetMethodID(dev, "getSources", "()I");
@@ -1327,47 +1480,34 @@ bool gamepad_connected(android_app* app) {
     jmethodID name_m = env->GetMethodID(dev, "getName", "()Ljava/lang/String;");
     jmethodID vendor_m = env->GetMethodID(dev, "getVendorId", "()I");
     jmethodID product_m = env->GetMethodID(dev, "getProductId", "()I");
-    bool found = false;
-    std::string pad_name;
-    int vendor = 0, product = 0;
-    if (ids_m && get_m && src_m && virt_m) {
+    if (ids_m && get_m && src_m && virt_m && name_m && vendor_m && product_m) {
         auto ids = static_cast<jintArray>(env->CallStaticObjectMethod(dev, ids_m));
         jsize n = ids ? env->GetArrayLength(ids) : 0;
         jint* v = n ? env->GetIntArrayElements(ids, nullptr) : nullptr;
-        for (jsize k = 0; k < n && !found; k++) {
+        for (jsize k = 0; k < n; k++) {
             jobject d = env->CallStaticObjectMethod(dev, get_m, v[k]);
             if (!d) continue;
             const jint src = env->CallIntMethod(d, src_m);
             const bool virt = env->CallBooleanMethod(d, virt_m);
-            found = !virt && ((src & 0x401) == 0x401 || (src & 0x1000010) == 0x1000010);  // SOURCE_GAMEPAD / _JOYSTICK
-            if (found) {
-                if (vendor_m) vendor = env->CallIntMethod(d, vendor_m);
-                if (product_m) product = env->CallIntMethod(d, product_m);
-                if (auto js = name_m ? static_cast<jstring>(env->CallObjectMethod(d, name_m)) : nullptr) {
-                    if (const char* c = env->GetStringUTFChars(js, nullptr)) {
-                        pad_name = c;
-                        env->ReleaseStringUTFChars(js, c);
+            if (!virt && ((src & 0x401) == 0x401 || (src & 0x1000010) == 0x1000010)) {  // SOURCE_GAMEPAD / _JOYSTICK
+                nx::plat::GamepadInfo pad{v[k], env->CallIntMethod(d, vendor_m), env->CallIntMethod(d, product_m), {}};
+                if (auto name = static_cast<jstring>(env->CallObjectMethod(d, name_m))) {
+                    if (const char* c = env->GetStringUTFChars(name, nullptr)) {
+                        pad.name = c;
+                        env->ReleaseStringUTFChars(name, c);
                     }
-                    env->DeleteLocalRef(js);
+                    env->DeleteLocalRef(name);
                 }
+                pads.push_back(std::move(pad));
             }
             env->DeleteLocalRef(d);
         }
         if (v) env->ReleaseIntArrayElements(ids, v, JNI_ABORT);
         if (ids) env->DeleteLocalRef(ids);
     }
-    if (env->ExceptionCheck()) env->ExceptionClear(), found = false;
+    if (env->ExceptionCheck()) env->ExceptionClear(), pads.clear();
     env->DeleteLocalRef(dev);
-    {
-        std::lock_guard lk(nx::plat::g_pad_info_lock);
-        const std::string kind = nx::plat::android_controller_kind(found, vendor, product, pad_name);
-        if (pad_name != nx::plat::g_pad_name || kind != nx::plat::g_pad_kind)
-            nx::log("input: controller %s (vendor %04x product %04x): %s", found ? pad_name.c_str() : "none", vendor, product,
-                    found ? kind.c_str() : "-");
-        nx::plat::g_pad_name = found ? pad_name : "";
-        nx::plat::g_pad_kind = kind;
-    }
-    return found;
+    return pads;
 }
 
 void on_cmd(android_app* app, int32_t cmd) {
@@ -1377,6 +1517,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             g_window = app->window;
             g_window_gen++;
             g_visible = true;
+            g_shown_count++;
             request_immersive();
             break;
         case APP_CMD_TERM_WINDOW:  // the window goes away once this returns
@@ -1385,9 +1526,13 @@ void on_cmd(android_app* app, int32_t cmd) {
             break;
         case APP_CMD_GAINED_FOCUS:
             g_visible = g_window != nullptr;
+            g_shown_count++;
             request_immersive();  // bars shown by a swipe hide again
+            rumble_focused(true);
             break;
         case APP_CMD_LOST_FOCUS:
+            rumble_focused(false);
+            input_lost();
             break;
         case APP_CMD_CONFIG_CHANGED:  // folded or unfolded, turned: the orientation allowed follows the screen's size
         case APP_CMD_WINDOW_RESIZED:
@@ -1395,15 +1540,20 @@ void on_cmd(android_app* app, int32_t cmd) {
             request_immersive();
             break;
         case APP_CMD_PAUSE:  // home, app switcher, screen off: the game holds (no window), so does its sound
+            nx::plat::driver_trial_paused(true);  // Android or the player may end the app from there: no fault of the driver
             audio_pause(true);
+            rumble_resumed(false);
+            input_lost();
             thermal_pause(true);  // and the phone gets the system's clock caps back
             nx::game_clock_save();  // a faster clock's gained time: Android may end the app from the background
             acnh_relay_android_background(g_root.c_str(), g_cache_dir.c_str());  // the island, on a worker
             break;
         case APP_CMD_RESUME:
+            nx::plat::driver_trial_paused(false);
             keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
             acnh_relay_android_resume(g_root.c_str(), g_cache_dir.c_str());  // a mark the pause could not write back
             audio_pause(false);
+            rumble_resumed(true);
             thermal_pause(false);
             break;
     }
@@ -1716,6 +1866,9 @@ extern "C" void android_main(android_app* app) {
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.
     // Without it the game language, frame generation and the frame rate chosen there were ignored on Android.
     nx::config_apply();
+    // For the texts before the settings screen is there (the GPU driver's notice). Here, on a thread Java knows: "auto"
+    // asks it for the phone's language, which would leave a game thread attached, and that aborts when it ends.
+    nx::ui::ui_set_language(nx::config_get("ui.language", "auto"));
     // The heap (scudo) zero-fills every allocation and gives freed pages back at once by default: in the replay, a
     // memset under each allocation and madvise churn (docs/nvn/android-perf/PLAN.md, phase 2). NX_MALLOC_TUNE=0: as
     // the system set it.
@@ -1819,6 +1972,18 @@ extern "C" void android_main(android_app* app) {
                 }
             }
         }
+        // The Amiibo tab's file pick (pick_file), whether or not the settings screen is open or the game reads the
+        // controller when it answers, and a tag loaded while the game scans. Here and not in read_pad, which runs on a
+        // game thread with the HID's lock held: an answer reads and writes files. Only a pending pick costs anything,
+        // and it looks for its answer 10 times a second.
+        if (started) {
+            static uint64_t next_pick_poll = 0;
+            if (const uint64_t now = monotonic_ns(); now >= next_pick_poll) {
+                next_pick_poll = now + 100'000'000;
+                nx::ui::amiibo_importer_poll();
+            }
+            nx::nfp_host::poll();
+        }
         // Every second: the panel's refresh rate (display_refresh_hz: the frames' pacing).
         static uint64_t next_refresh_poll = 0;
         if (uint64_t now = monotonic_ns(); now >= next_refresh_poll) {
@@ -1826,13 +1991,15 @@ extern "C" void android_main(android_app* app) {
             if (const int hz = read_refresh_rate(app); hz && hz != nx::plat::g_refresh_hz.load(std::memory_order_relaxed)) {
                 nx::log("display: %d Hz", hz);
                 ::acnh_platform_window_set_refresh_hz(hz);
+                nx::plat::g_refresh_hz.store(hz, std::memory_order_relaxed);
+                nx::plat::g_shown_count++;
             }
         }
         // Every 2 s: whether a game controller is connected (the touch controls hide while one is).
         static uint64_t next_pad_poll = 0;
         if (uint64_t now = monotonic_ns(); now >= next_pad_poll) {
             next_pad_poll = now + 2'000'000'000;
-            set_gamepad_connected(gamepad_connected(app));
+            set_gamepads(gamepads_connected(app));
         }
     }
 }

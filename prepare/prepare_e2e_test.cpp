@@ -10,6 +10,7 @@
 // tools/fetch_zig.py into <zig folder> when it is not there; exit 77, skipped, when that cannot be done), the library
 // loaded and its ABI checked against the player's (NX_GAME_ABI).
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -174,7 +175,12 @@ static size_t procs_with(const std::string& needle, size_t* clang = nullptr) {
     for (const auto& e : fs::directory_iterator("/proc", ec)) {
         const std::string pid = e.path().filename().string();
         if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
-        const std::string cmd = text(e.path() / "cmdline");  // empty once it has ended (a zombie)
+        std::string cmd;  // empty once it has ended (a zombie)
+        try {
+            cmd = text(e.path() / "cmdline");
+        } catch (const std::ios_base::failure&) {
+            continue;  // it ended between the open and the read (ESRCH, which libstdc++ throws): not running
+        }
         if (cmd.find(needle) == std::string::npos) continue;
         n++;
         if (cmd.find(std::string("\0clang\0", 7)) != std::string::npos) c++;
@@ -301,7 +307,7 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     for (prep::Stage st : {prep::Stage::Check, prep::Stage::ExeFS, prep::Stage::Shaders, prep::Stage::Packs, prep::Stage::Finish})
         CHECK(r.stages.count(st));
     for (const char* said : {"platforms: ", "exefs: analysis/main.bin (", "recompile skipped", "shaders: 2 converted",
-                             "romfs.pak: ", "aoc/1: 2 files", "spirv.pak: 2 shaders", "done: "})
+                             "romfs.pak: ", "aoc/1000: 2 files", "spirv.pak: 2 shaders", "done: "})
         CHECK(r.log.find(said) != std::string::npos);
     CHECK(!r.stages.count(prep::Stage::Recompile) && !r.stages.count(prep::Stage::Compile));
     CHECK(r.last.build_id == kId303 && r.last.version == "3.0.3" && r.last.out == s(fs::weakly_canonical(out1)));
@@ -312,18 +318,18 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     }
     CHECK(pkg && unknown);
     CHECK(r.log.find("warning: ") != std::string::npos && r.log.find("romfs.pak: ") != std::string::npos);
-    check_folder(in, out1, false, 1, hhp);
+    check_folder(in, out1, false, 1000, hhp);
 
     std::puts("prepare again on the same folder: what is right is kept");
     const auto pak_time = fs::last_write_time(out1 / "romfs.pak");
     r = run_prep(o);
     CHECK(r.last.rc == 0);
     CHECK(r.log.find("romfs.pak: written before from this RomFS") != std::string::npos);
-    CHECK(r.log.find("aoc/1: copied before") != std::string::npos);
+    CHECK(r.log.find("aoc/1000: copied before") != std::string::npos);
     CHECK(r.log.find("shaders: converted before, kept") != std::string::npos);
     CHECK(r.log.find("spirv.pak: written before, kept") != std::string::npos);
     CHECK(fs::last_write_time(out1 / "romfs.pak") == pak_time);
-    check_folder(in, out1, false, 1, hhp);
+    check_folder(in, out1, false, 1000, hhp);
 
     std::puts("a stage replacing what a complete folder holds takes its .import/complete away first");
     // the shaders converted again (spirv.pak gone), cancelled: not complete; then to the end: complete again
@@ -335,21 +341,31 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(r.last.rc == 4 && !fs::exists(out1 / ".import" / "complete"));
     r = run_prep(o);
     CHECK(r.last.rc == 0 && fs::exists(out1 / ".import" / "complete"));
-    check_folder(in, out1, false, 1, hhp);
+    check_folder(in, out1, false, 1000, hhp);
 #ifndef _WIN32
     if (geteuid() != 0) {  // permissions bind (root's do not)
-        // the add-on changed, its old copy cannot be removed whole (a folder of it read-only): the stage fails, and
-        // the folder, aoc/1 half gone, is not taken for complete
+        // the add-on changed, and aoc/ is read-only: the stage fails and the old copy is whole
+        const auto before = tree(out1 / "aoc" / "1000", false);
         write_file(hhp / "Model" / "c.bin", pattern(100, 11));
-        fs::permissions(out1 / "aoc" / "1" / "Layout", fs::perms::owner_read | fs::perms::owner_exec);
+        fs::permissions(out1 / "aoc", fs::perms::owner_read | fs::perms::owner_exec);
         r = run_prep(o);
-        fs::permissions(out1 / "aoc" / "1" / "Layout", fs::perms::owner_all);
+        fs::permissions(out1 / "aoc", fs::perms::owner_all);
         CHECK(r.last.rc == 1 && r.last.error.find("aoc") != std::string::npos);
-        CHECK(!fs::exists(out1 / ".import" / "complete"));
+        CHECK(tree(out1 / "aoc" / "1000", false) == before);
+        // a folder of the old copy read-only: the new one takes its place, the old one is kept whole
+        fs::permissions(out1 / "aoc" / "1000" / "Layout", fs::perms::owner_read | fs::perms::owner_exec);
+        r = run_prep(o);
+        fs::permissions(out1 / "aoc" / "1000.old" / "Layout", fs::perms::owner_all);
+        CHECK(r.last.rc == 0 && fs::exists(out1 / ".import" / "complete"));
+        check_folder(in, out1, false, 1000, hhp);
+        CHECK(tree(out1 / "aoc" / "1000.old", false) == before);
+        // and a second one has its own name
         fs::remove(hhp / "Model" / "c.bin");
         r = run_prep(o);
-        CHECK(r.last.rc == 0 && fs::exists(out1 / ".import" / "complete"));
-        check_folder(in, out1, false, 1, hhp);
+        CHECK(r.last.rc == 0 && fs::exists(out1 / "aoc" / "1000.old-2" / "Model" / "c.bin"));
+        CHECK(tree(out1 / "aoc" / "1000.old", false) == before);
+        check_folder(in, out1, false, 1000, hhp);
+        CHECK(!fs::exists(out1 / ".import" / "addons") && !fs::exists(out1 / ".import" / "addons.swap"));
     }
 #endif
 
@@ -369,7 +385,7 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(r.log.find("romfs.pak: written before") == std::string::npos && r.log.find("romfs.pak: ") != std::string::npos);
     CHECK(first_line(out1 / ".import" / "shaders.build_id") == kId303 &&
           first_line(out1 / ".import" / "romfs.pak.build_id") == kId303);
-    check_folder(in, out1, false, 1, hhp);
+    check_folder(in, out1, false, 1000, hhp);
     // a change of version cut short leaves the new ExeFS beside the old romfs.pak: refused as the RomFS, in place
     write_text(out1 / ".import" / "romfs.pak.build_id", other + "\n");
     prep::Options own = base_options(out1, {}, tool);
@@ -380,7 +396,7 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     write_text(out1 / ".import" / "romfs.pak.build_id", std::string(kId303) + "\n");
     r = run_prep(own);  // of this version: the folder prepared again from it
     CHECK(r.last.rc == 0 && r.log.find("shaders: converted before, kept") != std::string::npos);
-    check_folder(in, out1, false, 1, hhp);
+    check_folder(in, out1, false, 1000, hhp);
 
     std::puts("cancel while the shader tool runs");
     set_env("NX_FAKE_SHADER_SLEEP", "30");
@@ -416,8 +432,8 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     prep::Options od = base_options(dev, {}, tool);
     od.out.clear(), od.in_place = true;
     r = run_prep(od);
-    CHECK(r.last.rc == 2 && r.last.error.find(s(fs::path("dev") / "gen") + " was not made by ACNHRecomp's preparation") !=
-                                std::string::npos);
+    CHECK(r.last.rc == 2 &&
+          r.last.error.find(s(fs::path("dev") / "gen") + " was not made by ACNH Universal's preparation") != std::string::npos);
     fs::remove_all(dev / "gen");
     r = run_prep(od);
     CHECK(r.last.rc == 2 && r.last.error.find(s(fs::path("dev") / "spirv") + " was not made") != std::string::npos);
@@ -461,16 +477,235 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
                 " --out " + q(out2) + " --platforms this --shader-tool " + q(tool));
     CHECK(rc == 0);
     check_folder(in, out2, false, 2, hhp);
-    CHECK(!fs::exists(out2 / "aoc" / "1"));
+    CHECK(!fs::exists(out2 / "aoc" / "1") && !fs::exists(out2 / "aoc" / "1000"));
 
     std::puts("acnh_prepare GAME --in-place: the RomFS stays loose where it is");
     const fs::path in2 = work / "in2" / "ACNH";
     make_inputs(in2);
     write_file(in2 / "aoc" / "1" / "Layout" / "a.bin", pattern(3000, 9));
+    write_file(in2 / "aoc" / "1" / "Model" / "b.bin", pattern(500, 10));
     rc = sh(q(cli) + " " + q(in2) + " --in-place --platforms this --shader-tool " + q(tool));
     CHECK(rc == 0);
-    check_folder(in2, in2, true, 1, in2 / "aoc" / "1");
+    // aoc/1, where 0.11 and 0.12.0 put Happy Home Paradise, is renamed to the index the game uses
+    CHECK(!fs::exists(in2 / "aoc" / "1"));
+    check_folder(in2, in2, true, 1000, in2 / "aoc" / "1000");
+    CHECK(fs::file_size(in2 / "aoc" / "1000" / "Layout" / "a.bin") == 3000);
     CHECK(fs::exists(in2 / "Animal Crossing [01006F8002326000][v3.0.3].nsp"));  // left where it was
+    // one with the RomFS deeper in it (a folder above it was picked, as 0.12.0 took it whole): the RomFS is copied,
+    // and what was there stays
+    fs::rename(in2 / "aoc" / "1000", work / "hhp-romfs");
+    fs::create_directories(in2 / "aoc" / "1" / "dlc" / "01006F80023273E8");
+    fs::rename(work / "hhp-romfs", in2 / "aoc" / "1" / "dlc" / "01006F80023273E8" / "romfs");
+    rc = sh(q(cli) + " " + q(in2) + " --in-place --platforms this --shader-tool " + q(tool));
+    CHECK(rc == 0);
+    check_folder(in2, in2, true, 1000, in2 / "aoc" / "1" / "dlc" / "01006F80023273E8" / "romfs");
+
+    std::puts("acnh_prepare GAME --in-place: nothing in aoc/ is lost");
+    const std::string in_place = " --in-place --platforms this --shader-tool " + q(tool);
+    const fs::path aoc = in2 / "aoc";
+    // the sources inside the folder that their copies replace, with the player's own files beside them
+    fs::remove_all(aoc);
+    const fs::path inside = aoc / "1000" / "01006F80023273E8";
+    write_file(inside / "romfs" / "Model" / "a.bin", pattern(700, 3));
+    write_file(inside / "romfs" / "Layout" / "a.bin", pattern(40, 8));
+    write_file(inside / "exefs" / "mine.bin", pattern(50, 4));
+    write_file(aoc / "1000" / "01006F800232712C" / "romfs" / "f.bin", pattern(90, 5));
+    write_text(aoc / "1000" / "keep.nsp", "mine");
+    const auto all = tree(aoc / "1000", false);
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);
+    CHECK(tree(aoc / "1000.old", false) == all);
+    check_folder(in2, in2, true, 1000, aoc / "1000.old" / "01006F80023273E8" / "romfs");
+    CHECK(tree(aoc / "300") == tree(aoc / "1000.old" / "01006F800232712C" / "romfs"));
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0 && !fs::exists(aoc / "1000.old-2"));  // and again: nothing to do
+    // a swap cut short between its two renames (the record, what was there as .old, the copy, whatever it holds, still in
+    // .import/addons): what was there is put back, then the preparation starts over from it. The same from romfs/ picked.
+    for (const fs::path& pick : {in2, in2 / "romfs"}) {
+        fs::remove_all(aoc);
+        write_file(inside / "romfs" / "Model" / "a.bin", pattern(700, 3));
+        write_file(inside / "romfs" / "Layout" / "a.bin", pattern(40, 8));
+        write_text(aoc / "1000" / "keep.nsp", "mine");
+        const auto whole = tree(aoc / "1000", false);
+        fs::rename(aoc / "1000", aoc / "1000.old");
+        write_file(in2 / ".import" / "addons" / "1000" / "Model" / "half.bin", pattern(10, 1));
+        write_text(in2 / ".import" / "addons.swap", "1000 1000.old\n");
+        const std::string cmd = pick == in2 ? q(in2) : "--exefs " + q(in2 / "exefs") + " --romfs " + q(pick);
+        CHECK(sh(q(cli) + " " + cmd + in_place) == 0);
+        if (pick != in2) CHECK(fs::exists(aoc / "1000" / "keep.nsp"));  // put back; its add-ons are not in those picks
+        else check_folder(in2, in2, true, 1000, aoc / "1000.old" / "01006F80023273E8" / "romfs");
+        CHECK(tree(pick == in2 ? aoc / "1000.old" : aoc / "1000", false) == whole);
+        CHECK(!fs::exists(in2 / ".import" / "addons.swap") && !fs::exists(in2 / ".import" / "addons"));
+    }
+    // two add-ons, the source of one in the folder that the other's copy replaces: that folder is moved last, so cut
+    // short in between, both are still found; the log tells the order
+    struct Both { const char *holder, *first, *last, *first_id, *last_id; };
+    for (const Both& c : {Both{"1000", "300", "1000", "01006F800232712C", "01006F80023273E8"},
+                          Both{"300", "1000", "300", "01006F80023273E8", "01006F800232712C"}}) {
+        fs::remove_all(aoc);
+        write_file(aoc / c.holder / "a" / c.last_id / "romfs" / "Model" / "a.bin", pattern(700, 3));
+        write_file(aoc / c.holder / "b" / c.first_id / "romfs" / "Model" / "b.bin", pattern(300, 4));
+        write_text(aoc / c.holder / "keep.nsp", "mine");
+        const auto held = tree(aoc / c.holder, false);
+        prep::Options ob = base_options(in2, in2, tool);
+        ob.in_place = true;
+        r = run_prep(ob);
+        CHECK(r.last.rc == 0 && fs::exists(in2 / ".import" / "complete"));
+        const size_t one = r.log.find("aoc/" + std::string(c.first) + ": 1 files"),
+                     two = r.log.find("aoc/" + std::string(c.last) + ": 1 files");
+        CHECK(one != std::string::npos && two != std::string::npos && one < two);
+        CHECK(fs::exists(aoc / c.first / "Model" / "b.bin") && fs::exists(aoc / c.last / "Model" / "a.bin"));
+        CHECK(tree(aoc / (std::string(c.holder) + ".old"), false) == held);
+    }
+#ifndef _WIN32
+    // the same with the first one's romfs a link that leads out of the folder: moved last too, the link and where it
+    // leads kept
+    fs::remove_all(aoc);
+    const fs::path away = work / "away-romfs";
+    write_file(away / "b.bin", pattern(300, 4));
+    write_file(aoc / "1000" / "a" / "01006F80023273E8" / "romfs" / "Model" / "a.bin", pattern(700, 3));
+    fs::create_directories(aoc / "1000" / "b" / "01006F800232712C");
+    fs::create_directory_symlink(away, aoc / "1000" / "b" / "01006F800232712C" / "romfs");
+    prep::Options ol = base_options(in2, in2, tool);
+    ol.in_place = true;
+    r = run_prep(ol);
+    const size_t at300 = r.log.find("aoc/300: 1 files"), at1000 = r.log.find("aoc/1000: 1 files");
+    CHECK(r.last.rc == 0 && at300 != std::string::npos && at1000 != std::string::npos && at300 < at1000);
+    CHECK(fs::file_size(aoc / "300" / "b.bin") == 300 && fs::file_size(away / "b.bin") == 300);
+    CHECK(fs::is_symlink(aoc / "1000.old" / "b" / "01006F800232712C" / "romfs"));
+    if (geteuid() != 0) {  // a record that cannot be read: refused, and everything kept for when it can
+        fs::remove_all(aoc);
+        write_file(aoc / "1000.old" / "Model" / "a.bin", pattern(700, 3));
+        write_file(aoc / "1000.old" / "Layout" / "a.bin", pattern(40, 8));
+        write_file(in2 / ".import" / "addons" / "1000" / "half.bin", pattern(10, 1));
+        const fs::path record = in2 / ".import" / "addons.swap";
+        write_text(record, "1000 1000.old\n");
+        fs::permissions(record, fs::perms::none);
+        CHECK(sh(q(cli) + " " + q(in2) + in_place) == 2);
+        CHECK(fs::exists(record) && fs::exists(aoc / "1000.old" / "Model" / "a.bin") && !fs::exists(aoc / "1000"));
+        CHECK(fs::exists(in2 / ".import" / "addons" / "1000" / "half.bin"));
+        std::error_code rec;  // it may be gone: the checks above say so
+        fs::permissions(record, fs::perms::owner_read | fs::perms::owner_write, rec);
+        CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0 && !fs::exists(record));
+        CHECK(fs::exists(aoc / "1000" / "Model" / "a.bin") && !fs::exists(aoc / "1000.old"));
+    }
+#endif
+    // each one's source in the folder that the other's copy replaces: refused before anything is renamed
+    fs::remove_all(aoc);
+    write_file(aoc / "1000" / "x" / "01006F800232712C" / "romfs" / "Model" / "b.bin", pattern(300, 4));
+    write_file(aoc / "300" / "x" / "01006F80023273E8" / "romfs" / "Model" / "a.bin", pattern(700, 3));
+    const auto crossed = tree(aoc, false);
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 1 && tree(aoc, false) == crossed);
+    CHECK(!fs::exists(in2 / ".import" / "addons"));
+    // a swap cut short in a game folder below the pick (an emulator's dump folder): found from its RomFS, by the same
+    // command; the record of another game folder, above the one prepared, is not touched
+    const fs::path dump = work / "dump", dgame = dump / "01006F8002326000", dinside = dgame / "aoc" / "1000" / "01006F80023273E8";
+    make_inputs(dgame);
+    write_file(dinside / "romfs" / "Model" / "a.bin", pattern(700, 3));
+    write_file(dinside / "romfs" / "Layout" / "a.bin", pattern(40, 8));
+    const auto dwhole = tree(dgame / "aoc" / "1000", false);
+    fs::rename(dgame / "aoc" / "1000", dgame / "aoc" / "1000.old");
+    write_file(dgame / ".import" / "addons" / "1000" / "Model" / "half.bin", pattern(10, 1));
+    write_text(dgame / ".import" / "addons.swap", "1000 1000.old\n");
+    write_text(work / ".import" / "addons.swap", "1000 1000.old\n");
+    write_file(work / "aoc" / "1000.old" / "x.bin", pattern(10, 1));
+    write_file(work / ".import" / "addons" / "1000" / "x.bin", pattern(10, 1));
+    CHECK(sh(q(cli) + " " + q(dump) + in_place) == 0);
+    CHECK(fs::exists(dgame / "aoc" / "1000" / "Model" / "a.bin") && tree(dgame / "aoc" / "1000.old", false) == dwhole);
+    CHECK(!fs::exists(dgame / ".import" / "addons.swap"));
+    CHECK(fs::exists(work / ".import" / "addons.swap") && fs::exists(work / "aoc" / "1000.old") && !fs::exists(work / "aoc" / "1000"));
+    fs::remove_all(work / ".import");
+    fs::remove_all(work / "aoc");
+    // one that had ended (its copy no longer in .import/addons), or a record of something else: nothing is put back
+    for (const char* rec : {"1000 1000.old\n", "1000 ../1000.old\n", "x 1000.old\n", "1000 300.old\n", ""}) {
+        fs::remove_all(aoc);
+        fs::remove_all(in2 / ".import" / "addons");
+        write_file(aoc / "1000.old" / "Model" / "old.bin", pattern(10, 1));
+        write_text(in2 / ".import" / "addons.swap", rec);
+        if (std::string(rec) != "1000 1000.old\n") write_file(in2 / ".import" / "addons" / "1000" / "x", pattern(5, 1));
+        CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);
+        CHECK(!fs::exists(aoc / "1000") && fs::exists(aoc / "1000.old" / "Model" / "old.bin"));
+    }
+    // a copy left by a preparation cut short before its swap is never put in place
+    fs::remove_all(aoc);
+    write_file(in2 / ".import" / "addons" / "300" / "f.bin", pattern(10, 1));
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);
+    CHECK(!fs::exists(aoc / "300") && !fs::exists(in2 / ".import" / "addons"));
+    // the player's own <n>.new and <n>.part are never touched, also when one of them is picked
+    fs::remove_all(aoc);
+    write_file(aoc / "1000" / "stuff.bin", pattern(20, 1));
+    write_file(aoc / "1000.new" / "mine.bin", pattern(21, 1));
+    write_file(aoc / "1000.part" / "Model" / "a.bin", pattern(700, 3));
+    write_file(aoc / "1000.part" / "Layout" / "a.bin", pattern(40, 8));
+    const auto picked = tree(aoc / "1000.part", false);
+    CHECK(sh(q(cli) + " " + q(in2) + " --dlc " + q(aoc / "1000.part") + in_place) == 0);
+    CHECK(tree(aoc / "1000", false) == picked);
+    CHECK(tree(aoc / "1000.part", false) == picked && fs::file_size(aoc / "1000.new" / "mine.bin") == 21);
+    CHECK(fs::file_size(aoc / "1000.old" / "stuff.bin") == 20);
+    // a temporary copy of the preparation picked: refused before anything is deleted
+    fs::remove_all(aoc);
+    const fs::path temp = in2 / ".import" / "addons" / "1000";
+    write_file(temp / "Model" / "a.bin", pattern(700, 3));
+    CHECK(sh(q(cli) + " " + q(in2) + " --dlc " + q(temp) + in_place) == 1 && fs::exists(temp / "Model" / "a.bin"));
+    fs::remove_all(in2 / ".import" / "addons");
+    // an add-on in aoc/<n>/romfs, prepared twice
+    write_file(aoc / "1" / "romfs" / "Model" / "a.bin", pattern(700, 3));
+    write_file(aoc / "1" / "romfs" / "Layout" / "a.bin", pattern(40, 8));
+    for (int k = 0; k < 2; k++) {
+        CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);
+        check_folder(in2, in2, true, 1000, aoc / "1" / "romfs");
+    }
+    // what is not the add-on's, replaced by one picked, is kept
+    fs::remove_all(aoc);
+    write_file(aoc / "1000" / "MyStuff" / "unique.bin", pattern(60, 6));
+    CHECK(sh(q(cli) + " " + q(in2) + " --dlc " + q(hhp) + in_place) == 0);
+    check_folder(in2, in2, true, 1000, hhp);
+    CHECK(fs::file_size(aoc / "1000.old" / "MyStuff" / "unique.bin") == 60);
+    // an add-on deeper in aoc/1, prepared twice
+    fs::remove_all(aoc);
+    write_file(aoc / "1" / "dlc" / "01006F800232712C" / "romfs" / "f.bin", pattern(90, 5));
+    for (int k = 0; k < 2; k++) {
+        CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);
+        CHECK(tree(aoc / "300") == tree(aoc / "1" / "dlc" / "01006F800232712C" / "romfs"));
+    }
+    // a bad aoc/1000 beside a good aoc/1
+    fs::remove_all(aoc);
+    write_file(aoc / "1000" / "stuff.bin", pattern(20, 1));
+    write_file(aoc / "1" / "Model" / "a.bin", pattern(700, 3));
+    write_file(aoc / "1" / "Layout" / "a.bin", pattern(40, 8));
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);
+    check_folder(in2, in2, true, 1000, aoc / "1");
+    CHECK(fs::file_size(aoc / "1000.old" / "stuff.bin") == 20);
+#ifndef _WIN32
+    // aoc/1 a link to the player's folder: the link is renamed, never the folder
+    fs::remove_all(aoc);
+    const fs::path mine = work / "my-hhp";
+    write_file(mine / "Model" / "a.bin", pattern(700, 3));
+    fs::create_directories(aoc);
+    fs::create_directory_symlink(mine, aoc / "1");
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);
+    CHECK(fs::is_symlink(aoc / "1000") && !fs::is_symlink(aoc / "1") && fs::file_size(aoc / "1000" / "Model" / "a.bin") == 700);
+    CHECK(!fs::is_symlink(mine) && fs::file_size(mine / "Model" / "a.bin") == 700);
+    // aoc/ itself a link to the player's folder: nothing is written or renamed there
+    fs::remove_all(aoc);
+    const fs::path shared = work / "shared-aoc";
+    write_file(shared / "1000" / "stuff.bin", pattern(20, 1));
+    write_file(shared / "1" / "Model" / "a.bin", pattern(700, 3));
+    const auto linked = tree(shared, false);
+    fs::create_directory_symlink(shared, aoc);
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 1 && tree(shared, false) == linked);
+    fs::remove_all(shared / "1000");
+    CHECK(sh(q(cli) + " " + q(in2) + in_place) == 0);  // aoc/1 stays there, where the player reads it as 1000
+    CHECK(fs::file_size(shared / "1" / "Model" / "a.bin") == 700 && !fs::exists(shared / "1000"));
+    fs::remove(aoc);
+    if (geteuid() != 0) {  // aoc/ read-only: aoc/1 stays, where the player reads it as 1000
+        fs::remove_all(aoc);
+        write_file(aoc / "1" / "Model" / "a.bin", pattern(700, 3));
+        fs::permissions(aoc, fs::perms::owner_read | fs::perms::owner_exec);
+        rc = sh(q(cli) + " " + q(in2) + in_place);
+        fs::permissions(aoc, fs::perms::owner_all);
+        CHECK(rc == 0 && fs::file_size(aoc / "1" / "Model" / "a.bin") == 700);
+        CHECK(text(in2 / ".import" / "index.tsv").find("\taoc/1/Model/a.bin\n") != std::string::npos);
+    }
+#endif
 
     std::puts("folders named with accents (UTF-8 paths, Windows too): the API, then acnh_prepare GAME --in-place");
     const fs::path acc = work / kAccents, in3 = acc / "ACNH", hhp3 = acc / fs::path(u8"Cora\u00e7\u00e3o");
@@ -482,10 +717,135 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     oa.dlc_index = {1};
     r = run_prep(oa);
     CHECK(r.last.rc == 0 && r.last.out == s(fs::weakly_canonical(acc / "jogo")));
-    check_folder(in3, acc / "jogo", false, 1, hhp3);
+    check_folder(in3, acc / "jogo", false, 1000, hhp3);
     rc = sh(q(cli) + " " + q(in3) + " --in-place --platforms this --shader-tool " + q(tool));
     CHECK(rc == 0);
     check_folder(in3, in3, true, 0, {});
+
+    std::puts("acnh_prepare as recomplauncher.json runs it: GAME --dlc=DIR --out DIR --progress, then without the copy");
+    const fs::path rl = work / "rl copy", rldata = work / "rl data" / "game", said = work / "rl-said.txt";
+    make_inputs(rl);
+    const std::string rest = " --out " + q(rldata) + " --progress --shader-tool " + q(tool) + " > " + q(said);
+    CHECK(sh(q(cli) + " " + q(rl) + " " + q("--dlc=" + s(hhp)) + rest) == 0);
+    check_folder(rl, rldata, false, 1000, hhp);
+    {
+        const std::string out = text(said);
+        size_t lines = 0;
+        double last = 0;
+        bool rising = true, plain = out.find('\r') == std::string::npos || out.find("\r\n") != std::string::npos;
+        for (size_t at = 0, end; at < out.size(); at = end + 1) {
+            end = std::min(out.find('\n', at), out.size());
+            double v = 0;
+            if (out.compare(at, 9, "progress ") != 0 || std::sscanf(out.c_str() + at + 9, "%lf", &v) != 1) continue;
+            rising &= v >= last && v <= 1, last = v, lines++;
+        }
+        CHECK(lines >= 2 && rising && plain && last == 1 && out.find("progress 1 Ready") != std::string::npos);
+        CHECK(out.find("%  ") == std::string::npos);  // not the terminal's progress too
+    }
+    write_text(rldata / "user" / "device_save" / "main.dat", "island");
+    write_text(rldata / "config.ini", "[video]\nshadows = low\n");
+    fs::rename(rl, work / "rl gone");  // the copy deleted: the two arguments that name a pick are left out
+    CHECK(sh(q(cli) + rest) == 0 && text(said).find("progress 1 Ready") != std::string::npos);
+    check_folder(work / "rl gone", rldata, false, 1000, hhp);
+    CHECK(text(rldata / "user" / "device_save" / "main.dat") == "island" && text(rldata / "config.ini").find("low") != std::string::npos);
+    fs::create_directories(work / "rl empty");
+    CHECK(sh(q(cli) + " --out " + q(work / "rl empty") + " --progress 2> " + q(said)) == 64);  // nothing prepared there
+    CHECK(text(said) == "This game isn't prepared yet: choose your own extracted copy (a folder with exefs and romfs).\n");
+    CHECK(sh(q(cli) + " --frobnicate 2> " + q(said)) == 64);  // the reason is the last line
+    CHECK(text(said).ends_with("\nacnh_prepare: unknown option --frobnicate\n"));
+    // Settings changed or saves put back before the game is prepared: taken, and left as they are. Anything else: no.
+    for (int k = 0; k < 3; k++) {
+        const fs::path early = work / ("rl early " + std::to_string(k)) / "game";
+        if (k != 1) write_text(early / "config.ini", "[video]\nshadows = low\n");
+        if (k != 0) {
+            write_text(early / "users.txt", "4e584855534552310000000000000001 Player\n");
+            write_text(early / "user" / "device_save" / "main.dat", "island");
+            write_text(early / "user" / "profiles" / "default" / "device_save" / "main.dat", "other");
+        }
+        if (k == 2) write_text(early / "nx_play.log", "log");
+        const auto before = tree(early, false);
+        CHECK(sh(q(cli) + " --out " + q(early) + " --progress") == 64 && tree(early, false) == before);
+        CHECK(sh(q(cli) + " " + q(in) + " --out " + q(early) + " --progress --shader-tool " + q(tool)) == 0);
+        for (const char* f : {"config.ini", "users.txt", "user/device_save/main.dat",
+                              "user/profiles/default/device_save/main.dat", "nx_play.log"})
+            CHECK(fs::exists(early / f) == before.contains(f) && (!before.contains(f) || text(early / f).size() > 2));
+        if (k != 0) CHECK(text(early / "user" / "device_save" / "main.dat") == "island");
+    }
+    const fs::path others = work / "rl others";
+    write_text(others / "config.ini", "");
+    write_text(others / "photo.jpg", "mine");
+    CHECK(sh(q(cli) + " " + q(in) + " --out " + q(others) + " --progress --shader-tool " + q(tool)) == 2);
+    CHECK(text(others / "photo.jpg") == "mine");
+#if defined(__linux__)
+    // Killed with its process group, as RecompLauncher cancels: the tool, in a group of its own, ends too.
+    {
+        auto running = [&] {
+            int n = 0;
+            std::error_code ec;
+            for (fs::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+                const std::string pid = it->path().filename().string();
+                if (pid.find_first_not_of("0123456789") != std::string::npos) continue;
+                std::ifstream f(it->path() / "cmdline", std::ios::binary);
+                const std::string cmd((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                if (cmd.find(s(tool)) != std::string::npos && cmd.find("rl killed") != std::string::npos &&
+                    cmd.find("acnh_prepare") == std::string::npos && cmd.find("--spirv") != std::string::npos)
+                    n++;
+            }
+            return n;
+        };
+        set_env("NX_FAKE_SHADER_SLEEP", "30");
+        const std::string a_out = s(work / "rl killed"), a_in = s(in), a_tool = s(tool), a_cli = s(cli);
+        const pid_t pid = fork();
+        if (pid == 0) {
+            setpgid(0, 0);
+            execl(a_cli.c_str(), a_cli.c_str(), a_in.c_str(), "--out", a_out.c_str(), "--progress", "--shader-tool",
+                  a_tool.c_str(), static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        set_env("NX_FAKE_SHADER_SLEEP", nullptr);
+        int seen = 0;
+        for (int k = 0; k < 100 && !(seen = running()); k++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(pid > 0 && seen > 0);
+        kill(-pid, SIGKILL);
+        waitpid(pid, nullptr, 0);
+        for (int k = 0; k < 30 && running(); k++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(running() == 0);
+    }
+    // The helper alone killed: the preparation goes on without it, to the end.
+    {
+        const std::string a_out = s(work / "rl alone"), a_in = s(in), a_tool = s(tool), a_cli = s(cli);
+        set_env("NX_FAKE_SHADER_SLEEP", "2");
+        const pid_t pid = fork();
+        if (pid == 0) {
+            execl(a_cli.c_str(), a_cli.c_str(), a_in.c_str(), "--out", a_out.c_str(), "--progress", "--shader-tool",
+                  a_tool.c_str(), static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        set_env("NX_FAKE_SHADER_SLEEP", nullptr);
+        int helper = 0;  // its child that runs the same program
+        std::error_code ec;
+        for (int k = 0; k < 100 && !helper; k++) {
+            for (fs::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+                const std::string n = it->path().filename().string();
+                if (n.find_first_not_of("0123456789") != std::string::npos) continue;
+                std::string stat = text(it->path() / "stat");
+                const size_t p = stat.rfind(") ");
+                int parent = 0;
+                if (p == std::string::npos || std::sscanf(stat.c_str() + p + 4, "%d", &parent) != 1 || parent != pid) continue;
+                std::ifstream f(it->path() / "cmdline", std::ios::binary);
+                const std::string cmd((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                if (cmd.rfind(a_cli, 0) == 0) helper = std::atoi(n.c_str());
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(helper > 0);
+        if (helper > 0) kill(helper, SIGKILL);
+        int st = -1;
+        waitpid(pid, &st, 0);
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0 && fs::exists(work / "rl alone" / ".import" / "complete"));
+    }
+#endif
+    CHECK(sh(q(cli) + " " + q(in) + " --dlc= --out " + q(work / "out3")) == 64);
 
     std::puts("acnh_prepare: refused and wrong command lines");
     write_text(work / "game.nsp", "PFS0");
@@ -496,6 +856,72 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(sh(q(cli) + " " + q(in)) == 64);  // no --out, not in place
     CHECK(sh(q(cli) + " " + q(in) + " --dlc " + q(s(hhp) + ":0") + " --out " + q(work / "out3")) == 64);
     set_env("NX_PREPARE_SKIP_RECOMP", nullptr);
+
+    std::puts("the level of an x86-64 library, and its replacement");
+    const fs::path lv = work / "levels", lvd = lv / "game" / "linux-x64", lvl = lvd / "libacnh_game.so";
+    auto level = [&] { return gl::library_x86_level(s(lv), "linux-x64"); };
+    write_text(lvl, "old");
+    const std::pair<const char*, const char*> v2s[] = {
+        {"x86-64-v2\n", "4 x86-64-v2\n"}, {"x86-64-v2", "12 x86-64-v2"}, {"x86-64-v2\r\n", "4 x86-64-v2\r\n"}};
+    for (const auto& [cpu, rev] : v2s) {
+        write_text(lvd / "cpu.txt", cpu), write_text(lvd / "rev.txt", rev);
+        CHECK(level() == 2);
+    }
+    // cut short, or with more in them, or of another level: the highest one (the second value: rev.txt)
+    const std::pair<const char*, const char*> v3s[] = {
+        {"x86-64", "4 x86-64-v2"},   {"x86-64-v", "4 x86-64-v2"},    {"", "4 x86-64-v2"},
+        {"v2", "4 x86-64-v2"},       {"x86-64-v2 x", "4 x86-64-v2"}, {"x86-64-v1", "4 x86-64-v2"},
+        {"x86-64-v3", "4 x86-64-v2"}, {"x86-64-v2\nx86-64-v3\n", "4 x86-64-v2"}, {"x86-64-v2", "4"},
+        {"x86-64-v2", "4\n"},        {"x86-64-v2", ""},              {"x86-64-v2", "x86-64-v2"},
+        {"x86-64-v2", " x86-64-v2"}, {"x86-64-v2", "4 x86-64"},      {"x86-64-v2", "4 x86-64-v3"},
+        {"x86-64-v2", "4 x86-64-v2 x"}, {"x86-64-v3", "4"}};
+    for (const auto& [cpu, rev] : v3s) {
+        write_text(lvd / "cpu.txt", cpu), write_text(lvd / "rev.txt", rev);
+        if (level() != 3) std::printf("  cpu.txt '%s', rev.txt '%s'\n", cpu, rev);
+        CHECK(level() == 3);
+    }
+    for (const char* f : {"cpu.txt", "rev.txt"}) fs::remove(lvd / f);
+    CHECK(level() == 3);  // every library from before the levels
+
+    std::string err;
+    auto install = [&](int x86_level) {
+        write_text(lvd / "new.part", "new" + std::to_string(x86_level));
+        return gl::install_library(s(lv), "linux-x64", s(lvd / "new.part"), kId303, x86_level, err);
+    };
+    CHECK(install(2) && level() == 2 && text(lvl) == "new2" && first_line(lvd / "rev.txt") == "5 x86-64-v2");
+    int rev = 0;
+    std::ifstream(lvd / "rev.txt") >> rev;  // as ACNHRecomp 0.11 reads it
+    CHECK(rev == 5 && gl::library_current(s(lv), "linux-x64", kId303, 2));
+    write_text(lvd / "rev.txt", "4\n");  // its own v3 library, built over this one: cpu.txt stays
+    CHECK(level() == 3);
+    CHECK(install(2) && level() == 2);
+    CHECK(install(3) && level() == 3 && text(lvl) == "new3" && first_line(lvd / "rev.txt") == "5");
+    CHECK(first_line(lvd / "cpu.txt") == "x86-64-v3" && gl::library_current(s(lv), "linux-x64", kId303, 3));
+    CHECK(install(2) && level() == 2);
+    // the library cannot be replaced (the game has it open on Windows; here, what is linked is gone): it stays, as
+    // x86-64-v2, whatever was to replace it
+    for (int to : {3, 2}) {
+        CHECK(!gl::install_library(s(lv), "linux-x64", s(lvd / "missing.part"), kId303, to, err) && !err.empty());
+        CHECK(level() == 2 && text(lvl) == "new2" && !fs::exists(lvd / "cpu.txt.old"));
+    }
+    // cpu.txt cannot be set aside (a folder in the way): nothing is replaced
+    fs::create_directories(lvd / "cpu.txt.old" / "x");
+    CHECK(!install(3) && level() == 2 && text(lvl) == "new2");
+    fs::remove_all(lvd / "cpu.txt.old");
+    // a file beside the new library cannot be written: said, and x86-64-v3 is never taken for x86-64-v2
+    for (const char* f : {"abi.txt", "rev.txt", "build.txt", "cpu.txt"}) {
+        CHECK(install(2) && level() == 2);
+        fs::create_directories(lvd / (std::string(f) + ".part") / "x");
+        err.clear();
+        CHECK(!install(3) && err.find(f) != std::string::npos);
+        CHECK(level() == 3 && text(lvl) == "new3");
+        fs::remove_all(lvd / (std::string(f) + ".part"));
+    }
+    CHECK(install(2) && level() == 2 && install(3) && level() == 3);
+    const fs::path arm = lv / "game" / "android-arm64";  // ARM: no level
+    write_text(arm / "new.part", "arm");
+    CHECK(gl::install_library(s(lv), "android-arm64", s(arm / "new.part"), kId303, 0, err));
+    CHECK(first_line(arm / "rev.txt") == "5" && !fs::exists(arm / "cpu.txt") && gl::library_x86_level(s(lv), "android-arm64") == 0);
 
     std::vector<std::string> p;
     std::string bad;
@@ -550,7 +976,8 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
     const fs::path dir = out / "game" / t->name, lib = dir / t->lib_name;
     CHECK(fs::is_regular_file(lib) && fs::file_size(lib) > 1000);
     CHECK(first_line(dir / "abi.txt") == NX_GAME_ABI && std::string(gl::abi()) == NX_GAME_ABI);
-    CHECK(first_line(dir / "build.txt") == kId303 && first_line(dir / "rev.txt") == "4");
+    CHECK(first_line(dir / "build.txt") == kId303);
+    CHECK(first_line(dir / "rev.txt") == (gl::library_x86_level(s(out), target) == 2 ? "5 x86-64-v2" : "5"));
     CHECK(gl::library_current(s(out), target, kId303) && !gl::library_current(s(out), target, kId207));
     CHECK(!fs::exists(out / "gen") && !fs::exists(out / ".import" / ("build-" + target)));
     CHECK(!fs::exists(out / "game" / "windows-x64"));
@@ -577,7 +1004,7 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
     const auto lib_time = fs::last_write_time(lib);
     r = run_prep(o);
     CHECK(r.last.rc == 0 && !r.stages.count(prep::Stage::Compile));
-    CHECK(r.log.find("its library built from this main for this ACNHRecomp: kept") != std::string::npos);
+    CHECK(r.log.find("its library built from this main for this version of ACNH Universal: kept") != std::string::npos);
     CHECK(fs::last_write_time(lib) == lib_time);
 
     std::puts("cancel while compiling: zig stops with every compiler it started; prepared again, it ends (in a folder "
@@ -651,10 +1078,94 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
     CHECK(r.stages.count(prep::Stage::Recompile) && !r.stages.count(prep::Stage::Compile));
     CHECK(!fs::exists(out_recomp / ".import" / "complete") && !fs::exists(out_recomp / "game.ini"));
 
+    // Every x86-64 library at x86-64-v2 (a PC without AVX2, or --x86-level v2), with what the generated code uses that
+    // x86-64-v3 has instructions for. Windows' links its own C runtime and compiler-rt, which have an fma too.
+    std::puts("x86-64-v2 libraries");
+    const fs::path out2 = work / "out_v2";
+    if (sh("\"" + python + "\" -I " + q(src / "tools" / "make_fake_gen.py") + " " + q(out2) + " 24") != 0) {
+        std::puts("FAIL: tools/make_fake_gen.py");
+        return 1;
+    }
+    write_text(out2 / "gen" / "main" / "code_900.cpp", R"(#include "funcs.h"
+#include <cmath>
+#ifdef _WIN32
+#define EXPORT extern "C"
+#else
+#define EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+EXPORT float v2_fmaf(float a, float b, float c) { return std::fma(a, b, c); }
+EXPORT double v2_fma(double a, double b, double c) { return std::fma(a, b, c); }
+EXPORT float v2_half(uint16_t h) { return nx::f16_to_f32(uint16_t(nx::f32_to_f16(nx::f16_to_f32(h)))); }
+EXPORT void v2_vec(float* a, const float* b, const float* c, int n) {
+    for (int i = 0; i < n; i++) a[i] = std::fma(a[i], b[i], std::floor(c[i]));
+}
+EXPORT int v2_bits(uint64_t v) { return __builtin_popcountll(v) + __builtin_clzll(v | 1) + __builtin_ctzll(v | 1); }
+)");
+    prep::Options o2 = base_options(in, out2, tool);
+    o2.platforms = {"linux-x64", "windows-x64"};
+    o2.zig = s(zig_exe);
+    o2.cache = s(work / "zig-cache");
+    o2.x86_level = 2;
+    r = run_prep(o2);
+    if (r.last.rc != 0) std::fputs(r.log.c_str(), stdout);
+    CHECK(r.last.rc == 0 && r.last.platforms == 2);
+    for (const std::string& p : o2.platforms) {
+        CHECK(first_line(out2 / "game" / p / "cpu.txt") == "x86-64-v2" && gl::library_x86_level(s(out2), p) == 2);
+        CHECK(first_line(out2 / "game" / p / "rev.txt") == "5 x86-64-v2");
+        CHECK(gl::library_current(s(out2), p, kId303, 2) && !gl::library_current(s(out2), p, kId303, 3));
+    }
+    // one that does not say (every library before cpu.txt) is x86-64-v3
+    fs::remove(out2 / "game" / "windows-x64" / "cpu.txt");
+    CHECK(gl::library_x86_level(s(out2), "windows-x64") == 3);
+    CHECK(gl::library_current(s(out2), "windows-x64", kId303, 3) && !gl::library_current(s(out2), "windows-x64", kId303, 2));
+    CHECK(gl::library_x86_level(s(out2), "android-arm64") == 0);
+#if !defined(_WIN32) && defined(__x86_64__)
+    if (target == "linux-x64") {
+        void* h = dlopen(s(out2 / "game" / "linux-x64" / "libacnh_game.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!h) std::printf("  dlopen: %s\n", dlerror());
+        CHECK(h != nullptr);
+        if (h) {
+            auto ff = reinterpret_cast<float (*)(float, float, float)>(dlsym(h, "v2_fmaf"));
+            auto fd = reinterpret_cast<double (*)(double, double, double)>(dlsym(h, "v2_fma"));
+            auto half = reinterpret_cast<float (*)(uint16_t)>(dlsym(h, "v2_half"));
+            CHECK(ff && fd && half);
+            // soft_fma.c's: rounded twice, or a tie rounded to odd, these differ (tests/soft_fma_test.cpp)
+            if (ff) CHECK(ff(0x1.000002p0f, 0x1.fffffcp-25f, 0x1.000002p0f) == 0x1.000002p0f);
+            if (fd) CHECK(fd(0x1.80dbbap+20, 0x1.feeb6p-10, 0x1.e1c618b02faa7p+21) == 0x1.e2261ba301eeep+21);
+            if (half) CHECK(half(0x3c00) == 1.0f && half(0xc100) == -2.5f);
+        }
+    }
+#endif
+
     std::puts("a library of another runtime is built again");
     { std::ofstream(dir / "abi.txt") << "000000000000\n"; }
     CHECK(!gl::library_current(s(out), target, kId303));
     { std::ofstream(dir / "abi.txt") << NX_GAME_ABI << "\n"; }  // as built, for prepare_launcher_test
+
+    std::puts("a library older than the recompiler's fixes: the C++ is generated again, from the game folder alone");
+    const fs::path again = work / "out_again";
+    fs::remove_all(again);
+    fs::copy(out, again, fs::copy_options::recursive);
+    const fs::path again_dir = again / "game" / target;
+    prep::Options own = base_options(again, {}, tool);  // its own exefs/ and romfs.pak, and nothing else
+    own.out.clear(), own.in_place = true, own.skip_recompile = false;
+    own.platforms = o.platforms, own.zig = o.zig, own.cache = o.cache;
+    r = run_prep(own);
+    CHECK(r.last.rc == 0 && !r.stages.count(prep::Stage::Recompile));  // built by this one: kept
+    const std::string now_rev = first_line(again_dir / "rev.txt");
+    for (const char* abi : {NX_GAME_ABI, "7f5dbf0339d8"}) {  // of this runtime, and ACNHRecomp 0.11.0's
+        write_text(again_dir / "rev.txt", "4\n");
+        write_text(again_dir / "abi.txt", std::string(abi) + "\n");
+        CHECK(!gl::library_current(s(again), target, kId303));
+        r = run_prep(own);  // the synthetic main is no program: recompiling it is tried, and fails
+        CHECK(r.stages.count(prep::Stage::Recompile) && !r.stages.count(prep::Stage::Compile));
+        CHECK(r.last.rc == 1 && r.last.error.find("recompile: ") != std::string::npos);
+        CHECK(fs::is_regular_file(again_dir / t->lib_name));
+    }
+    write_text(again_dir / "rev.txt", now_rev + "\n");
+    write_text(again_dir / "abi.txt", std::string(NX_GAME_ABI) + "\n");
+    CHECK(gl::library_current(s(again), target, kId303));
+    fs::remove_all(again);
     return 0;
 }
 
@@ -670,7 +1181,7 @@ int main(int argc, char** argv) {
     } else if (mode == "zig" && argc == 8) {
         const fs::path work = argv[3];
         std::error_code ec;
-        for (const fs::path d : {fs::path("in"), fs::path("out_zig"), kAccents}) fs::remove_all(work / d, ec);
+        for (const fs::path d : {fs::path("in"), fs::path("out_zig"), fs::path("out_v2"), kAccents}) fs::remove_all(work / d, ec);
         fs::create_directories(work);
         rc = zig(argv[2], fs::absolute(work), fs::absolute(argv[4]), fs::absolute(argv[5]), argv[6], argv[7]);
     } else {
