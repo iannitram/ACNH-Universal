@@ -81,6 +81,21 @@ fn current_host() -> AcnhConfigHost {
     *host_lock().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[cfg(test)]
+pub(crate) fn reset_test_state() {
+    *host_lock().lock().unwrap_or_else(|e| e.into_inner()) = AcnhConfigHost::default();
+    {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.entries.clear();
+        st.loaded = false;
+        st.env_from_config.clear();
+        st.last_save_open_err = None;
+        st.last_save_rename_err = None;
+    }
+    FPS_LAST_GEN.store(0, Ordering::SeqCst);
+    FPS_CACHED.store(false, Ordering::SeqCst);
+}
+
 fn call_host_string(f: Option<extern "C" fn(*mut c_char, usize) -> usize>) -> Option<String> {
     let f = f?;
     let mut buf = vec![0u8; 512];
@@ -910,6 +925,13 @@ pub fn config_apply() {
             } else {
                 find_val(entries, m.key).unwrap_or("").to_string()
             };
+            // SpeedFix on with no explicit frame rate behaves as if video.frame_rate = 60.
+            // An explicit value (e.g. 30) still wins.
+            let value = if m.key == "video.frame_rate" && value.is_empty() && speedfix_enabled {
+                "60".to_string()
+            } else {
+                value
+            };
             if value.is_empty() {
                 continue;
             }
@@ -1185,8 +1207,6 @@ pub(crate) mod tests {
     use crate::sync::LockExt;
     use std::sync::atomic::AtomicUsize;
 
-    /// Held by every test that changes the settings (other modules' too: the settings are one store).
-    pub(crate) static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     static MODS_FETCH_COUNT: AtomicUsize = AtomicUsize::new(0);
     static CLOCK_APPLY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -1238,10 +1258,7 @@ pub(crate) mod tests {
 
     impl TestGuard {
         fn new(name: &str) -> Self {
-            let lock = TEST_LOCK
-                .get_or_init(|| Mutex::new(()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let lock = crate::test_lock::lock();
             let dir = std::env::temp_dir()
                 .join(format!("acnh_config_test_{name}_{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
@@ -1422,6 +1439,44 @@ video.frame_rate = 60
         assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
         assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
         assert_eq!(std::env::var("NX_MODS").unwrap(), "speedfix60");
+    }
+
+    #[test]
+    fn speedfix_on_without_frame_rate_defaults_to_60() {
+        let g = TestGuard::new("speedfix_default60");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+
+        config_load();
+        config_set("mods.speedfix", "1");
+        config_apply();
+
+        assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
+        assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
+        assert_eq!(std::env::var("NX_MODS").unwrap(), "speedfix60");
+    }
+
+    #[test]
+    fn speedfix_on_with_explicit_30_respects_30() {
+        let g = TestGuard::new("speedfix_explicit30");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+
+        config_load();
+        config_set("mods.speedfix", "1");
+        config_set("video.frame_rate", "30");
+        config_apply();
+
+        assert!(std::env::var_os("NX_SPEEDFIX").is_none());
+        assert!(std::env::var_os("NX_PRESENT_INTERVAL").is_none());
+    }
+
+    #[test]
+    fn speedfix_off_without_frame_rate_stays_unset() {
+        let _g = TestGuard::new("speedfix_off_norate");
+
+        config_load();
+        config_apply();
+
+        assert!(std::env::var_os("NX_SPEEDFIX").is_none());
     }
 
     #[test]

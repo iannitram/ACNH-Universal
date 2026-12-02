@@ -541,9 +541,7 @@ mod tests {
     #[test]
     fn right_stick_and_touch_screen() {
         let _g = TEST_LOCK.lock_or_recover();
-        let _c = crate::config::tests::TEST_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock_or_recover();
+        let _c = crate::test_lock::lock();
         install_test_host();
         let _ = get("", ""); // the settings loaded (empty) before any is set
         for key in [
