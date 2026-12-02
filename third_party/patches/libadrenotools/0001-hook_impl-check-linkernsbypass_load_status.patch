@@ -1,0 +1,37 @@
+From: Henrik Rydgard <hrydgard@gmail.com> (with Claude Opus 5.5)
+Source: https://github.com/bylaws/libadrenotools/pull/27 (open, commit 2b227dd57b39e5ff29112e734ea05458b21161cf)
+Licence: BSD-2-Clause, Copyright (c) 2021, Billy Laws (the licence of the project this patches; see LICENSE.BSD-2-Clause)
+Apply: in the libadrenotools root (tools/apply_adrenotools_patches.cmake does it)
+Subject: hook_impl: Check linkernsbypass_load_status() before using it
+
+libhook_impl.so links its own copy of linkernsbypass. With 0002 that copy resolves the linker's symbols on first use,
+so the hook must call linkernsbypass_load_status() before its first android_create_namespace() or
+android_get_exported_namespace(), or it calls through null function pointers.
+
+diff --git a/src/hook/hook_impl.cpp b/src/hook/hook_impl.cpp
+index 50e79a9..91acafd 100644
+--- a/src/hook/hook_impl.cpp
++++ b/src/hook/hook_impl.cpp
+@@ -52,6 +52,12 @@ __attribute__((visibility("default"))) void *hook_android_dlopen_ext(const char
+         return fallback();
+     }
+ 
++    // This library has its own copy of linkernsbypass, which resolves its symbols on first use
++    if (!linkernsbypass_load_status()) {
++        LOGI("hook_android_dlopen_ext: hook failed: linkernsbypass failed to load!");
++        return fallback();
++    }
++
+     // customDriverDir will be empty if ADRENOTOOLS_DRIVER_CUSTOM isn't set therefore it's fine to have either way
+     auto driverNs{android_create_namespace(filename, hook_params->customDriverDir.c_str(),
+                                            hook_params->hookLibDir.c_str(), ANDROID_NAMESPACE_TYPE_SHARED,
+@@ -142,6 +148,9 @@ __attribute__((visibility("default"))) void *hook_android_dlopen_ext(const char
+ __attribute__((visibility("default"))) void *hook_android_load_sphal_library(const char *filename, int flags) {
+     LOGI("hook_android_load_sphal_library: filename: %s", filename);
+ 
++    if (!linkernsbypass_load_status())
++        return nullptr;
++
+     // https://android.googlesource.com/platform/system/core/+/master/libvndksupport/linker.cpp
+     for (const char *name : {"sphal", "vendor", "default"}) {
+         if (auto vendorNs{android_get_exported_namespace(name)}) {

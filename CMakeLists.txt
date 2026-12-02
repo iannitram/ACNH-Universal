@@ -433,8 +433,13 @@ if(ANDROID)
     # libadrenotools (BSD-2-Clause): loads Turnip (tools/build_turnip.sh) instead of the phone's Adreno driver. Its
     # hook libraries (libhook_impl.so, libmain_hook.so, ...) go into the APK next to lib<game>.so.
     include(FetchContent)
+    # Two open fixes of other people's, applied to that commit (third_party/patches/libadrenotools, issue #462): the
+    # linker hack ran from a constructor at every launch, and died with SIGILL on Android 17 internal builds.
     FetchContent_Declare(adrenotools GIT_REPOSITORY https://github.com/bylaws/libadrenotools.git
-                         GIT_TAG 8fae8ce254dfc1344527e05301e43f37dea2df80 GIT_SUBMODULES_RECURSE TRUE)
+                         GIT_TAG 8fae8ce254dfc1344527e05301e43f37dea2df80 GIT_SUBMODULES_RECURSE TRUE
+                         PATCH_COMMAND ${CMAKE_COMMAND}
+                             -DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/libadrenotools
+                             -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/apply_adrenotools_patches.cmake)
     FetchContent_MakeAvailable(adrenotools)
     target_link_libraries(${NX_GAME} PRIVATE adrenotools)
     add_dependencies(${NX_GAME} hook_impl main_hook file_redirect_hook gsl_alloc_hook)
