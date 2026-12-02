@@ -26,6 +26,7 @@ dependencies = [
  "acnh-core",
  "android-activity 0.6.1",
  "arboard",
+ "chrono",
  "fs4",
  "gilrs",
  "image",
