@@ -521,7 +521,7 @@ impl crate::appgame::DownloadTransport for RemoteDownloadTransport<'_> {
 /// under `private_dir`.
 ///
 /// The bytes come by range from the `save-relay` game-file source (never through a whole-file
-/// read). `expected_build_id` and `expected_abi` are what this app requires; the manifest is
+/// read). `expected_build_ids` and `expected_abi` are what this app requires; the manifest is
 /// fetched once, inside [`crate::appgame::download`], and checked against them (an empty string
 /// skips that check).
 pub fn download_game_from_remote(
@@ -530,7 +530,7 @@ pub fn download_game_from_remote(
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
     download_game_from_remote_watched(
@@ -539,7 +539,7 @@ pub fn download_game_from_remote(
         dest,
         free_bytes,
         os,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         &mut |_, _| true,
     )
@@ -554,7 +554,7 @@ pub fn download_game_from_remote_watched(
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
     watch: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<std::path::PathBuf> {
@@ -566,7 +566,7 @@ pub fn download_game_from_remote_watched(
         private_dir,
         dest,
         free_bytes,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         &mut transport,
     )
@@ -574,7 +574,7 @@ pub fn download_game_from_remote_watched(
 
 /// Download the prepared game for `os` from `acnh-universal-game/<os>` using streaming Dropbox
 /// HTTP transfers when connected to Dropbox (so large packs like `romfs.pak` never buffer in RAM),
-/// or [`download_game_from_remote`] otherwise. `expected_build_id` and `expected_abi` come from
+/// or [`download_game_from_remote`] otherwise. `expected_build_ids` and `expected_abi` come from
 /// the caller, never from the manifest being checked.
 pub fn download_game_from_relay(
     relay: &SaveRelay,
@@ -582,7 +582,7 @@ pub fn download_game_from_relay(
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
     download_game_from_relay_watched(
@@ -591,7 +591,7 @@ pub fn download_game_from_relay(
         dest,
         free_bytes,
         os,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         &mut |_, _| true,
     )
@@ -606,7 +606,7 @@ pub fn download_game_from_relay_watched(
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
     watch: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<std::path::PathBuf> {
@@ -620,7 +620,7 @@ pub fn download_game_from_relay_watched(
             private_dir,
             dest,
             free_bytes,
-            expected_build_id,
+            expected_build_ids,
             expected_abi,
             &mut transport,
         );
@@ -637,7 +637,7 @@ pub fn download_game_from_relay_watched(
         dest,
         free_bytes,
         os,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         watch,
     )

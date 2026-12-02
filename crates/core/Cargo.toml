@@ -65,3 +65,4 @@ save-relay = { git = "https://github.com/iannitram/save-relay", rev = "1bb84b888
 
 [build-dependencies]
 sha2 = "0.10"
+sha1 = "0.10"
