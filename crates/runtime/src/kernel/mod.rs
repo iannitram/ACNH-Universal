@@ -89,8 +89,21 @@ impl Default for AcnhCpu {
 const _: () = {
     assert!(std::mem::align_of::<AcnhCpu>() == 16);
     assert!(std::mem::size_of::<AcnhCpu>() == 832);
+    assert!(std::mem::offset_of!(AcnhCpu, x) == 0);
     assert!(std::mem::offset_of!(AcnhCpu, v) == 256);
+    assert!(std::mem::offset_of!(AcnhCpu, nf) == 768);
+    assert!(std::mem::offset_of!(AcnhCpu, zf) == 769);
+    assert!(std::mem::offset_of!(AcnhCpu, cf) == 770);
+    assert!(std::mem::offset_of!(AcnhCpu, vf) == 771);
+    assert!(std::mem::offset_of!(AcnhCpu, fpcr) == 776);
+    assert!(std::mem::offset_of!(AcnhCpu, fpsr) == 784);
+    assert!(std::mem::offset_of!(AcnhCpu, tpidr) == 792);
+    assert!(std::mem::offset_of!(AcnhCpu, tpidrro) == 800);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_addr) == 808);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_val) == 816);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_val_hi) == 824);
     assert!(std::mem::align_of::<AcnhV128>() == 16);
+    assert!(std::mem::size_of::<AcnhV128>() == 16);
 };
 
 #[repr(C)]
