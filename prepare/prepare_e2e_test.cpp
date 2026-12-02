@@ -7,8 +7,8 @@
 //   prepare_e2e_test base <source dir> <work dir> <acnh_prepare> <fake shader tool>
 //   prepare_e2e_test zig <source dir> <work dir> <fake shader tool> <zig folder> <python> <zig host>
 // zig: the Compile stage with a real zig on tools/make_fake_gen.py's stand-in for the recompiled code (fetched with
-// `acnh-universal dev fetch-zig` into <zig folder> when it is not there; exit 77, skipped, when that cannot be done), the library
-// loaded and its ABI checked against the player's (NX_GAME_ABI).
+// `acnh-universal dev fetch-zig` into <zig folder> when it is not there; exit 77, skipped, when that cannot be
+// done), the library loaded and its ABI checked against the player's (NX_GAME_ABI).
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
