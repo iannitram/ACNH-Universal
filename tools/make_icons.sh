@@ -1,7 +1,8 @@
 #!/bin/bash
-# The app's icon for the computers, from android/icon_512.png (tools/make_android_icon.py): assets/acnhrecomp.png
-# (Linux), .ico (Windows, assets/acnhrecomp.rc), .icns (macOS, ACNHRecomp.app) and runtime/src/app_icon_rgba.inc
-# (the windows' icon, app_icon.cpp). Needs Python with Pillow; the .icns needs macOS (iconutil).
+# The app's icon for the computers, from android/icon_512.png: assets/acnhrecomp.png (Linux), .ico (Windows,
+# assets/acnhrecomp.rc), .icns (macOS, ACNHRecomp.app) and runtime/src/app_icon_rgba.inc (the windows' icon,
+# app_icon.cpp). The Android launcher PNGs (android/res/mipmap-*/ic_launcher*.png) are committed. Needs Python with
+# Pillow; the .icns needs macOS (iconutil).
 cd "$(dirname "$0")/.." || exit 1
 set -e
 python3 - <<'PY'

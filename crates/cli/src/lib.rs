@@ -100,6 +100,9 @@ struct Options {
     sync_arg: Option<String>,
     os: Option<String>,
     install: Option<PathBuf>,
+    android: bool,
+    packages: Vec<String>,
+    dev_args: Vec<String>,
 }
 
 fn parse(args: &[String]) -> std::result::Result<Options, String> {
@@ -128,11 +131,16 @@ fn parse(args: &[String]) -> std::result::Result<Options, String> {
             continue;
         }
 
-        if matches!(options.command.as_str(), "hub" | "sync")
+        if matches!(options.command.as_str(), "hub" | "sync" | "dev")
             && options.hub_action.is_none()
             && !arg.starts_with('-')
         {
             options.hub_action = Some(arg.clone());
+            index += 1;
+            continue;
+        }
+        if options.command == "dev" && options.hub_action.is_some() && !arg.starts_with('-') {
+            options.dev_args.push(arg.clone());
             index += 1;
             continue;
         }
@@ -171,10 +179,14 @@ fn parse(args: &[String]) -> std::result::Result<Options, String> {
                 options.with_prepared = true;
                 index += 1;
             }
+            "--android" if inline.is_none() => {
+                options.android = true;
+                index += 1;
+            }
             "--game" | "--target" | "--out" | "--profile" | "--address" | "--name" | "--peer"
             | "--hub" | "--prepared" | "--version" | "--commit" | "--build-id" | "--abi"
             | "--last-sync" | "--free" | "--keep" | "--server" | "--user" | "--device" | "--os"
-            | "--install" => {
+            | "--install" | "--package" => {
                 let value = match inline {
                     Some(value) => {
                         index += 1;
@@ -230,6 +242,7 @@ fn set_value(options: &mut Options, flag: &str, value: String) -> std::result::R
         "--device" => options.device = Some(value),
         "--os" => options.os = Some(value),
         "--install" => options.install = Some(PathBuf::from(value)),
+        "--package" => options.packages.push(value),
         _ => return Err(format!("unknown option {flag}\n{USAGE}")),
     }
     Ok(())
@@ -307,6 +320,7 @@ pub fn run(args: Vec<String>, cx: &mut Context<'_>) -> i32 {
         "steam-add" => steam_add(&options),
         "hub" => hub_command(&options, cx),
         "fleet" => fleet_command(&options),
+        "dev" => dev_command(&options),
         "manifest" => manifest_command(&options, cx),
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         "cloud-upload" => cloud_upload(&options, cx),
@@ -960,6 +974,44 @@ fn fleet_command(_options: &Options) -> Result<i32> {
     }
     for record in records {
         println!("{}", fleet::to_line(&record)?);
+    }
+    Ok(0)
+}
+
+/// The hidden `dev` commands the build scripts call (the old tools' replacements).
+fn dev_command(options: &Options) -> Result<i32> {
+    let usage = "usage: acnh-universal dev fetch-zig <host> <dest> [--android] | shader-tool <rid> <dest> | rust-licenses <out> [--target <t>] [--package <p>]...";
+    let argument = |index: usize, label: &str| {
+        options
+            .dev_args
+            .get(index)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| Error::Env(format!("{label} is required\n{usage}")))
+    };
+    match options.hub_action.as_deref() {
+        Some("fetch-zig") => {
+            acnh_core::prepare::dev_fetch_zig(
+                argument(0, "<host>")?,
+                Path::new(argument(1, "<dest>")?),
+                options.android,
+            )?;
+        }
+        Some("shader-tool") => {
+            acnh_core::prepare::dev_shader_tool(
+                argument(0, "<rid>")?,
+                Path::new(argument(1, "<dest>")?),
+            )?;
+        }
+        Some("rust-licenses") => {
+            let target = options.target.as_deref().unwrap_or("aarch64-linux-android");
+            acnh_core::prepare::dev_rust_licenses(
+                Path::new(argument(0, "<out>")?),
+                target,
+                &options.packages,
+            )?;
+        }
+        _ => return Err(Error::Env(usage.into())),
     }
     Ok(0)
 }

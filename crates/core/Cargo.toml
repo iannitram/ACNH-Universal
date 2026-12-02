@@ -56,6 +56,9 @@ zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 ruzstd = "0.9.1"
 tar = "0.4.46"
 flate2 = "1.1.11"
+# XZ decoding for the hidden `dev fetch-zig` command (zig publishes .tar.xz): pure Rust, so the
+# core stays free of C libraries on every target (SPEC M13).
+lzma-rs = "0.3.0"
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 save-relay = { git = "https://github.com/iannitram/save-relay", rev = "132b9e57c7a46c596aacbd3d0a56a2579d89b9bc", optional = true, default-features = false, features = ["http", "keyring"] }

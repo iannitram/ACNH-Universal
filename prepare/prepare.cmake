@@ -114,12 +114,12 @@ endforeach()
 
 # Tests (-DNX_TESTS=ON), synthetic inputs only (ctest -R prepare):
 #   prepare_e2e           the stages and acnh_prepare end to end, the recompile skipped and a fake shader tool
-#   prepare_e2e_zig       the Compile stage with a real zig (NX_PREPARE_ZIG_DIR, fetched there by tools/fetch_zig.py
-#                         when missing; skipped when it cannot be downloaded) on tools/make_fake_gen.py's stand-in
+#   prepare_e2e_zig       the Compile stage with a real zig (NX_PREPARE_ZIG_DIR, fetched there by
+#                         acnh-universal dev fetch-zig when missing; skipped when it cannot be downloaded) on tools/make_fake_gen.py's stand-in
 if(NX_TESTS AND NOT ANDROID)
     find_package(Python3 COMPONENTS Interpreter QUIET)
-    set(NX_PREPARE_ZIG_DIR "${CMAKE_BINARY_DIR}/zig" CACHE PATH "zig for prepare_e2e_zig (tools/fetch_zig.py)")
-    # zig's name for this computer (tools/fetch_zig.py's hosts)
+    set(NX_PREPARE_ZIG_DIR "${CMAKE_BINARY_DIR}/zig" CACHE PATH "zig for prepare_e2e_zig (acnh-universal dev fetch-zig)")
+    # zig's name for this computer (dev fetch-zig's hosts)
     string(TOLOWER "${CMAKE_HOST_SYSTEM_PROCESSOR}" nx_cpu)
     set(NX_ZIG_HOST "")
     if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND nx_cpu MATCHES "^(x86_64|amd64)$")

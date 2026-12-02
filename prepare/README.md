@@ -63,16 +63,16 @@ against this checkout's `runtime/include/nx/*.h` and `runtime/src/game_abi.cpp` 
 `build.txt` and `rev.txt` beside it say what it was built from, and one of another runtime is built again. Hot lists
 (`gamelib/hot/<build id>.txt`, none yet) build the functions the game spends its time in at -O2 and the rest faster.
 From the Importer's `src/gamelib/` (its runtime copies were identical to `runtime/`), without its package repair:
-`check_toolchain()` compares the zig folder with the `sizes.txt` `tools/fetch_zig.py` writes.
+`check_toolchain()` compares the zig folder with the `sizes.txt` `acnh-universal dev fetch-zig` writes.
 
 ## The tools it runs
 
-- zig 0.17.0: `tools/fetch_zig.py <host> <dest>` (x86_64-linux, aarch64-linux, x86_64-windows, aarch64-macos), checked
+- zig 0.17.0: `acnh-universal dev fetch-zig <host> <dest>` (x86_64-linux, aarch64-linux, x86_64-windows, aarch64-macos), checked
   against ziglang.org's SHA-256 and trimmed to the four targets (about 335 MB, 12,000 files). The release carries it
   as `tools/zig/` beside the launcher and `acnh_prepare` (in ACNHRecomp.app: `Contents/Resources/tools/zig/`; Android:
   `libzig.so` in the APK's native libraries, `--android` trimming its lib folder to the phone's own platform, about
   75 MB, unpacked from the APK's `assets/zig-lib.zip` with its `sizes.txt`: `--zig-lib`).
-- The shader tool: `tools/build_shader_tool.py <rid> <dest>` builds `tools/maxwell/spirv_harness` NativeAOT (one
+- The shader tool: `acnh-universal dev shader-tool <rid> <dest>` builds `tools/maxwell/spirv_harness` NativeAOT (one
   executable of about 5 MB, no .NET needed where it runs; .NET 10 SDK to build it), carried as `tools/shaders/`
   (in ACNHRecomp.app: `Contents/Resources/tools/shaders/`; Android: `linux-bionic-arm64`, `libspirv_harness.so` in the
   APK). Upstream's retired release scripts put both there.
@@ -121,8 +121,8 @@ the test prints, goes into `SOURCE`.
 - `prepare_e2e`: the stages and `acnh_prepare` end to end on a synthetic ExeFS (`io/test_inputs.h`), RomFS, add-on
   and a package beside them, the recompile skipped and `fake_shader_tool` for the shaders; the folder checked as the
   player reads it, kept again on a second run, a cancel during the shader tool, the refusals, `--in-place`.
-- `prepare_e2e_zig`: the Compile stage with a real zig (`NX_PREPARE_ZIG_DIR`, default `<build>/zig`, fetched by
-  `tools/fetch_zig.py` when missing; skipped when it cannot be downloaded) on `tools/make_fake_gen.py`'s stand-in; the
+- `prepare_e2e_zig`: the Compile stage with a real zig (`NX_PREPARE_ZIG_DIR`, default `<build>/zig`, fetched with
+  `acnh-universal dev fetch-zig` when missing; skipped when it cannot be downloaded) on `tools/make_fake_gen.py`'s stand-in; the
   library loaded and its `nx_game_abi()` compared with the player's; a cancel while compiling (no compiler left
   running, on Linux) and the same folder then prepared to its end; a recompile of the synthetic modules failing and
   tried without the variant first.

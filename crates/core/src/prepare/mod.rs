@@ -26,6 +26,7 @@ use std::process::{Command, Stdio};
 
 mod build;
 mod deliver;
+mod dev;
 mod game;
 mod local;
 mod recompile;
@@ -37,6 +38,7 @@ mod tools;
 
 pub use build::*;
 pub use deliver::*;
+pub use dev::*;
 pub use game::*;
 pub use local::*;
 pub use recompile::*;

@@ -28,7 +28,7 @@ while IFS= read -r -d '' f; do
     *.dat|*.zip|*.7z) echo "BLOCKED (game/derived file type): $f"; bad=1; continue ;;
   esac
   case "$lf" in
-    /android/res/mipmap-*/*.png|/android/icon_512.png) continue ;;  # the launcher icon, drawn by tools/make_android_icon.py
+    /android/res/mipmap-*/*.png|/android/icon_512.png) continue ;;  # the launcher icon, committed in git
     /assets/acnhrecomp.png|/assets/acnhrecomp.ico|/assets/acnhrecomp.icns) continue ;;  # the same, tools/make_icons.sh
   esac
   # A path git lists that is not a file or a symlink cannot be scanned: refuse it, never skip it.

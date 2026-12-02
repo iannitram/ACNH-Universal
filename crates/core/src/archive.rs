@@ -15,15 +15,18 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     TarGz,
+    TarXz,
     TarZst,
     Zip,
 }
 
 impl Kind {
-    /// `.tar.zst` and `.zip` by name; any other name is a `.tar.gz`, as before.
+    /// `.tar.xz`, `.tar.zst` and `.zip` by name; any other name is a `.tar.gz`, as before.
     pub fn of(name: &str) -> Self {
         if name.ends_with(".tar.zst") {
             Kind::TarZst
+        } else if name.ends_with(".tar.xz") {
+            Kind::TarXz
         } else if name.ends_with(".zip") {
             Kind::Zip
         } else {
@@ -86,6 +89,14 @@ pub fn extract(kind: Kind, archive: &Path, dest: &Path, strip: bool) -> Result<(
     let file = File::open(archive)?;
     match kind {
         Kind::TarGz => untar(flate2::read::GzDecoder::new(file), dest, strip),
+        Kind::TarXz => {
+            // zig publishes .tar.xz: lzma-rs decodes it in pure Rust, as the rest of the
+            // unpacking stays free of a host `tar` or `xz` binary (SPEC.md M13).
+            let mut raw = Vec::new();
+            lzma_rs::xz_decompress(&mut io::BufReader::new(file), &mut raw)
+                .map_err(|e| bad(format!("xz: {e}")))?;
+            untar(io::Cursor::new(raw), dest, strip)
+        }
         Kind::TarZst => {
             let dec = ruzstd::decoding::StreamingDecoder::new(io::BufReader::new(file))
                 .map_err(|e| bad(format!("zstd: {e}")))?;
@@ -335,6 +346,25 @@ mod tests {
         let out = dir.path().join("out");
         assert!(extract(Kind::TarGz, &ar, &out, false).is_err());
         assert!(!dir.path().join("evil").exists());
+    }
+
+    #[test]
+    fn tar_xz_unpacks() {
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(2);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, "top/f.txt", &b"ok"[..]).unwrap();
+        let raw = b.into_inner().unwrap();
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut io::Cursor::new(&raw[..]), &mut xz).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ar = dir.path().join("a.tar.xz");
+        fs::write(&ar, xz).unwrap();
+        let out = dir.path().join("out");
+        extract(Kind::of("a.tar.xz"), &ar, &out, true).unwrap();
+        assert_eq!(fs::read(out.join("f.txt")).unwrap(), b"ok");
     }
 
     #[test]
