@@ -20,6 +20,42 @@ pub struct HostConfig {
     pub pair: bool,
     /// Announce on the home network (mDNS). Tests that only use the port turn it off.
     pub announce: bool,
+    /// Called once per finished request, for the hub's log.
+    pub on_request: Option<Arc<dyn Fn(&RequestRecord) + Send + Sync>>,
+}
+
+/// One finished request, as the hub writes it to its log.
+pub struct RequestRecord {
+    pub addr: Option<SocketAddr>,
+    pub device: Option<String>,
+    pub op: Option<&'static str>,
+    pub bytes_sent: u64,
+    pub elapsed: Duration,
+    pub result: std::result::Result<(), String>,
+}
+
+impl std::fmt::Display for RequestRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let addr = self
+            .addr
+            .map(|addr| addr.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let device = self.device.as_deref().unwrap_or("unknown");
+        let op = self.op.unwrap_or("?");
+        let mib = self.bytes_sent / (1024 * 1024);
+        match &self.result {
+            Ok(()) => write!(
+                f,
+                "hub: {addr} {device} {op} sent {mib} MiB in {} s: ok",
+                self.elapsed.as_secs()
+            ),
+            Err(text) => write!(
+                f,
+                "hub: {addr} {device} {op} sent {mib} MiB in {} s: failed ({text})",
+                self.elapsed.as_secs()
+            ),
+        }
+    }
 }
 
 /// What a hub shows its owner.
@@ -180,8 +216,10 @@ impl HubHost {
                         let (dirs, config, worker, active, pairing) =
                             (&dirs, &config, &worker, &active, pairing.as_ref());
                         scope.spawn(move || {
+                            let addr = stream.peer_addr().ok();
                             if let Ok(mut transport) = TcpTransport::from_stream(stream) {
-                                let result = serve_request(
+                                let started = Instant::now();
+                                let (learned, result) = super::service::serve_request_reported(
                                     &mut transport,
                                     dirs,
                                     &config.builds,
@@ -189,13 +227,31 @@ impl HubHost {
                                     crate::recipe::serves(config.role),
                                     pairing,
                                 );
+                                let elapsed = started.elapsed();
+                                let bytes_sent = transport.bytes_written();
                                 if let Ok(mut status) = worker.status.lock() {
-                                    match result {
+                                    match &result {
                                         Ok(()) => status.served += 1,
                                         Err(error) => {
                                             status.last_error = Some(error.code().to_owned())
                                         }
                                     }
+                                }
+                                if let Some(on_request) = &config.on_request {
+                                    let (device, op) = match learned {
+                                        Some((op, device)) => (Some(device), Some(op)),
+                                        None => (None, None),
+                                    };
+                                    let result = result
+                                        .map_err(|error| format!("{}: {error}", error.code()));
+                                    on_request(&RequestRecord {
+                                        addr,
+                                        device,
+                                        op,
+                                        bytes_sent,
+                                        elapsed,
+                                        result,
+                                    });
                                 }
                             }
                             active.fetch_sub(1, Ordering::SeqCst);
@@ -312,6 +368,48 @@ mod tests {
         assert_eq!(
             pick_listen_addresses(Some(lan), Some(tailnet)),
             [lan, tailnet]
+        );
+    }
+
+    #[test]
+    fn a_request_record_is_one_line_with_its_result() {
+        let addr: SocketAddr = "100.87.92.92:51234".parse().unwrap();
+        let ok = RequestRecord {
+            addr: Some(addr),
+            device: Some("amd-handheld".into()),
+            op: Some("prepared"),
+            bytes_sent: 10431 * 1024 * 1024,
+            elapsed: Duration::from_secs(554),
+            result: Ok(()),
+        };
+        assert_eq!(
+            ok.to_string(),
+            "hub: 100.87.92.92:51234 amd-handheld prepared sent 10431 MiB in 554 s: ok"
+        );
+        let failed = RequestRecord {
+            addr: Some(addr),
+            device: Some("amd-handheld".into()),
+            op: Some("prepared"),
+            bytes_sent: 741 * 1024 * 1024,
+            elapsed: Duration::from_secs(907),
+            result: Err("io-timeout: read timed out".into()),
+        };
+        assert_eq!(
+            failed.to_string(),
+            "hub: 100.87.92.92:51234 amd-handheld prepared sent 741 MiB in 907 s: \
+             failed (io-timeout: read timed out)"
+        );
+        let unknown = RequestRecord {
+            addr: None,
+            device: None,
+            op: None,
+            bytes_sent: 0,
+            elapsed: Duration::ZERO,
+            result: Ok(()),
+        };
+        assert_eq!(
+            unknown.to_string(),
+            "hub: unknown unknown ? sent 0 MiB in 0 s: ok"
         );
     }
 }

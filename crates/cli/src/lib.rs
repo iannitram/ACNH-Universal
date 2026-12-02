@@ -862,6 +862,9 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                     prepared: options.prepared.clone(),
                     pair: options.pair,
                     announce: true,
+                    on_request: Some(std::sync::Arc::new(
+                        |record: &acnh_core::hub::RequestRecord| println!("{record}"),
+                    )),
                 },
             )?;
             for address in host.addresses() {

@@ -3,7 +3,7 @@
 //! again after an interruption. Synthetic files only.
 
 use acnh_core::bundle;
-use acnh_core::hub::{self, HostConfig, HubHost};
+use acnh_core::hub::{self, HostConfig, HubHost, RequestRecord};
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::recipe::Hub;
 use std::fs;
@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -73,6 +74,7 @@ fn host(folders: &Folders, builds: &Path) -> HubHost {
             prepared: None,
             pair: true,
             announce: false,
+            on_request: None,
         },
     )
     .unwrap()
@@ -83,6 +85,18 @@ fn wait_for_code(host: &HubHost) -> String {
     loop {
         if let Some(code) = host.status().code {
             return code;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_records(records: &Arc<Mutex<Vec<String>>>, count: usize) -> Vec<String> {
+    let start = Instant::now();
+    loop {
+        let lines = records.lock().unwrap().clone();
+        if lines.len() >= count {
+            return lines;
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(10));
@@ -177,6 +191,67 @@ fn a_hub_shows_a_generated_code_pairs_a_device_and_serves_the_published_build() 
 }
 
 #[test]
+fn a_hub_reports_each_request_as_one_line_without_the_pairing_code() {
+    let folders = Folders::new();
+    let install = install_folder(&folders, "install", 200_000, 7);
+    let builds = folders.path("builds");
+    let published = hub::publish_build(&builds, &install, Os::Mac, "3.0.2", "abc").unwrap();
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let records = Arc::clone(&records);
+        move |record: &RequestRecord| records.lock().unwrap().push(record.to_string())
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = HubHost::start(
+        folders.dirs("hub"),
+        vec![listener],
+        HostConfig {
+            name: "hub".into(),
+            role: Hub::Mac,
+            builds,
+            prepared: None,
+            pair: true,
+            announce: false,
+            on_request: Some(Arc::new(sink)),
+        },
+    )
+    .unwrap();
+    let code = wait_for_code(&host);
+    let client = folders.dirs("client");
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    assert!(hub::pair_hub(host.address(), &client, "phone", "hub", wrong, Os::Mac).is_err());
+    hub::pair_hub(host.address(), &client, "phone", "hub", &code, Os::Mac).unwrap();
+    let staged = hub::resume_dir(&client).unwrap();
+    let pulled = hub::pull_hub(host.address(), &client, "phone", "hub", Os::Mac, &staged).unwrap();
+    assert_eq!(pulled, published);
+
+    let lines = wait_for_records(&records, 3);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("failed") && line.contains("phone") && line.contains("pair")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(": ok") && line.contains("phone") && line.contains("pair")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains(": ok") && line.contains("phone") && line.contains("bundle")),
+        "{lines:?}"
+    );
+    for line in &lines {
+        assert!(!line.contains(&code), "pairing code leaked: {line}");
+        assert!(!line.contains(wrong), "pairing code leaked: {line}");
+    }
+    host.stop();
+}
+
+#[test]
 fn a_hub_serves_a_pairing_on_the_second_listener_just_like_the_first() {
     let folders = Folders::new();
     let install = install_folder(&folders, "install", 100_000, 4);
@@ -195,6 +270,7 @@ fn a_hub_serves_a_pairing_on_the_second_listener_just_like_the_first() {
             prepared: None,
             pair: true,
             announce: false,
+            on_request: None,
         },
     )
     .unwrap();
@@ -229,6 +305,7 @@ fn a_hub_refuses_a_listener_off_the_home_network() {
                 prepared: None,
                 pair: true,
                 announce: false,
+                on_request: None,
             },
         );
         assert!(matches!(result, Err(error) if error.code() == "hub"));
