@@ -157,6 +157,8 @@ jobs:
         run: bash tests/package_source_test.sh
       - name: Build version comes from the workspace manifest
         run: bash tests/build_version_test.sh
+      - name: Upstream behind report
+        run: bash tests/upstream_behind_test.sh
 
   boot-smoke:
     name: Boot smoke (Linux)
