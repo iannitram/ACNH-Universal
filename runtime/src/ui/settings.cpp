@@ -1130,8 +1130,10 @@ void page_video() {
               w);
     });
     row("video.framerate", PER_DEVICE("video.framerate.desc"), [&](float w) {
-        // No choice yet: 30, as config.cpp applies.
-        choice("video.frame_rate", config_get("video.frame_rate", "30"),
+        // No choice yet: 60 with SpeedFix on, else 30, as config_apply applies.
+        const std::string speedfix = config_get("mods.speedfix", "0");
+        const bool speedfix_on = speedfix == "1" || speedfix == "on" || speedfix == "true";
+        choice("video.frame_rate", config_get("video.frame_rate", speedfix_on ? "60" : "30"),
                {{"30", console("video.framerate.30")}, {"60", tr("video.framerate.60")}}, w, [&](const std::string& v) {
                    store("video.frame_rate", v);
                    if (v == "60") store("mods.speedfix", "1");
