@@ -21,5 +21,7 @@ offered (R36).
 ## Keeping up
 
 [`tools/upstream_behind.sh`](../tools/upstream_behind.sh) says how far behind we are: it counts the upstream commits
-not yet in our `main` and prints the oldest one. It does not fetch, so I fetch `upstream` first. Whether a scheduled
-check runs it is my decision and is not in this change.
+not yet in our `main` and prints the oldest one. It does not fetch, so I fetch `upstream` first.
+
+The sync stays by hand, and this log is the evidence (my ruling, 2026-12-02, on #440: "By hand, log is evidence").
+No workflow fails when `main` falls behind: `tools/upstream_behind.sh` only reports.
