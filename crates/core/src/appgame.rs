@@ -8,7 +8,7 @@
 
 use crate::error::{Error, Result};
 use crate::fsutil::{make_read_only_recursive, remove_tree_writable, set_writable};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -321,8 +321,19 @@ impl Manifest {
     /// Hash every file under `root` (links followed; `.DS_Store` and any `manifest.json*` left
     /// out) into a manifest with paths relative to `root`, written with `/`.
     pub fn scan(root: &Path, build_id: &str, nx_game_abi: &str) -> Result<Self> {
+        Self::scan_with_digests(root, build_id, nx_game_abi, &HashMap::new())
+    }
+
+    /// `scan`, but a file whose relative path is in `known` takes that SHA-256 instead of being
+    /// read again: a pak hashed while it was copied is not read a second time.
+    pub fn scan_with_digests(
+        root: &Path,
+        build_id: &str,
+        nx_game_abi: &str,
+        known: &HashMap<String, String>,
+    ) -> Result<Self> {
         let mut files = Vec::new();
-        collect_files(root, Path::new(""), &mut files)?;
+        collect_files(root, Path::new(""), known, &mut files)?;
         Self::new(build_id, nx_game_abi, files)
     }
 
@@ -729,7 +740,12 @@ pub fn install_partial(private_dir: &Path, dest: &Path, manifest_bytes: &[u8]) -
     finalize_partial(&partial, dest)
 }
 
-fn collect_files(dir: &Path, prefix: &Path, out: &mut Vec<ManifestFile>) -> Result<()> {
+fn collect_files(
+    dir: &Path,
+    prefix: &Path,
+    known: &HashMap<String, String>,
+    out: &mut Vec<ManifestFile>,
+) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -741,17 +757,21 @@ fn collect_files(dir: &Path, prefix: &Path, out: &mut Vec<ManifestFile>) -> Resu
         let rel = prefix.join(&name);
         let meta = fs::metadata(&path)?;
         if meta.is_dir() {
-            collect_files(&path, &rel, out)?;
+            collect_files(&path, &rel, known, out)?;
         } else if meta.is_file() {
             let rel_str = rel
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
+            let sha256 = match known.get(&rel_str) {
+                Some(sha256) => sha256.clone(),
+                None => sha256_file(&path)?,
+            };
             out.push(ManifestFile {
                 path: rel_str,
                 size: meta.len(),
-                sha256: sha256_file(&path)?,
+                sha256,
             });
         }
     }

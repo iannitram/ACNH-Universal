@@ -381,7 +381,8 @@ fn android_delivery_builds_from_the_prepared_folder_and_lands_where_the_app_down
     .unwrap();
 
     assert_eq!(out, delivery);
-    assert!(!seen.is_empty());
+    // The Android build makes its own game library: the host player's stage is not run.
+    assert!(!seen.is_empty() && !seen.contains(&Stage::Build));
     // The script gets the folders Prepare made, not the checkout's own.
     let script = fake
         .args
@@ -407,6 +408,15 @@ fn android_delivery_builds_from_the_prepared_folder_and_lands_where_the_app_down
     assert!(paths.contains(&"libacnh_game.so"));
     assert!(paths.contains(&"romfs.pak"));
     assert!(paths.contains(&"spirv.pak"));
+    // The paks' digests come from the copy: they must still be the staged files' own.
+    for file in &manifest.files {
+        let staged = delivery.join(&file.path);
+        assert_eq!(file.size, std::fs::metadata(&staged).unwrap().len());
+        assert_eq!(
+            file.sha256,
+            acnh_core::appgame::sha256_file(&staged).unwrap()
+        );
+    }
 }
 
 #[test]
@@ -1258,7 +1268,9 @@ fn ios_runs_the_stages_the_packs_and_the_two_scripts() {
         seen.push(s)
     })
     .unwrap();
-    assert_eq!(seen, STAGES.to_vec());
+    // The iOS build carries its own player: the host player's stage is not run.
+    let host_stages: Vec<Stage> = STAGES.into_iter().filter(|s| *s != Stage::Build).collect();
+    assert_eq!(seen, host_stages);
     assert!(req.out.join("romfs.pak").is_file());
     assert!(req.out.join("spirv.pak").is_file());
     let mut stages = scripted();
