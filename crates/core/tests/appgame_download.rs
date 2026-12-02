@@ -68,6 +68,7 @@ impl DownloadTransport for FakeTransport {
         &mut self,
         path: &str,
         offset: u64,
+        _total: u64,
         out: &mut dyn Write,
     ) -> acnh_core::Result<u64> {
         self.range_calls.push((path.to_owned(), offset));
@@ -121,6 +122,123 @@ fn decoy_entries() -> Vec<(&'static str, Vec<u8>)> {
         ("romfs.pak", vec![b'R'; 1024]),
         ("spirv.pak", vec![b'S'; 512]),
     ]
+}
+
+/// A [`GameSource`] that records every `read_bounded` and `fetch(path, start, len)` call, so a
+/// test can prove the download reads the manifest once and payload bytes only by bounded ranges.
+#[cfg(feature = "relay")]
+mod counting {
+    use save_relay::gamefiles::{GameSource, RangeAnswer};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    struct Calls {
+        fetch: Mutex<Vec<(String, u64, u64)>>,
+        read: Mutex<Vec<String>>,
+    }
+
+    #[derive(Clone)]
+    pub struct CountingSource {
+        manifest: Vec<u8>,
+        files: BTreeMap<String, Vec<u8>>,
+        calls: Arc<Calls>,
+    }
+
+    impl CountingSource {
+        pub fn new(manifest: Vec<u8>, files: BTreeMap<String, Vec<u8>>) -> Self {
+            Self {
+                manifest,
+                files,
+                calls: Arc::new(Calls {
+                    fetch: Mutex::new(Vec::new()),
+                    read: Mutex::new(Vec::new()),
+                }),
+            }
+        }
+
+        pub fn fetches(&self) -> Vec<(String, u64, u64)> {
+            self.calls.fetch.lock().unwrap().clone()
+        }
+
+        pub fn reads(&self) -> Vec<String> {
+            self.calls.read.lock().unwrap().clone()
+        }
+    }
+
+    impl GameSource for CountingSource {
+        fn service(&self) -> &'static str {
+            "fake"
+        }
+
+        fn read_bounded(&self, path: &str, max: usize) -> save_relay::Result<Vec<u8>> {
+            self.calls.read.lock().unwrap().push(path.to_owned());
+            if path.ends_with("manifest.json") {
+                if self.manifest.len() > max {
+                    return Err(save_relay::Error::ManifestInvalid(
+                        "manifest too long".into(),
+                    ));
+                }
+                Ok(self.manifest.clone())
+            } else if let Some(data) = self.files.get(path) {
+                Ok(data.clone())
+            } else {
+                Err(save_relay::Error::NotFound(path.to_owned()))
+            }
+        }
+
+        fn fetch(&self, path: &str, start: u64, len: u64) -> save_relay::Result<RangeAnswer> {
+            self.calls
+                .fetch
+                .lock()
+                .unwrap()
+                .push((path.to_owned(), start, len));
+            let data = self
+                .files
+                .get(path)
+                .ok_or_else(|| save_relay::Error::NotFound(path.to_owned()))?;
+            let size = data.len() as u64;
+            let end = start.saturating_add(len).min(size);
+            let body = data[start as usize..end as usize].to_vec();
+            let content_range = if body.is_empty() {
+                None
+            } else {
+                Some(format!("bytes {start}-{}/{size}", end - 1))
+            };
+            Ok(RangeAnswer {
+                status: 206,
+                content_range,
+                content_encoding: None,
+                content_type: None,
+                identity: Some("rev".into()),
+                body,
+            })
+        }
+    }
+}
+
+#[cfg(feature = "relay")]
+fn counting_source(
+    build_id: &str,
+    abi: &str,
+    entries: Vec<(&str, Vec<u8>)>,
+) -> counting::CountingSource {
+    let mut files = BTreeMap::new();
+    let mut manifest_files = Vec::new();
+    for (rel, data) in entries {
+        manifest_files.push(ManifestFile {
+            path: rel.to_owned(),
+            size: data.len() as u64,
+            sha256: sha256_hex(&data),
+        });
+        files.insert(format!("acnh-universal-game/linux/{rel}"), data);
+    }
+    let manifest = Manifest {
+        version: 1,
+        build_id: build_id.to_owned(),
+        nx_game_abi: abi.to_owned(),
+        files: manifest_files,
+    };
+    counting::CountingSource::new(manifest.to_json().into_bytes(), files)
 }
 
 #[test]
@@ -393,53 +511,53 @@ fn the_stepwise_api_applies_the_same_resume_rule() {
 #[test]
 fn remote_download_transport_downloads_and_reports_missing_manifest() {
     use acnh_core::relay::download_game_from_remote;
-    use save_relay::remote::{Precondition, Remote, RemoteEntry};
+    use save_relay::gamefiles::{GameSource, RangeAnswer};
     use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    struct MemRemote(Mutex<BTreeMap<String, Vec<u8>>>);
-    impl Remote for MemRemote {
-        fn get(&self, path: &str) -> save_relay::Result<(Vec<u8>, String)> {
+    struct MemSource(Mutex<BTreeMap<String, Vec<u8>>>);
+    impl GameSource for MemSource {
+        fn service(&self) -> &'static str {
+            "fake"
+        }
+        fn read_bounded(&self, path: &str, _max: usize) -> save_relay::Result<Vec<u8>> {
             self.0
                 .lock()
                 .unwrap()
                 .get(path)
                 .cloned()
-                .map(|b| (b, "etag".into()))
                 .ok_or_else(|| save_relay::Error::NotFound(path.to_owned()))
         }
-        fn put(&self, path: &str, data: &[u8], _pre: &Precondition) -> save_relay::Result<String> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(path.to_owned(), data.to_vec());
-            Ok("etag".into())
-        }
-        fn list(&self, _prefix: &str) -> save_relay::Result<Vec<RemoteEntry>> {
-            Ok(vec![])
-        }
-        fn delete(&self, path: &str) -> save_relay::Result<()> {
-            self.0.lock().unwrap().remove(path);
-            Ok(())
-        }
-        fn mkcol(&self, _path: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn copy(&self, _from: &str, _to: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn move_to(&self, _from: &str, _to: &str) -> save_relay::Result<()> {
-            Ok(())
+        fn fetch(&self, path: &str, start: u64, len: u64) -> save_relay::Result<RangeAnswer> {
+            let map = self.0.lock().unwrap();
+            let data = map
+                .get(path)
+                .ok_or_else(|| save_relay::Error::NotFound(path.to_owned()))?;
+            let size = data.len() as u64;
+            let end = start.saturating_add(len).min(size);
+            let body = data[start as usize..end as usize].to_vec();
+            let content_range = if body.is_empty() {
+                None
+            } else {
+                Some(format!("bytes {start}-{}/{size}", end.saturating_sub(1)))
+            };
+            Ok(RangeAnswer {
+                status: 206,
+                content_range,
+                content_encoding: None,
+                content_type: None,
+                identity: Some("rev".into()),
+                body,
+            })
         }
     }
 
     let tmp = TempDir::new().unwrap();
     let private = tmp.path().join("private");
     let dest = private.join(GAME_DIR);
-    let empty_remote: Arc<dyn Remote> = Arc::new(MemRemote(Mutex::new(BTreeMap::new())));
-    let err =
-        download_game_from_remote(empty_remote, &private, &dest, 1024 * 1024, "linux", "", "")
-            .unwrap_err();
+    let empty = MemSource(Mutex::new(BTreeMap::new()));
+    let err = download_game_from_remote(&empty, &private, &dest, 1024 * 1024, "linux", "", "")
+        .unwrap_err();
     assert!(err.to_string().contains("No prepared game"));
 
     let mut map = BTreeMap::new();
@@ -469,10 +587,10 @@ fn remote_download_transport_downloads_and_reports_missing_manifest() {
         "acnh-universal-game/linux/manifest.json".into(),
         manifest.to_json().into_bytes(),
     );
-    let remote: Arc<dyn Remote> = Arc::new(MemRemote(Mutex::new(map)));
+    let source = MemSource(Mutex::new(map));
     // The caller's expectations are checked: a different build id is refused.
     let err = download_game_from_remote(
-        Arc::clone(&remote),
+        &source,
         &private,
         &dest,
         1024 * 1024,
@@ -483,7 +601,7 @@ fn remote_download_transport_downloads_and_reports_missing_manifest() {
     .unwrap_err();
     assert!(err.to_string().contains("build id mismatch"));
     let err = download_game_from_remote(
-        Arc::clone(&remote),
+        &source,
         &private,
         &dest,
         1024 * 1024,
@@ -493,9 +611,16 @@ fn remote_download_transport_downloads_and_reports_missing_manifest() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("NX_GAME_ABI mismatch"));
-    let installed =
-        download_game_from_remote(remote, &private, &dest, 1024 * 1024, "linux", BUILD_ID, ABI)
-            .expect("remote download should succeed");
+    let installed = download_game_from_remote(
+        &source,
+        &private,
+        &dest,
+        1024 * 1024,
+        "linux",
+        BUILD_ID,
+        ABI,
+    )
+    .expect("remote download should succeed");
     assert_eq!(installed, dest);
     assert!(dest.join("analysis/main.bin").is_file());
     assert!(dest.join("libacnh_game.so").is_file());
@@ -606,43 +731,48 @@ fn write_refuses_a_manifest_that_does_not_match_the_files() {
 #[test]
 fn remote_download_fetches_the_manifest_once() {
     use acnh_core::relay::download_game_from_remote;
-    use save_relay::remote::{Precondition, Remote, RemoteEntry};
+    use save_relay::gamefiles::{GameSource, RangeAnswer};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
 
     struct One {
         manifest: Vec<u8>,
         body: Vec<u8>,
         manifest_gets: AtomicUsize,
     }
-    impl Remote for One {
-        fn get(&self, path: &str) -> save_relay::Result<(Vec<u8>, String)> {
+    impl GameSource for One {
+        fn service(&self) -> &'static str {
+            "fake"
+        }
+        fn read_bounded(&self, path: &str, _max: usize) -> save_relay::Result<Vec<u8>> {
             if path.ends_with("manifest.json") {
                 self.manifest_gets.fetch_add(1, Ordering::SeqCst);
-                Ok((self.manifest.clone(), "e".into()))
+                Ok(self.manifest.clone())
             } else if path.ends_with("data.bin") {
-                Ok((self.body.clone(), "e".into()))
+                Ok(self.body.clone())
             } else {
                 Err(save_relay::Error::NotFound(path.to_owned()))
             }
         }
-        fn put(&self, _: &str, _: &[u8], _: &Precondition) -> save_relay::Result<String> {
-            Ok("e".into())
-        }
-        fn list(&self, _: &str) -> save_relay::Result<Vec<RemoteEntry>> {
-            Ok(vec![])
-        }
-        fn delete(&self, _: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn mkcol(&self, _: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn copy(&self, _: &str, _: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn move_to(&self, _: &str, _: &str) -> save_relay::Result<()> {
-            Ok(())
+        fn fetch(&self, path: &str, start: u64, len: u64) -> save_relay::Result<RangeAnswer> {
+            if !path.ends_with("data.bin") {
+                return Err(save_relay::Error::NotFound(path.to_owned()));
+            }
+            let size = self.body.len() as u64;
+            let end = start.saturating_add(len).min(size);
+            let body = self.body[start as usize..end as usize].to_vec();
+            let content_range = if body.is_empty() {
+                None
+            } else {
+                Some(format!("bytes {start}-{}/{size}", end.saturating_sub(1)))
+            };
+            Ok(RangeAnswer {
+                status: 206,
+                content_range,
+                content_encoding: None,
+                content_type: None,
+                identity: Some("rev".into()),
+                body,
+            })
         }
     }
 
@@ -661,16 +791,16 @@ fn remote_download_fetches_the_manifest_once() {
             sha256: sha,
         }],
     };
-    let remote = Arc::new(One {
+    let source = One {
         manifest: manifest.to_json().into_bytes(),
         body,
         manifest_gets: AtomicUsize::new(0),
-    });
+    };
     let tmp = TempDir::new().unwrap();
     let private = tmp.path().join("private");
     let dest = private.join(GAME_DIR);
     download_game_from_remote(
-        Arc::clone(&remote) as Arc<dyn Remote>,
+        &source,
         &private,
         &dest,
         1024 * 1024,
@@ -679,5 +809,148 @@ fn remote_download_fetches_the_manifest_once() {
         ABI,
     )
     .unwrap();
-    assert_eq!(remote.manifest_gets.load(Ordering::SeqCst), 1);
+    assert_eq!(source.manifest_gets.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn remote_download_uses_bounded_ranges_and_never_reads_a_whole_payload() {
+    use acnh_core::relay::download_game_from_remote;
+    use save_relay::gamefiles::DEFAULT_CHUNK;
+
+    // One byte past a whole chunk, so the file can only arrive in several ranges.
+    let len = DEFAULT_CHUNK as usize + 123;
+    let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+    let source = counting_source(BUILD_ID, ABI, vec![("romfs.pak", payload.clone())]);
+
+    let tmp = TempDir::new().unwrap();
+    let private = tmp.path().join("private");
+    let dest = private.join(GAME_DIR);
+    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", BUILD_ID, ABI).unwrap();
+
+    let fetches = source.fetches();
+    assert!(
+        fetches.len() >= 2,
+        "expected several ranges, got {fetches:?}"
+    );
+    assert!(
+        fetches
+            .iter()
+            .all(|(path, _, len)| path.ends_with("romfs.pak") && (1..=DEFAULT_CHUNK).contains(len)),
+        "{fetches:?}"
+    );
+    // The manifest is read once and the payload is never read whole.
+    assert_eq!(
+        source.reads(),
+        vec!["acnh-universal-game/linux/manifest.json".to_owned()]
+    );
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), payload);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn remote_download_resumes_a_partial_payload_from_its_length() {
+    use acnh_core::relay::download_game_from_remote;
+
+    let payload: Vec<u8> = (0..1000).map(|i| (i % 253) as u8).collect();
+    let prefix = 321usize;
+    let source = counting_source(BUILD_ID, ABI, vec![("romfs.pak", payload.clone())]);
+
+    let tmp = TempDir::new().unwrap();
+    let private = tmp.path().join("private");
+    let partial = private.join(PARTIAL_DIR);
+    fs::create_dir_all(&partial).unwrap();
+    fs::write(partial.join("romfs.pak"), &payload[..prefix]).unwrap();
+
+    let dest = private.join(GAME_DIR);
+    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", BUILD_ID, ABI).unwrap();
+
+    let fetches = source.fetches();
+    assert_eq!(fetches.len(), 1, "{fetches:?}");
+    assert_eq!(fetches[0].0, "acnh-universal-game/linux/romfs.pak");
+    assert_eq!(
+        fetches[0].1, prefix as u64,
+        "the first payload fetch must continue at the existing length"
+    );
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), payload);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn relay_download_reads_the_manifest_once_on_the_non_dropbox_path() {
+    use acnh_core::relay::{download_game_from_relay, SaveRelay};
+    use save_relay::local::LocalStore;
+    use save_relay::platform::AppDirs;
+    use save_relay::remote::MemoryRemote;
+    use std::sync::Arc;
+
+    let entries = decoy_entries();
+    let source = counting_source(BUILD_ID, ABI, entries.clone());
+
+    let tmp = TempDir::new().unwrap();
+    let store_root = tmp.path().join("store");
+    let dirs = AppDirs {
+        config: store_root.join("config"),
+        data: store_root.join("data"),
+    };
+    fs::create_dir_all(&dirs.config).unwrap();
+    fs::create_dir_all(&dirs.data).unwrap();
+    let relay = SaveRelay::new(
+        Arc::new(MemoryRemote::new()),
+        LocalStore::new(dirs),
+        "device",
+    )
+    .with_game_source(Box::new(source.clone()));
+
+    let private = tmp.path().join("private");
+    let dest = private.join(GAME_DIR);
+    download_game_from_relay(&relay, &private, &dest, 1 << 30, "linux", BUILD_ID, ABI).unwrap();
+
+    assert_eq!(
+        source
+            .reads()
+            .iter()
+            .filter(|path| path.ends_with("manifest.json"))
+            .count(),
+        1,
+        "the manifest must be read exactly once: {:?}",
+        source.reads()
+    );
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), entries[3].1);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn remote_download_checks_the_callers_build_id_before_fetching_payload() {
+    use acnh_core::relay::download_game_from_remote;
+
+    let source = counting_source(BUILD_ID, ABI, decoy_entries());
+    let tmp = TempDir::new().unwrap();
+    let private = tmp.path().join("private");
+    let dest = private.join(GAME_DIR);
+
+    let err = download_game_from_remote(
+        &source,
+        &private,
+        &dest,
+        1 << 30,
+        "linux",
+        "THE_APPS_BUILD",
+        ABI,
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("THE_APPS_BUILD"), "{message}");
+    assert!(message.contains(BUILD_ID), "{message}");
+    assert_eq!(
+        source.reads(),
+        vec!["acnh-universal-game/linux/manifest.json".to_owned()],
+        "only the manifest may be read before the refusal"
+    );
+    assert!(
+        source.fetches().is_empty(),
+        "nothing past the manifest may be fetched: {:?}",
+        source.fetches()
+    );
+    assert!(!dest.exists());
 }

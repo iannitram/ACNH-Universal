@@ -534,9 +534,16 @@ fn validate_manifest_path(path: &str) -> Result<()> {
 pub trait DownloadTransport {
     /// Fetch the raw `manifest.json` bytes.
     fn fetch_manifest(&mut self) -> Result<Vec<u8>>;
-    /// Fetch bytes for `path` starting at `offset` (HTTP `Range: bytes=<offset>-`),
-    /// writing them into `out` and returning the number of bytes written.
-    fn fetch_range(&mut self, path: &str, offset: u64, out: &mut dyn Write) -> Result<u64>;
+    /// Fetch bytes for `path` starting at `offset`, writing them into `out` and returning the
+    /// number of bytes written. `total` is the file's size from the manifest, so a transport
+    /// can bound each request and check the answer against it.
+    fn fetch_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        total: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64>;
 }
 
 /// A [`DownloadTransport`] that reports the bytes fetched so far and can stop the download.
@@ -601,7 +608,13 @@ impl<T: DownloadTransport> DownloadTransport for Watched<'_, T> {
         Ok(bytes)
     }
 
-    fn fetch_range(&mut self, path: &str, offset: u64, out: &mut dyn Write) -> Result<u64> {
+    fn fetch_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        total: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64> {
         let mut counting = CountingWriter {
             out,
             total: self.total,
@@ -609,7 +622,7 @@ impl<T: DownloadTransport> DownloadTransport for Watched<'_, T> {
             watch: &mut *self.watch,
             cancelled: false,
         };
-        let result = self.inner.fetch_range(path, offset, &mut counting);
+        let result = self.inner.fetch_range(path, offset, total, &mut counting);
         if counting.cancelled {
             return Err(Error::Io("download cancelled".into()));
         }
@@ -721,7 +734,7 @@ fn download_one(
                     .create(true)
                     .append(true)
                     .open(&dst_file)?;
-                let written = transport.fetch_range(&item.path, have, &mut file)?;
+                let written = transport.fetch_range(&item.path, have, item.size, &mut file)?;
                 file.flush()?;
                 let new_len = fs::metadata(&dst_file)?.len();
                 if written == 0 && new_len <= have {

@@ -1,5 +1,5 @@
 // Ported to Java from iannitram/save-relay (MIT: third_party/save-relay/LICENSE), revision
-// 132b9e57c7a46c596aacbd3d0a56a2579d89b9bc, bindings/android/src/main/kotlin/org/saverelay/SaveRelayHost.kt: one HTTP
+// 1bb84b888f43c531afe3181b0888098979df71cb, bindings/android/src/main/kotlin/org/saverelay/SaveRelayHost.kt: one HTTP
 // answer in the wire format its JNI glue reads (status and header length as big-endian 32-bit numbers, the
 // "Name: value" header lines, then the body).
 package org.saverelay;

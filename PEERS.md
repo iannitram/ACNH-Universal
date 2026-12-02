@@ -31,7 +31,7 @@ peer: Norviah/animal-crossing | MIT | JSON database of ACNH items and villagers:
 peer: FEX-Emu/FEX | MIT | x86-64 on ARM64; not needed here (the game code is recompiled to each CPU), kept for the shared Android notes
 peer: bylaws/libadrenotools | BSD-2-Clause | loads Turnip on Android (the repo named here first, K11MCH1/libadrenotools, does not exist; this is the canonical one the build pins)
 peer: slint-ui/slint | royalty-free licence (attribution) | the launcher UI
-peer: iannitram/save-relay | MIT | all save sync
+peer: iannitram/save-relay | MIT | all save sync, linked at `1bb84b888f43c531afe3181b0888098979df71cb` (#339, #466)
 peer: iannitram/totk-universal | MIT | sibling: the same launcher, hubs, fleet, Steam and save-card modules in Rust, copied with credit
 peer: iannitram/Uncharted-Universal | GPL-2.0 | sibling copy under the same plan: the runtime-to-Rust strangler order and the stage layout (ideas only; its code is not copied, since this repo is MIT)
 
