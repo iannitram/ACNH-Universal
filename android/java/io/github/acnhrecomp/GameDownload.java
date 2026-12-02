@@ -10,7 +10,9 @@
 // file's path, size and SHA-256. A file the installed game already has (same path and hash in
 // gamedata/manifest.json) is kept; the others are fetched into <files>/gamedata.partial/, a shorter one continuing
 // with an HTTP Range request, each checked against its hash (verified.txt), and moved into gamedata/ only when all
-// check out. The player's own files in gamedata/ (user/, config.ini, logs) are never touched. Waits for an
+// check out. Files the installed game's list named and the new one does not are removed after the move. The player's
+// own files in gamedata/ (user/, config.ini, logs) are never touched. Before anything is fetched, the list's build id
+// and NX_GAME_ABI are checked: a game for another version of this app stops the download at once (#367). Waits for an
 // unmetered network (Wi-Fi), retries network errors with a growing pause, and stops at once on an error that a
 // retry cannot fix.
 package io.github.acnhrecomp;
@@ -78,13 +80,18 @@ public class GameDownload extends Service {
 
     interface ProgressSink {
         void onProgress(String text, long done, long total);
-        void onFinish(String fail);
+        // fail: null when the game is ready, else why it stopped. interrupted: stopped from outside (Android ended the
+        // job or the service), not by an error, so a job sink asks for a reschedule.
+        void onFinish(String fail, boolean interrupted);
     }
 
     // One worker per process, whatever happens to service instances.
     private static Thread worker;
     private static volatile PowerManager.WakeLock sharedWake;
     private static volatile ProgressSink activeSink;
+    // Set by stopWorker while the interrupted worker winds down; a start in that window sets restart, and the dying
+    // worker then starts a fresh one for the new sink instead of telling it the download stopped (#367).
+    private static boolean stopping, restart;  // under GameDownload.class
 
     // An error a retry cannot fix: the download stops with this message.
     static final class Fatal extends Exception {
@@ -125,26 +132,57 @@ public class GameDownload extends Service {
         final Context appCtx = c.getApplicationContext();
         synchronized (GameDownload.class) {
             activeSink = sink;
-            if (worker == null || !worker.isAlive()) {
-                running = true;
-                finished = false;
-                error = null;
-                if (sharedWake == null) {
-                    sharedWake = appCtx.getSystemService(PowerManager.class)
-                            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "acnh:download");
+            if (worker != null && worker.isAlive()) {
+                // A live worker reports to the new sink; one that was told to stop starts a fresh one when it ends.
+                if (stopping) {
+                    restart = true;
+                    running = true;
                 }
-                if (!sharedWake.isHeld()) {
-                    sharedWake.acquire();
-                }
-                worker = new Thread(() -> new Runner(appCtx).work(), "game-download");
-                worker.start();
+                return;
             }
+            launch(appCtx);
+        }
+    }
+
+    // Under GameDownload.class.
+    private static void launch(Context appCtx) {
+        stopping = false;
+        restart = false;
+        running = true;
+        finished = false;
+        error = null;
+        if (sharedWake == null) {
+            sharedWake = appCtx.getSystemService(PowerManager.class)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "acnh:download");
+        }
+        if (!sharedWake.isHeld()) {
+            sharedWake.acquire();
+        }
+        worker = new Thread(() -> new Runner(appCtx).work(), "game-download");
+        worker.start();
+    }
+
+    // The worker that has just ended: true when a start came in while it was stopping, after starting the next one.
+    private static boolean relaunched(Context appCtx) {
+        synchronized (GameDownload.class) {
+            if (!restart) {
+                stopping = false;
+                worker = null;  // done: a start from here on launches a fresh worker instead of waiting on this one
+                return false;
+            }
+            error = null;  // the stop's message is not this run's
+            launch(appCtx);
+            return true;
         }
     }
 
     static void stopWorker() {
         synchronized (GameDownload.class) {
-            if (worker != null) worker.interrupt();
+            if (worker != null && worker.isAlive()) {
+                worker.interrupt();
+                stopping = true;
+                restart = false;
+            }
         }
         Runner.cancelAll();
         running = false;
@@ -172,7 +210,7 @@ public class GameDownload extends Service {
             }
 
             @Override
-            public void onFinish(String fail) {
+            public void onFinish(String fail, boolean interrupted) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 postDoneNotification(GameDownload.this, fail);
                 stopSelf();
@@ -196,11 +234,10 @@ public class GameDownload extends Service {
         super.onDestroy();
     }
 
-    // The app's launcher intent: brings the existing task (Home, or the game when it runs) to the front instead of
-    // stacking a new Home on a running game.
+    // Home, the screen that shows the download (#367), as the icon opens it: Home is the launcher activity (#363), so
+    // this brings the app's task to the front (with the game, when it runs) instead of stacking a second Home on it.
     static PendingIntent openHome(Context c) {
-        Intent open = c.getPackageManager().getLaunchIntentForPackage(c.getPackageName());
-        if (open == null) open = new Intent(c, Home.class);
+        Intent open = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClass(c, Home.class);
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         return PendingIntent.getActivity(c, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
@@ -235,6 +272,19 @@ public class GameDownload extends Service {
         long size;
     }
 
+    // NX_GAME_ABI of this app's runtime (lib<game>.so, which checks the game library against it when it loads it), or
+    // null when the library cannot be loaded here (the check is then the loader's alone).
+    private static native String nativeGameAbi();
+
+    static String appAbi() {
+        try {
+            System.loadLibrary("acnh");
+            return nativeGameAbi();
+        } catch (UnsatisfiedLinkError e) {
+            return null;
+        }
+    }
+
     private static final class Runner {
         private final Context ctx;
         private volatile long last;
@@ -252,19 +302,26 @@ public class GameDownload extends Service {
 
         private void work() {
             String fail = null;
+            boolean interrupted = false;
             try {
                 run();
             } catch (InterruptedException e) {
+                interrupted = true;
                 fail = error != null ? error : "The download stopped. Open the app to go on.";
             } catch (Exception e) {
                 fail = e.getMessage() == null ? e.toString() : e.getMessage();
             }
-            error = fail;
-            finished = fail == null;
-            running = false;
-            releaseWake();
-            ProgressSink sink = activeSink;
-            if (sink != null) sink.onFinish(fail);
+            ProgressSink sink;
+            synchronized (GameDownload.class) {  // so this state never lands on a run a later start launched
+                interrupted |= stopping;  // a fetch ended by stopWorker's cancelAll fails with a closed connection
+                if (relaunched(ctx)) return;  // started again while it stopped: the new worker reports to the new sink
+                error = fail;
+                finished = fail == null;
+                running = false;
+                releaseWake();
+                sink = activeSink;
+            }
+            if (sink != null) sink.onFinish(fail, interrupted);
         }
 
     // Waits for the Dropbox sign-in the home screen started (DropboxAuth), up to ten minutes.
@@ -279,8 +336,33 @@ public class GameDownload extends Service {
         }
     }
 
-    private static List<Item> parse(byte[] raw) throws Exception {
-        JSONArray files = new JSONObject(new String(raw, StandardCharsets.UTF_8)).getJSONArray("files");
+    // The game's file list (acnh_core::appgame::Manifest, written by acnh-universal manifest).
+    private static final class Manifest {
+        String buildId, abi;
+        List<Item> items;
+    }
+
+    private static Manifest parse(byte[] raw) throws Exception {
+        JSONObject root = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+        Manifest m = new Manifest();
+        m.buildId = root.optString("build_id", "").trim();
+        m.abi = root.optString("nx_game_abi", "").trim();
+        m.items = parseFiles(root.getJSONArray("files"));
+        return m;
+    }
+
+    // Refuses, before any file is fetched, a game this app cannot run: one with no build id or NX_GAME_ABI (staged by
+    // an older tool: stage it again) or one built against other runtime headers than this app's.
+    static void checkStamp(String buildId, String abi, String appAbi) throws Fatal {
+        if (!buildId.matches("[0-9A-Fa-f]{32}") || abi.isEmpty())
+            throw new Fatal("The game in Dropbox has no build id or version stamp in its file list. Prepare and upload "
+                    + "it again from your computer with this version of ACNH Universal.");
+        if (appAbi != null && !appAbi.isEmpty() && !abi.equals(appAbi))
+            throw new Fatal("The game in Dropbox was prepared for another version of ACNH Universal (" + abi
+                    + ", this app " + appAbi + "). Prepare and upload it again with this version, or update the app.");
+    }
+
+    private static List<Item> parseFiles(JSONArray files) throws Exception {
         List<Item> items = new ArrayList<>();
         for (int i = 0; i < files.length(); i++) {
             JSONObject f = files.getJSONObject(i);
@@ -288,8 +370,10 @@ public class GameDownload extends Service {
             it.path = f.getString("path");
             it.size = f.getLong("size");
             it.sha = f.getString("sha256").toLowerCase(Locale.ROOT);
+            String segs = "/" + it.path + "/";  // "./user/x", "a//b": the same file under another name
             if (it.path.isEmpty() || it.path.startsWith("/") || it.path.contains("..") || it.path.contains("\\")
-                    || it.path.startsWith("manifest.json") || it.path.startsWith("user/"))
+                    || segs.contains("//") || segs.contains("/./")
+                    || it.path.startsWith("manifest.json") || it.path.startsWith("user/") || it.path.equals("user"))
                 throw new Fatal("A bad name in the game's file list: " + it.path);
             items.add(it);
         }
@@ -305,17 +389,28 @@ public class GameDownload extends Service {
         if (!part.isDirectory() && !part.mkdirs()) throw new Fatal("cannot make " + part);
         update("Reading the game's file list");
         byte[] raw = withRetries(() -> fetch(REMOTE + "/manifest.json", 0, null, false));
-        List<Item> items = parse(raw);
+        Manifest manifest = parse(raw);
+        checkStamp(manifest.buildId, manifest.abi, appAbi());
+        List<Item> items = manifest.items;
 
-        // What the installed game already has: kept when the new list names the same file with the same hash.
+        // What the installed game already has: kept when the new list names the same file with the same hash. A copy
+        // of its list waits in the partial folder while the files are moved (the game's own is removed first), so a
+        // run that stopped mid-move still knows which old files the new list dropped.
         Map<String, String> installed = new HashMap<>();
-        File installedList = new File(game, "manifest.json");
-        if (installedList.isFile())
-            try {
-                for (Item it : parse(Files.readAllBytes(installedList.toPath()))) installed.put(it.path, it.sha);
-            } catch (Exception ignored) {
-                // an unreadable list: fetch everything again
-            }
+        File installedList = new File(game, "manifest.json"), oldList = new File(part, "installed.json");
+        if (installedList.isFile()) Files.copy(installedList.toPath(), oldList.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Set<String> previous = new HashSet<>();
+        for (File list : new File[] {oldList, installedList})
+            if (list.isFile())
+                try {
+                    for (Item it : parse(Files.readAllBytes(list.toPath())).items) {
+                        previous.add(it.path);
+                        if (list == installedList) installed.put(it.path, it.sha);
+                    }
+                } catch (Exception ignored) {
+                    // an unreadable list: fetch everything again
+                }
         // Which version each partial file belongs to: one left from an older list is started over.
         File startedList = new File(part, "started.txt");
         Map<String, String> started = new HashMap<>();
@@ -332,7 +427,9 @@ public class GameDownload extends Service {
 
         List<Item> fetch = new ArrayList<>();
         long all = 0, have = 0, need = 0;
+        Set<String> named = new HashSet<>();
         for (Item it : items) {
+            named.add(it.path);
             all += it.size;
             File old = new File(game, it.path);
             boolean moved = verified.contains(it.path + " " + it.sha) && !new File(part, it.path).exists();
@@ -350,7 +447,9 @@ public class GameDownload extends Service {
         }
         total = all;
         done = have;
-        if (fetch.isEmpty() && installedList.isFile()) {
+        boolean dropsFiles = false;
+        for (String path : previous) dropsFiles |= !named.contains(path);
+        if (fetch.isEmpty() && installedList.isFile() && !dropsFiles) {
             Runner.deleteTree(part);
             status = "The game is up to date.";
             return;
@@ -408,6 +507,9 @@ public class GameDownload extends Service {
             if (to.exists() && !to.delete()) throw new Fatal("cannot replace " + to);
             if (!from.renameTo(to)) throw new Fatal("cannot move " + from + " to " + to);
         }
+        // What the old list named and the new one does not (removed DLC, renamed files): gone, with folders left empty.
+        for (String path : previous)
+            if (!named.contains(path)) removeDropped(game, path);
         Files.write(new File(game, "manifest.json").toPath(), raw);
         deleteTree(part);
         done = total;
@@ -652,6 +754,17 @@ public class GameDownload extends Service {
         StringBuilder s = new StringBuilder();
         for (byte b : md.digest()) s.append(String.format(Locale.ROOT, "%02x", b));
         return s.toString();
+    }
+
+    // One file of the old game's list, removed with the folders it leaves empty up to the game folder. The list's names
+    // were checked by parse (relative, no "..", never user/).
+    private static void removeDropped(File game, String path) throws Fatal {
+        File f = new File(game, path);
+        if (f.exists() && !f.delete()) throw new Fatal("cannot remove " + f);
+        for (File d = f.getParentFile(); d != null && !d.equals(game); d = d.getParentFile()) {
+            String[] left = d.list();
+            if (left == null || left.length > 0 || !d.delete()) break;
+        }
     }
 
     static void deleteTree(File f) {

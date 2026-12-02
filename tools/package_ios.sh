@@ -275,7 +275,6 @@ size=$(stat -f %z "$ipa")
 sha=$(shasum -a 256 "$ipa" | awk '{print $1}')
 printf 'IPA: %s\nSize: %s bytes\nSHA-256: %s\n' "$ipa" "$size" "$sha"
 if [ -n "$small" ] && [ -z "$nofolder" ]; then
-    count=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(len(m["files"]), sum(f["size"] for f in m["files"]))' \
-        "$out/acnh-universal-game/ios/manifest.json")
+    count=$(pkg_manifest_count "$out/acnh-universal-game/ios/manifest.json")
     printf 'Game files: %s\nGame files in the manifest: %s (count, bytes)\n' "$out/acnh-universal-game/ios" "$count"
 fi

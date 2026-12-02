@@ -192,7 +192,7 @@ std::shared_ptr<Service> async_context(std::function<uint32_t()> work) {
     std::thread([st, work = std::move(work)] {
         st->result = work();
         st->done = true;
-        st->event->signaled = true;
+        st->event->signaled.store(true);
         notify_all();
     }).detach();
     auto s = std::make_shared<Service>("IAsyncContext");

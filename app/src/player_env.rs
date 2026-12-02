@@ -3,7 +3,6 @@
 //! `fopen` and makes no folder for it), and the player reads the game from inside the app.
 
 use crate::build_actions::BuildActions;
-use acnh_core::platform::Os;
 use acnh_core::Result;
 use std::path::{Path, PathBuf};
 
@@ -16,45 +15,11 @@ pub struct PlayerSetup {
     pub build_missing: bool,
 }
 
-/// The contained `game` folder beside `launcher` (Mac `.app/Contents/Resources/game` or
-/// Linux/Windows `<folder>/game`).
-fn own_game(os: Os, launcher: &Path) -> Option<PathBuf> {
-    match os {
-        Os::Mac => Some(launcher.parent()?.parent()?.join("Resources/game")),
-        Os::Linux | Os::Windows => Some(launcher.parent()?.join("game")),
-        _ => None,
-    }
-}
-
-/// Make the data root and its logs folder, then build the player's environment.
-///
-/// - Every OS: `NX_DATA_ROOT` is the data root.
-/// - Mac: the data root and `logs/` are created; `NX_LOG` is `<data root>/logs/nx.log`;
-///   `NX_GAME_ROOT` is the app's own `Contents/Resources/game` when it holds one; it wins over
-///   a local prepare on the same Mac.
-/// - Linux: `NX_GAME_ROOT` is `<folder>/game` when running inside a packed folder, winning
-///   over a local prepare; otherwise `NX_GAME_ROOT` is set only when a local prepare names one.
-/// - Other OSes: `NX_GAME_ROOT` only when a local prepare names one, as before.
+/// Make the data root and its logs folder, then build the player's environment (the rules are
+/// `acnh_core::player_env::player_env`'s: the one builder the command line uses too).
 pub fn player_setup(builds: &BuildActions, launcher: &Path) -> Result<PlayerSetup> {
-    let root = builds.dirs.data_root();
-    let (program, mut game_root) = builds.launch_location(launcher);
-    let mut env = vec![("NX_DATA_ROOT".to_string(), root.display().to_string())];
-    if builds.os == Os::Mac {
-        std::fs::create_dir_all(builds.dirs.logs())?;
-        env.push((
-            "NX_LOG".into(),
-            builds.dirs.logs().join("nx.log").display().to_string(),
-        ));
-        if game_root.is_none() {
-            game_root = own_game(Os::Mac, launcher).filter(|game| game.is_dir());
-        }
-    } else if matches!(builds.os, Os::Linux | Os::Windows) && game_root.is_none() {
-        game_root =
-            own_game(builds.os, launcher).filter(|game| game.join("analysis/main.bin").is_file());
-    }
-    if let Some(game_root) = game_root {
-        env.push(("NX_GAME_ROOT".into(), game_root.display().to_string()));
-    }
+    let (program, game_root) = builds.launch_location(launcher);
+    let env = acnh_core::player_env::player_env(builds.os, &builds.dirs, launcher, game_root)?;
     let build_missing = !builds.installed(&program);
     Ok(PlayerSetup {
         program,
@@ -66,7 +31,7 @@ pub fn player_setup(builds: &BuildActions, launcher: &Path) -> Result<PlayerSetu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acnh_core::platform::{AppDirs, Vars};
+    use acnh_core::platform::{AppDirs, Os, Vars};
 
     fn setup(root: &Path, with_game: bool, with_player: bool) -> (BuildActions, PathBuf) {
         let vars = Vars {

@@ -4,7 +4,7 @@
 //! `launch::Sync`.
 
 use crate::error::{Error, Result};
-use crate::launch::{Keep, Relay, RelayStatus, Sync};
+use crate::launch::{Keep, Relay, RelayOff, RelayStatus, Sync};
 use crate::savecard::SaveCard;
 use save_relay::api::{Action, SignInPrompt, SyncReport};
 use save_relay::clients::{Client, ClientSet};
@@ -507,7 +507,35 @@ pub fn download_game_from_remote(
     expected_build_id: &str,
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
-    let mut transport = RemoteDownloadTransport::new(remote, format!("acnh-universal-game/{os}"));
+    download_game_from_remote_watched(
+        remote,
+        private_dir,
+        dest,
+        free_bytes,
+        os,
+        expected_build_id,
+        expected_abi,
+        &mut |_, _| true,
+    )
+}
+
+/// [`download_game_from_remote`] reporting `watch(done, total)` bytes as they arrive; `watch`
+/// returning `false` cancels (the partial files stay for a resume).
+#[allow(clippy::too_many_arguments)]
+pub fn download_game_from_remote_watched(
+    remote: Arc<dyn Remote>,
+    private_dir: &Path,
+    dest: &Path,
+    free_bytes: u64,
+    os: &str,
+    expected_build_id: &str,
+    expected_abi: &str,
+    watch: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<std::path::PathBuf> {
+    let mut transport = crate::appgame::Watched::new(
+        RemoteDownloadTransport::new(remote, format!("acnh-universal-game/{os}")),
+        watch,
+    );
     crate::appgame::download(
         private_dir,
         dest,
@@ -531,10 +559,37 @@ pub fn download_game_from_relay(
     expected_build_id: &str,
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
+    download_game_from_relay_watched(
+        relay,
+        private_dir,
+        dest,
+        free_bytes,
+        os,
+        expected_build_id,
+        expected_abi,
+        &mut |_, _| true,
+    )
+}
+
+/// [`download_game_from_relay`] reporting `watch(done, total)` bytes as they arrive; `watch`
+/// returning `false` cancels (the partial files stay for a resume).
+#[allow(clippy::too_many_arguments)]
+pub fn download_game_from_relay_watched(
+    relay: &SaveRelay,
+    private_dir: &Path,
+    dest: &Path,
+    free_bytes: u64,
+    os: &str,
+    expected_build_id: &str,
+    expected_abi: &str,
+    watch: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<std::path::PathBuf> {
     #[cfg(feature = "cloud-stream")]
     if let Some(tokens) = relay.dropbox_tokens() {
-        let mut transport =
-            DropboxStreamTransport::new(tokens, format!("acnh-universal-game/{os}"));
+        let mut transport = crate::appgame::Watched::new(
+            DropboxStreamTransport::new(tokens, format!("acnh-universal-game/{os}")),
+            watch,
+        );
         return crate::appgame::download(
             private_dir,
             dest,
@@ -544,7 +599,7 @@ pub fn download_game_from_relay(
             &mut transport,
         );
     }
-    download_game_from_remote(
+    download_game_from_remote_watched(
         Arc::clone(relay.remote()),
         private_dir,
         dest,
@@ -552,6 +607,7 @@ pub fn download_game_from_relay(
         os,
         expected_build_id,
         expected_abi,
+        watch,
     )
 }
 
@@ -567,6 +623,21 @@ pub use cloud_stream::{collect_linux_cloud_files, upload_game_to_dropbox, Dropbo
 /// from the relay's.
 pub const SIGN_IN_MISSING: &str =
     "the save sync sign-in on this device is missing: sign in again in Settings";
+
+/// The relay the launcher plays with, for the app and the command line alike: the adapter
+/// `open` finds, or `RelayOff` when save sync was never set up or was turned off. An error
+/// opening a set-up relay is returned, never turned into "off": play must not fall back to no
+/// sync.
+pub fn open_or_off(
+    dirs: &AppDirs,
+    creds: &dyn CredentialStore,
+    transport: Arc<dyn Transport>,
+) -> Result<Box<dyn Relay>> {
+    Ok(match open(dirs, creds, transport)? {
+        Some(relay) => Box::new(relay),
+        None => Box::new(RelayOff),
+    })
+}
 
 /// Open the save-relay machine setup this app shares with the `save-relay` CLI: its config
 /// through its `LocalStore`, and its app password or stored tokens through `creds`. No config
@@ -985,56 +1056,9 @@ fn setup_identity(store: &LocalStore) -> Result<(String, String)> {
         return Ok((config.device, config.root));
     }
     Ok((
-        save_relay::layout::device_slug(&default_device_name()),
+        save_relay::layout::device_slug(&crate::machine::machine_name()),
         save_relay::cli::DEFAULT_ROOT.to_string(),
     ))
-}
-
-/// This machine's name for save-relay's device slug: the host-name variables, then the
-/// `hostname` command (macOS and most Linux shells do not export `HOSTNAME`), and only when
-/// both are empty a literal "device" with a short random suffix, so two such machines never
-/// share a name. The result is stored in the config at setup, so the suffix stays stable.
-/// A Mac's `hostname` ends in `.local` (`Name.local`): only the part before the first dot is
-/// kept, so the relay does not list the device as `name-local`.
-pub fn default_device_name() -> String {
-    device_name_from(
-        ["HOSTNAME", "COMPUTERNAME"]
-            .iter()
-            .find_map(|name| std::env::var(name).ok()),
-        || {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .and_then(|out| String::from_utf8(out.stdout).ok())
-        },
-        random_suffix,
-    )
-}
-
-fn device_name_from(
-    env: Option<String>,
-    command: impl FnOnce() -> Option<String>,
-    suffix: impl FnOnce() -> String,
-) -> String {
-    let usable = |name: String| Some(short_host_name(&name)).filter(|name| !name.is_empty());
-    env.and_then(usable)
-        .or_else(|| command().and_then(usable))
-        .unwrap_or_else(|| format!("device-{}", suffix()))
-}
-
-/// A host name without its domain: `Name.local` and `name.example.org` give `Name` and `name`.
-fn short_host_name(name: &str) -> String {
-    let name = name.trim();
-    name.split('.').next().unwrap_or(name).trim().to_owned()
-}
-
-/// Six hex digits from the standard library's randomly keyed hasher.
-fn random_suffix() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let value = std::collections::hash_map::RandomState::new()
-        .build_hasher()
-        .finish();
-    format!("{:06x}", value & 0xff_ffff)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1189,6 +1213,3 @@ impl HeldFallback {
         }
     }
 }
-
-#[cfg(test)]
-mod device_name_tests;

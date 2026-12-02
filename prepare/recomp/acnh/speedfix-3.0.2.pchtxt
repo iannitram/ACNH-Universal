@@ -1,4 +1,8 @@
 @nsobid-FCD2BB238ABE99E925B4E452DF1F41F1
+// ACNH 60 FPS + SpeedFix, tmouh's 60 FPS game speed corrections for Animal Crossing: New Horizons 3.0.2
+// Source: https://github.com/tmouh/acnh-60fps, commit e5e03e64739334c9fbd36f19658b98e805f8ba8d, by tmouh
+// Licensed CC BY-NC 4.0, https://creativecommons.org/licenses/by-nc/4.0/
+// Not for commercial use; this project's releases are free.
 // Animal Crossing: New Horizons 3.0.2, SpeedFix (game speed corrections for 60 FPS)
 // Rules: speeds per update x1/2, accelerations x1/4, update counts x2, per-update rate r -> 1 - sqrt(1 - r)
 @flag print_values

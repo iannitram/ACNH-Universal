@@ -4,8 +4,11 @@ use acnh_core::bundle;
 use acnh_core::hub::{self, MemoryTransport, PairingSession, TcpTransport, CHUNK_SIZE};
 use acnh_core::platform::{AppDirs, Os};
 use std::fs;
+use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 fn dirs(root: &Path, name: &str) -> AppDirs {
     AppDirs {
@@ -390,8 +393,15 @@ fn paired_loopback_installs_the_desktop_game_beside_the_player_and_keeps_client_
         std::thread::scope(|s| {
             let worker = s.spawn(|| serve_once(&listener, &server, target, &source).unwrap());
             let mut transport = TcpTransport::connect(listener.local_addr().unwrap()).unwrap();
-            let dest = hub::pull_prepared_desktop(&mut transport, &client, "hub", target, u64::MAX)
-                .unwrap();
+            let dest = hub::pull_prepared_desktop(
+                &mut transport,
+                &client,
+                "hub",
+                target,
+                u64::MAX,
+                &|| false,
+            )
+            .unwrap();
             assert_eq!(dest, install.join("game"));
             worker.join().unwrap();
         });
@@ -438,7 +448,10 @@ fn desktop_pull_refuses_a_hub_with_no_analysis_and_keeps_the_old_game() {
     std::thread::scope(|s| {
         let worker =
             s.spawn(move || hub::serve_prepared(&mut a, &server, "client", Os::Linux, &source));
-        assert!(hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX).is_err());
+        assert!(
+            hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX, &|| false)
+                .is_err()
+        );
         assert!(worker.join().unwrap().is_err());
     });
     assert_eq!(fs::read(install.join("game/old")).unwrap(), b"old");
@@ -459,7 +472,8 @@ fn desktop_pull_needs_the_free_space_before_writing_and_only_desktop_targets() {
         let source = &source;
         let worker =
             s.spawn(move || hub::serve_prepared(&mut a, server, "client", Os::Linux, source));
-        let error = hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, 10).unwrap_err();
+        let error = hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, 10, &|| false)
+            .unwrap_err();
         assert!(error.to_string().contains("free space"), "{error}");
         drop(b);
         let _ = worker.join().unwrap();
@@ -469,7 +483,10 @@ fn desktop_pull_needs_the_free_space_before_writing_and_only_desktop_targets() {
     // Android has its own pull; the Apple targets have none.
     for target in [Os::Android, Os::Mac, Os::Ios] {
         let (_a, mut b) = MemoryTransport::pair();
-        assert!(hub::pull_prepared_desktop(&mut b, &client, "hub", target, u64::MAX).is_err());
+        assert!(
+            hub::pull_prepared_desktop(&mut b, &client, "hub", target, u64::MAX, &|| false)
+                .is_err()
+        );
     }
     // A hub never builds a manifest for the Apple targets either.
     for target in [Os::Mac, Os::Ios] {
@@ -495,9 +512,185 @@ fn a_desktop_client_never_accepts_an_android_manifest() {
         let source = &source;
         let worker =
             s.spawn(move || hub::serve_prepared(&mut a, server, "client", Os::Android, source));
-        assert!(hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX).is_err());
+        assert!(
+            hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX, &|| false)
+                .is_err()
+        );
         drop(b);
         let _ = worker.join().unwrap();
     });
     assert!(!client.install().join("game").exists());
+}
+
+struct CountingTransport {
+    inner: MemoryTransport,
+    written: Arc<AtomicUsize>,
+    limit: Option<usize>,
+}
+
+impl Read for CountingTransport {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buffer)
+    }
+}
+
+impl Write for CountingTransport {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        if let Some(limit) = self.limit {
+            if self.written.load(Ordering::SeqCst) + buffer.len() > limit {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "cut"));
+            }
+        }
+        let written = self.inner.write(buffer)?;
+        self.written.fetch_add(written, Ordering::SeqCst);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl hub::Transport for CountingTransport {}
+
+#[test]
+fn desktop_pull_resumes_after_a_cut_and_skips_the_files_already_staged() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let analysis = vec![0x41; CHUNK_SIZE * 2 + 3];
+    let romfs = vec![0x65; CHUNK_SIZE * 8 + 17];
+    fs::write(source.join("analysis/main.bin"), &analysis).unwrap();
+    fs::write(source.join("romfs.pak"), &romfs).unwrap();
+    let total = (analysis.len()
+        + romfs.len()
+        + "synthetic shaders".len()
+        + "synthetic font".len()
+        + "synthetic mod".len()) as u64;
+    fs::create_dir_all(client.install()).unwrap();
+
+    let first_written = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        let (a, mut b) = MemoryTransport::pair();
+        let mut a = CountingTransport {
+            inner: a,
+            written: Arc::clone(&first_written),
+            limit: Some(400_000),
+        };
+        let server = &server;
+        let source = &source;
+        let worker =
+            s.spawn(move || hub::serve_prepared(&mut a, server, "client", Os::Linux, source));
+        let error =
+            hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX, &|| false)
+                .unwrap_err();
+        assert!(!error.to_string().contains("cancelled"), "{error}");
+        drop(b);
+        let _ = worker.join().unwrap();
+    });
+    let stage = client.data.join(".prepared-staging");
+    assert_eq!(fs::read(stage.join("analysis/main.bin")).unwrap(), analysis);
+    assert!(stage.join("romfs.pak").is_file());
+
+    let second_written = Arc::new(AtomicUsize::new(0));
+    let dest = std::thread::scope(|s| {
+        let (a, mut b) = MemoryTransport::pair();
+        let mut a = CountingTransport {
+            inner: a,
+            written: Arc::clone(&second_written),
+            limit: None,
+        };
+        let server = &server;
+        let source = &source;
+        let worker = s.spawn(move || {
+            hub::serve_prepared(&mut a, server, "client", Os::Linux, source).unwrap()
+        });
+        let dest =
+            hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX, &|| false)
+                .unwrap();
+        worker.join().unwrap();
+        dest
+    });
+    assert_eq!(dest, client.install().join("game"));
+    assert_eq!(fs::read(dest.join("analysis/main.bin")).unwrap(), analysis);
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), romfs);
+    assert!(!client.data.join(".prepared-staging").exists());
+    let second = second_written.load(Ordering::SeqCst) as u64;
+    assert!(
+        second < total,
+        "the retry re-sent {second} bytes for a {total}-byte tree"
+    );
+}
+
+#[test]
+fn desktop_pull_redownloads_a_staged_file_with_the_wrong_hash() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    fs::create_dir_all(client.install()).unwrap();
+    let stage = client.data.join(".prepared-staging");
+    for path in [
+        "analysis/main.bin",
+        "romfs.pak",
+        "spirv.pak",
+        "fonts/shared_0.ttf",
+        "mods/ptbr/romfs/Pack/test.pack",
+    ] {
+        let destination = stage.join(path);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(source.join(path), &destination).unwrap();
+    }
+    let romfs = fs::read(source.join("romfs.pak")).unwrap();
+    fs::write(stage.join("romfs.pak"), vec![0; romfs.len()]).unwrap();
+    fs::write(stage.join("stray"), b"not in the manifest").unwrap();
+    fs::create_dir_all(stage.join("stray-dir")).unwrap();
+
+    std::thread::scope(|s| {
+        let (mut a, mut b) = MemoryTransport::pair();
+        let worker =
+            s.spawn(move || hub::serve_prepared(&mut a, &server, "client", Os::Linux, &source));
+        let dest =
+            hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX, &|| false)
+                .unwrap();
+        worker.join().unwrap().unwrap();
+        assert_eq!(dest, client.install().join("game"));
+        assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), romfs);
+    });
+    assert!(!client.install().join("game/stray").exists());
+    assert!(!client.data.join(".prepared-staging").exists());
+}
+
+#[test]
+fn desktop_pull_cancel_keeps_the_old_game_and_the_stage() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    fs::write(source.join("romfs.pak"), vec![0x65; CHUNK_SIZE * 4 + 17]).unwrap();
+    let install = client.install();
+    fs::create_dir_all(install.join("game")).unwrap();
+    fs::write(install.join("game/old"), b"old").unwrap();
+    std::thread::scope(|s| {
+        let (mut a, mut b) = MemoryTransport::pair();
+        let calls = AtomicUsize::new(0);
+        let cancel = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
+        let worker =
+            s.spawn(move || hub::serve_prepared(&mut a, &server, "client", Os::Linux, &source));
+        let error =
+            hub::pull_prepared_desktop(&mut b, &client, "hub", Os::Linux, u64::MAX, &cancel)
+                .unwrap_err();
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        drop(b);
+        let _ = worker.join().unwrap();
+    });
+    assert_eq!(fs::read(install.join("game/old")).unwrap(), b"old");
+    assert!(client.data.join(".prepared-staging").is_dir());
 }

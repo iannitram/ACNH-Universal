@@ -1,0 +1,8 @@
+SARC sarc_yaz0_bnsh.fixture @ 0x0 (0xc3a bytes)
+  BNSH sarc_yaz0_bnsh.fixture/inner.szs @ 0x0 (0xa90 bytes)
+    version 3.5.1, api 4 (4 = NVN) v1, code type 1, compiler 0x1a2b3c, 1 variations
+    code pool 0x180..0x380 (0x200 bytes, property 0x0); _RLT at 0x70: 0 sections, 0 pointers
+    1 distinct code blocks, 0x200 bytes, back to back from the pool start to 0x380 (inside the pool); 1 distinct control sections, 0 inside the pool
+    1 variations, 1 with code, stages: 1 vertex; code 0x200 bytes, 1 distinct code blocks, 1 distinct by content
+    layout check: all stages OK
+sarc_yaz0_bnsh.fixture/inner.szs/v00000/vertex	vertex	code 0x180+0x200	ctrl 0x380+0x710	77b2602fbd71b286

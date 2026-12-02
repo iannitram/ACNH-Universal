@@ -37,7 +37,9 @@ use acnh_core::config::Config;
 use acnh_core::fleet;
 use acnh_core::gamefolder;
 use acnh_core::hub;
-use acnh_core::launch::{self, Game, Keep, Relay, Sync};
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use acnh_core::launch::RelayOff;
+use acnh_core::launch::{self, Game, Keep, Player, Relay, Sync};
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::prepare;
 use acnh_core::profile;
@@ -49,7 +51,6 @@ use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::sync::SyncEnv;
@@ -423,14 +424,12 @@ fn play(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     }
 
     // On the Mac the player is beside this executable in the one contained app.
+    let launcher = std::env::current_exe().unwrap_or_default();
     let installed;
-    let mut program = None;
     let game: &dyn Game = match cx.game {
         Some(game) => game,
         None => {
-            let launcher = std::env::current_exe().unwrap_or_default();
             let path = assemble::player(os, &launcher, &dirs.install());
-            program = Some(path.clone());
             installed = Player { program: path };
             &installed
         }
@@ -446,24 +445,8 @@ fn play(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
 
     let save_dir = saves::save_dir(&root);
     let backups = saves::backups_dir(&root);
-    let mut env = vec![("NX_DATA_ROOT".to_owned(), root.display().to_string())];
-    if os == Os::Mac {
-        // As the app does (#171): the player opens its log with fopen and makes no folder.
-        std::fs::create_dir_all(dirs.logs())?;
-        env.push((
-            "NX_LOG".to_owned(),
-            dirs.logs().join("nx.log").display().to_string(),
-        ));
-        if let Some(game_root) = program
-            .as_deref()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .map(|contents| contents.join("Resources/game"))
-            .filter(|game_root| game_root.join("analysis/main.bin").is_file())
-        {
-            env.push(("NX_GAME_ROOT".to_owned(), game_root.display().to_string()));
-        }
-    }
+    // The one builder the app uses too (`acnh_core::player_env`).
+    let env = acnh_core::player_env::player_env(os, &dirs, &launcher, None)?;
     let guard = Guard {
         inner: relay,
         keep: options.keep,
@@ -567,12 +550,7 @@ impl Game for Ran<'_> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn open_relay(cx: &Context<'_>) -> Result<Box<dyn Relay>> {
     // An error opening save sync stops play: there is no quiet fall back to no sync.
-    Ok(
-        match acnh_core::relay::open(&cx.sync.dirs()?, cx.sync.creds, cx.sync.transport.clone())? {
-            Some(relay) => Box::new(relay),
-            None => Box::new(RelayOff),
-        },
-    )
+    acnh_core::relay::open_or_off(&cx.sync.dirs()?, cx.sync.creds, cx.sync.transport.clone())
 }
 
 /// Android and the iPad get save sync through their own apps.
@@ -746,23 +724,12 @@ pub(crate) fn report_sync(out: &mut dyn Write, step: &str, sync: &Sync) -> Resul
 fn steam_add(_options: &Options) -> Result<i32> {
     let os = Os::current();
     let vars = Vars::from_lookup(os, |name| std::env::var(name).ok())?;
-    let userdata = steam::userdata_roots(&vars)
-        .into_iter()
-        .find(|path| path.is_dir())
-        .ok_or_else(|| Error::Steam("no Steam user folder found".into()))?;
-
     let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
         "acnh-app.exe"
     } else {
         "acnh-app"
     });
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
-    if !appimage.as_deref().unwrap_or(&exe).is_file() {
-        return Err(Error::Steam("the launcher executable is missing".into()));
-    }
-    if steam::steam_running() {
-        return Err(Error::Steam(steam::CLOSE_STEAM.into()));
-    }
     // The same artwork the app writes: the game folder's icon when it has one (the folder the
     // launcher was set up with), else the project's own.
     let dirs = AppDirs::new(&vars);
@@ -770,21 +737,15 @@ fn steam_add(_options: &Options) -> Result<i32> {
         .ok()
         .and_then(|text| acnh_core::config::Config::parse(&text).ok())
         .and_then(|config| config.get("game_folder").map(PathBuf::from));
-    let images = acnh_core::artwork::build(game_folder.as_deref())?;
-    // Steam reads the icon after an AppImage mount has been removed, so it lives in the data folder.
-    std::fs::create_dir_all(&dirs.data)?;
-    let icon = dirs.data.join("steam-icon.png");
-    if let Some((_, bytes)) = images
-        .iter()
-        .find(|(art, _)| *art == acnh_core::artwork::Art::Icon)
-    {
-        acnh_core::platform::atomic_write(&icon, bytes)?;
-    }
-    let shortcut = steam::launcher_shortcut(&exe, appimage.as_deref(), NAME, &icon);
-    let written = steam::write_shortcut(&userdata, &shortcut, &images, &steam::steam_running)?;
-    if written.is_empty() {
-        return Err(Error::Steam("no Steam user folder found".into()));
-    }
+    let written = steam::add_launcher(
+        &vars,
+        &dirs,
+        &exe,
+        appimage.as_deref(),
+        NAME,
+        game_folder.as_deref(),
+        &steam::steam_running,
+    )?;
     let paths = written
         .iter()
         .map(|path| path.display().to_string())
@@ -880,10 +841,20 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                 .out
                 .as_deref()
                 .ok_or_else(|| Error::Hub("--out is required".into()))?;
-            let listener = TcpListener::bind(addr)?;
+            let mut listeners = vec![TcpListener::bind(addr)?];
+            // Also serve the owner's tailnet at the same port when this device has one.
+            let tailnet = hub::pick_listen_addresses(None, hub::local_tailnet_address())
+                .into_iter()
+                .next()
+                .filter(|tailnet| *tailnet != addr.ip());
+            if let Some(tailnet) = tailnet {
+                if let Ok(listener) = TcpListener::bind((tailnet, addr.port())) {
+                    listeners.push(listener);
+                }
+            }
             let host = hub::HubHost::start(
                 dirs,
-                listener,
+                listeners,
                 hub::HostConfig {
                     name: name.to_owned(),
                     role,
@@ -893,6 +864,9 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                     announce: true,
                 },
             )?;
+            for address in host.addresses() {
+                println!("Hub listening on {address}");
+            }
             println!(
                 "Hub listening; pairing {}",
                 if options.pair { "armed" } else { "off" }
@@ -942,7 +916,15 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                 println!("Build installed");
                 if options.with_prepared {
                     // The player is in place; the prepared game goes beside it.
-                    hub::pull_hub_prepared_desktop(addr, &dirs, name, peer, target, u64::MAX)?;
+                    hub::pull_hub_prepared_desktop(
+                        addr,
+                        &dirs,
+                        name,
+                        peer,
+                        target,
+                        u64::MAX,
+                        &|| false,
+                    )?;
                     println!("Prepared data installed");
                 }
             }
@@ -1048,34 +1030,6 @@ fn cloud_upload(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
         total_bytes as f64 / 1_000_000_000.0
     );
     Ok(0)
-}
-
-struct RelayOff;
-
-impl Relay for RelayOff {
-    fn pull(&self, _save_dir: &Path, _resolve: Option<Keep>) -> Result<Sync> {
-        Ok(Sync::Off)
-    }
-
-    fn push(&self, _save_dir: &Path, _resolve: Option<Keep>) -> Result<Sync> {
-        Ok(Sync::Off)
-    }
-}
-
-struct Player {
-    program: PathBuf,
-}
-
-impl Game for Player {
-    fn run(&self, env: &[(String, String)]) -> Result<i32> {
-        let status = Command::new(&self.program)
-            .envs(env.iter().map(|(name, value)| (name, value)))
-            .status()
-            .map_err(|error| {
-                Error::Io(format!("cannot start {}: {error}", self.program.display()))
-            })?;
-        Ok(status.code().unwrap_or(1))
-    }
 }
 
 #[cfg(test)]

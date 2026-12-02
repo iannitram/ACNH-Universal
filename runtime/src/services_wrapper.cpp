@@ -209,11 +209,11 @@ bool host_get_transfer_mem(uint32_t handle, uint64_t* addr, uint64_t* size) {
 
 uint32_t host_event_create(bool signaled) {
     auto st = std::make_shared<EventState>();
-    st->signaled = signaled;
+    st->signaled.store(signaled);
     return register_event(std::move(st));
 }
 void host_event_signal(uint32_t id, bool signaled) {
-    if (auto st = find_event(id)) st->signaled = signaled;
+    if (auto st = find_event(id)) st->signaled.store(signaled);
 }
 void host_notify_all() { notify_all(); }
 void host_attach_system_event(void* cpu, uint64_t guest_ev, uint32_t ev_id) {
@@ -683,8 +683,8 @@ std::shared_ptr<Service> am_library_applet(uint32_t applet_id, uint32_t /*mode*/
                 out.resize(n);
             }
             st->out.push_back(make_storage(std::move(out)));
-            st->out_ready->signaled = true;
-            st->done->signaled = true;
+            st->out_ready->signaled.store(true);
+            st->done->signaled.store(true);
             return 0u;
         };
         s.cmds[20] = [](IpcCtx&) { return 0u; };
@@ -700,7 +700,7 @@ std::shared_ptr<Service> am_library_applet(uint32_t applet_id, uint32_t /*mode*/
             if (st->out.empty()) return 0x2A80u;
             c.push_object(st->out.front());
             st->out.pop_front();
-            if (st->out.empty()) st->out_ready->signaled = false;
+            if (st->out.empty()) st->out_ready->signaled.store(false);
             return 0u;
         };
         s.cmds[102] = [](IpcCtx&) { return 0u; };
@@ -752,7 +752,7 @@ ServiceRegistrar reg_applet_oe("appletOE", [] {
                         sc.cmds[0] = [](IpcCtx&) { return 0u; };
                         sc.cmds[9] = [](IpcCtx& c) {
                             auto e = std::make_shared<EventState>();
-                            e->signaled = true;
+                            e->signaled.store(true);
                             c.out_copy.push_back(event_handle_from_state(std::move(e)));
                             return 0u;
                         };
@@ -1232,7 +1232,7 @@ void hle_friends_empty(CPU& c) { if (c.x[0]) st<int32_t>(c.x[0], 0); c.x[0] = 0;
 void hle_friends_reg_key(CPU& c) { if (c.x[0]) std::memset(reinterpret_cast<void*>(c.x[0]), 0, 0x40); c.x[0] = 0; }
 void hle_friends_async_ev(CPU& c) {
     auto e = std::make_shared<EventState>();
-    e->signaled = true;
+    e->signaled.store(true);
     attach_os_system_event(c, c.x[1], std::move(e));
     c.x[0] = 0;
 }

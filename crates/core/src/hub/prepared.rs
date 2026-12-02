@@ -2,7 +2,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-const DATA_WIRE: &[u8; 8] = b"ACNHDAT1";
+const DATA_WIRE: &[u8; 8] = b"ACNHDAT2";
 const MAX_FILES: usize = 100_000;
 
 /// What a hub serves for one target: the manifest's target name, the files at the top of the
@@ -135,6 +135,23 @@ fn overlay_component(component: &str) -> bool {
         })
 }
 
+fn parse_have(bytes: &[u8], count: usize) -> Result<BTreeSet<usize>> {
+    let list: Vec<u64> =
+        serde_json::from_slice(bytes).map_err(|_| hub_error("invalid prepared resume list"))?;
+    if list.len() > count {
+        return Err(hub_error("invalid prepared resume list"));
+    }
+    let mut have = BTreeSet::new();
+    for index in list {
+        let index =
+            usize::try_from(index).map_err(|_| hub_error("invalid prepared resume list"))?;
+        if index >= count || !have.insert(index) {
+            return Err(hub_error("invalid prepared resume list"));
+        }
+    }
+    Ok(have)
+}
+
 fn validate(manifest: &Manifest, layout: &Layout) -> Result<()> {
     if manifest.target != layout.name
         || manifest.files.is_empty()
@@ -200,7 +217,7 @@ fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>)
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => {
-            return Err(hub_error("prepared folder is not a plain directory"))
+            return Err(hub_error("prepared folder is not a plain directory"));
         }
         Ok(_) => {}
     }
@@ -272,7 +289,12 @@ pub fn serve_prepared(
         }
         let digest = Sha256::digest(&text);
         channel.send(t, b"prepared-manifest/v1", text)?;
+        let bytes = channel.receive(t, b"prepared-have/v1", MAX_MANIFEST)?;
+        let have = parse_have(&bytes, manifest.files.len())?;
         for (i, entry) in manifest.files.iter().enumerate() {
+            if have.contains(&i) {
+                continue;
+            }
             let mut source = File::open(file_path(root, &entry.path, false)?)?;
             let mut remaining = entry.size;
             let mut index = 0u64;
@@ -368,7 +390,7 @@ fn directory_exists(path: &Path) -> Result<bool> {
 
 // Called with the install lock held. The previous tree is authoritative until the staged
 // tree has been renamed to game. A retry can always tell which rename had completed.
-fn recover_install(dest: &Path, backup: &Path, stage: &Path) -> Result<bool> {
+fn recover_install(dest: &Path, backup: &Path, stage: &Path, keep_stage: bool) -> Result<bool> {
     let mut has_game = directory_exists(dest)?;
     if directory_exists(backup)? {
         if has_game {
@@ -378,10 +400,95 @@ fn recover_install(dest: &Path, backup: &Path, stage: &Path) -> Result<bool> {
             has_game = true;
         }
     }
-    if directory_exists(stage)? {
+    if !keep_stage && directory_exists(stage)? {
         fs::remove_dir_all(stage)?;
     }
     Ok(has_game)
+}
+
+fn prune_stage_dir(root: &Path, relative: &str, keep: &BTreeSet<&str>) -> Result<bool> {
+    let dir = if relative.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(relative)
+    };
+    let mut has_kept = false;
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| hub_error("invalid prepared path"))?;
+        let rel = if relative.is_empty() {
+            name
+        } else {
+            format!("{relative}/{name}")
+        };
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            fs::remove_file(entry.path())?;
+        } else if kind.is_dir() {
+            if prune_stage_dir(root, &rel, keep)? {
+                has_kept = true;
+            }
+        } else if kind.is_file() {
+            if keep.contains(rel.as_str()) {
+                has_kept = true;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    if !relative.is_empty() && !has_kept {
+        fs::remove_dir(&dir)?;
+    }
+    Ok(has_kept)
+}
+
+// Keep only complete manifest files in the stage; remove every other file, symlink and empty
+// folder. The returned indices are the files the hub may skip.
+fn resume_stage(stage: &Path, manifest: &Manifest) -> Result<BTreeSet<usize>> {
+    let mut have = BTreeSet::new();
+    for (i, entry) in manifest.files.iter().enumerate() {
+        let path = stage.join(&entry.path);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.is_file()
+                    && !metadata.file_type().is_symlink()
+                    && metadata.len() == entry.size =>
+            {
+                let (_, hash) = hash_file(&path)?;
+                if hash == entry.hash {
+                    have.insert(i);
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let keep = have
+        .iter()
+        .map(|&i| manifest.files[i].path.as_str())
+        .collect();
+    prune_stage_dir(stage, "", &keep)?;
+    Ok(have)
+}
+
+fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
+    if cancel() {
+        Err(hub_error("prepared transfer cancelled"))
+    } else {
+        Ok(())
+    }
+}
+
+struct PullOptions<'a> {
+    free_bytes: u64,
+    resume: bool,
+    cancel: &'a dyn Fn() -> bool,
 }
 
 fn pull_verified_to_stage(
@@ -390,31 +497,53 @@ fn pull_verified_to_stage(
     device: &str,
     target: Os,
     stage_dir: &Path,
-    free_bytes: u64,
+    options: &PullOptions<'_>,
 ) -> Result<()> {
     let layout = layout(target)?;
     let peer = trusted(dirs, device)?;
     let key = pairing_key(&peer)?;
-    let mut channel = handshake_for(t, &key, target, false, DATA_WIRE)?;
+    let mut channel = match handshake_for(t, &key, target, false, DATA_WIRE) {
+        Ok(channel) => channel,
+        Err(Error::Io(_)) => return Err(hub_error("prepared data is not available")),
+        Err(error) => return Err(error),
+    };
     let text = channel.receive(t, b"prepared-manifest/v1", MAX_MANIFEST)?;
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|_| hub_error("invalid prepared data manifest"))?;
     validate(&manifest, layout)?;
+    let have = if options.resume && directory_exists(stage_dir)? {
+        resume_stage(stage_dir, &manifest)?
+    } else {
+        BTreeSet::new()
+    };
     let needed = manifest
         .files
         .iter()
-        .fold(0u64, |sum, file| sum.saturating_add(file.size));
-    if needed > free_bytes {
+        .enumerate()
+        .filter(|(i, _)| !have.contains(i))
+        .fold(0u64, |sum, (_, file)| sum.saturating_add(file.size));
+    if needed > options.free_bytes {
         return Err(hub_error("not enough free space for the prepared data"));
     }
+    if !directory_exists(stage_dir)? {
+        make_dir(stage_dir)?;
+    }
+    let list: Vec<u64> = have.iter().map(|&i| i as u64).collect();
+    let bytes = serde_json::to_vec(&list)
+        .map_err(|_| hub_error("could not encode the prepared resume list"))?;
+    channel.send(t, b"prepared-have/v1", bytes)?;
     let digest = Sha256::digest(&text);
     for (i, entry) in manifest.files.iter().enumerate() {
+        if have.contains(&i) {
+            continue;
+        }
         let path = file_path(stage_dir, &entry.path, true)?;
         let mut output = crate::platform::open_private_new(&path)?;
         let mut hash = Sha256::new();
         let mut remaining = entry.size;
         let mut index = 0u64;
         while remaining > 0 {
+            check_cancel(options.cancel)?;
             let len = remaining.min(CHUNK_SIZE as u64) as usize;
             let mut aad = digest.to_vec();
             aad.extend_from_slice(&(i as u64).to_be_bytes());
@@ -433,6 +562,7 @@ fn pull_verified_to_stage(
             return Err(hub_error("prepared file failed verification"));
         }
     }
+    check_cancel(options.cancel)?;
     channel.send(t, &digest, vec![1])?;
     if channel.receive(t, &digest, 1)? != [1] {
         return Err(hub_error("hub did not finish the prepared transfer"));
@@ -457,10 +587,21 @@ pub fn pull_prepared(
         let dest = data_root.join("game");
         let backup = data_root.join(".prepared-previous");
         let stage_path = data_root.join(".prepared-staging");
-        let had_old = recover_install(&dest, &backup, &stage_path)?;
+        let had_old = recover_install(&dest, &backup, &stage_path, false)?;
         fs::create_dir(&stage_path)?;
         let stage = Staging(stage_path);
-        pull_verified_to_stage(t, dirs, device, target, &stage.0, u64::MAX)?;
+        pull_verified_to_stage(
+            t,
+            dirs,
+            device,
+            target,
+            &stage.0,
+            &PullOptions {
+                free_bytes: u64::MAX,
+                resume: false,
+                cancel: &|| false,
+            },
+        )?;
         swap_in(&stage.0, &dest, &backup, had_old)
     })()
     .map_err(transfer_error)
@@ -495,6 +636,7 @@ pub fn pull_prepared_desktop(
     device: &str,
     target: Os,
     free_bytes: u64,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
     (|| {
         if !matches!(target, Os::Linux | Os::Windows) {
@@ -509,11 +651,20 @@ pub fn pull_prepared_desktop(
         let dest = install.join("game");
         let backup = dirs.data.join(".prepared-previous");
         let stage_path = dirs.data.join(".prepared-staging");
-        let had_old = recover_install(&dest, &backup, &stage_path)?;
-        fs::create_dir(&stage_path)?;
-        let stage = Staging(stage_path);
-        pull_verified_to_stage(t, dirs, device, target, &stage.0, free_bytes)?;
-        swap_in(&stage.0, &dest, &backup, had_old)?;
+        let had_old = recover_install(&dest, &backup, &stage_path, true)?;
+        pull_verified_to_stage(
+            t,
+            dirs,
+            device,
+            target,
+            &stage_path,
+            &PullOptions {
+                free_bytes,
+                resume: true,
+                cancel,
+            },
+        )?;
+        swap_in(&stage_path, &dest, &backup, had_old)?;
         Ok(dest)
     })()
     .map_err(transfer_error)
@@ -550,8 +701,19 @@ pub fn pull_prepared_app_with(
     let staged = tempfile::Builder::new()
         .prefix(".prepared-pull-")
         .tempdir_in(private_dir)?;
-    pull_verified_to_stage(t, dirs, device, target, staged.path(), u64::MAX)
-        .map_err(transfer_error)?;
+    pull_verified_to_stage(
+        t,
+        dirs,
+        device,
+        target,
+        staged.path(),
+        &PullOptions {
+            free_bytes: u64::MAX,
+            resume: false,
+            cancel: &|| false,
+        },
+    )
+    .map_err(transfer_error)?;
     let dest = private_dir.join(crate::appgame::GAME_DIR);
     let mut copy = |from: &Path, to: &Path| -> Result<()> {
         fs::copy(from, to)?;
@@ -563,6 +725,15 @@ pub fn pull_prepared_app_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_list_rejects_oversized_out_of_range_and_repeated_entries() {
+        assert_eq!(parse_have(b"[0,2]", 3).unwrap(), BTreeSet::from([0, 2]));
+        assert!(parse_have(b"[0,1,2]", 2).is_err());
+        assert!(parse_have(b"[3]", 3).is_err());
+        assert!(parse_have(b"[0,0]", 3).is_err());
+        assert!(parse_have(b"not json", 3).is_err());
+    }
 
     #[test]
     fn manifest_rejects_duplicates_wrong_target_empty_packs_and_bad_hashes() {
@@ -712,7 +883,7 @@ mod tests {
         fs::create_dir(&backup).unwrap();
         fs::write(backup.join("old"), b"old tree").unwrap();
         fs::create_dir(&stage).unwrap();
-        assert!(recover_install(&dest, &backup, &stage).unwrap());
+        assert!(recover_install(&dest, &backup, &stage, false).unwrap());
         assert_eq!(fs::read(dest.join("old")).unwrap(), b"old tree");
         assert!(!backup.exists());
         assert!(!stage.exists());
@@ -722,7 +893,7 @@ mod tests {
         fs::write(dest.join("new"), b"new tree").unwrap();
         drop(lock);
         let _lock = lock_install(root.path()).unwrap();
-        assert!(recover_install(&dest, &backup, &stage).unwrap());
+        assert!(recover_install(&dest, &backup, &stage, false).unwrap());
         assert_eq!(fs::read(dest.join("new")).unwrap(), b"new tree");
         assert!(!backup.exists());
     }
