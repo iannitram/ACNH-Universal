@@ -137,7 +137,7 @@ if [ -z "$identity" ]; then
     identity=-
   fi
 fi
-if [ "$identity" = - ]; then echo "signing with: ad hoc"; else echo "signing with: $identity"; fi
+if [ "$identity" = - ]; then echo "signing with: ad hoc" >&2; else echo "signing with: $identity" >&2; fi
 
 # Sign each binary first, then the bundle, so the signature seals the game files too.
 while IFS= read -r -d '' f; do
