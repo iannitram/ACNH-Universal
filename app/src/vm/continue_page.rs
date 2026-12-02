@@ -302,6 +302,31 @@ pub struct PageView {
     pub focus: FocusTarget,
 }
 
+/// The clock source for card and held times: a local UTC offset at an instant. Wrapped so the
+/// view model can compare (it never does) without comparing function pointers.
+#[derive(Clone, Copy)]
+pub struct OffsetFn(pub fn(u64) -> i32);
+
+impl Default for OffsetFn {
+    fn default() -> Self {
+        Self(local_offset)
+    }
+}
+
+impl std::fmt::Debug for OffsetFn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OffsetFn")
+    }
+}
+
+impl PartialEq for OffsetFn {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for OffsetFn {}
+
 fn device_name(card: &SaveCard) -> &str {
     if card.device.is_empty() {
         "unknown device"
@@ -310,8 +335,8 @@ fn device_name(card: &SaveCard) -> &str {
     }
 }
 
-fn card_lines(card: &SaveCard, badges: String, offset: fn(u64) -> i32) -> CardLines {
-    let [saved, played] = savecard::side_by_side_with(card, &offset);
+fn card_lines(card: &SaveCard, badges: String, offset: OffsetFn) -> CardLines {
+    let [saved, played] = savecard::side_by_side_with(card, &offset.0);
     CardLines {
         saved: if card.saved_unix == 0 {
             device_name(card).to_string()
@@ -357,7 +382,7 @@ pub struct ContinuePageVm {
     /// The step the relay reported the conflict at.
     conflict_step: SyncStep,
     /// The local UTC offset at an instant, for card and held times; a test can fix it.
-    offset: fn(u64) -> i32,
+    offset: OffsetFn,
     /// A Retry or Sync now is running: its transfer reports go to the page, and the status it
     /// ends with decides the page.
     status_job: bool,
@@ -410,7 +435,7 @@ impl ContinuePageVm {
             auto_resolve: true,
             home: PathBuf::new(),
             conflict_step: SyncStep::Pull,
-            offset: local_offset,
+            offset: OffsetFn(local_offset),
             status_job: false,
             request: None,
             build_request: Request::Build,
@@ -1283,7 +1308,7 @@ impl ContinuePageVm {
             ContinueState::Held { device, since } => {
                 format!(
                     "{device} has the island open since {}. Wait, or play anyway.",
-                    acnh_core::savecard::readable_stamp_with(since, &self.offset)
+                    acnh_core::savecard::readable_stamp_with(since, &self.offset.0)
                 )
             }
             ContinueState::NoIsland => "A new island starts when the game does.".to_string(),
@@ -1767,7 +1792,7 @@ mod tests {
         let this_card = fake_card(1000, "AMD handheld", 3600, "3.0.2");
         let relay_card = fake_card(2000, "Strix Halo tablet", 7200, "3.0.2");
         let mut vm = ContinuePageVm::new(Some(this_card.clone()), None);
-        vm.offset = |_| 0;
+        vm.offset = OffsetFn(|_| 0);
         assert!(vm.handle(Nav::Accept));
         assert_eq!(vm.take_request(), Some(Request::Play));
 
@@ -2129,7 +2154,7 @@ mod tests {
             Some(fake_card(1_793_620_799, "AMD handheld", 0, "3.0.2")),
             None,
         );
-        vm.offset = plus_one_hour;
+        vm.offset = OffsetFn(plus_one_hour);
         let saved = vm.view().card.expect("a card is shown").saved;
         assert_eq!(saved, "AMD handheld, 2026-11-02 12:59");
         assert!(!saved.contains("UTC"));
