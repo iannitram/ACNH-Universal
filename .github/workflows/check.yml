@@ -154,6 +154,8 @@ jobs:
         run: bash tests/game_root_check.sh
       - name: Release source package configures with CMake
         run: bash tests/package_source_test.sh
+      - name: Build version comes from the workspace manifest
+        run: bash tests/build_version_test.sh
 
   boot-smoke:
     name: Boot smoke (Linux)
