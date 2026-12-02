@@ -4,6 +4,7 @@
 //! last to the one before it. Desktop builds only link save-relay: Android gets it through its
 //! own app (#81) and the iPad's player through its Rust API (#172).
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use crate::play::RelayOff;
 use acnh_core::launch::{Keep, Relay, RelayStatus, Sync};
 use acnh_core::{Error, Result};
@@ -75,9 +76,8 @@ pub fn choose(
     creds: &dyn save_relay::creds::CredentialStore,
     transport: Arc<dyn save_relay::http::Transport>,
 ) -> Box<dyn Relay> {
-    match acnh_core::relay::open(dirs, creds, transport) {
-        Ok(Some(relay)) => Box::new(relay),
-        Ok(None) => Box::new(RelayOff),
+    match acnh_core::relay::open_or_off(dirs, creds, transport) {
+        Ok(relay) => relay,
         Err(error) => Box::new(RelayFailed(error)),
     }
 }

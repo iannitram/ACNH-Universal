@@ -8,7 +8,6 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -529,40 +528,7 @@ impl Session {
     }
 }
 
-/// No relay is set up on this device: every step is `Off`, which plays on with the island
-/// here (`launch::play`). `main.rs` uses it until the save-relay adapter is joined to the app.
-pub struct RelayOff;
-
-impl Relay for RelayOff {
-    fn pull(&self, _save_dir: &Path, _resolve: Option<Keep>) -> Result<launch::Sync> {
-        Ok(launch::Sync::Off)
-    }
-
-    fn push(&self, _save_dir: &Path, _resolve: Option<Keep>) -> Result<launch::Sync> {
-        Ok(launch::Sync::Off)
-    }
-    fn status(&self, _save_dir: &Path) -> Result<launch::RelayStatus> {
-        Ok(launch::RelayStatus::Off)
-    }
-}
-
-/// The built player on this device, run as a child process until it quits.
-pub struct Player {
-    pub program: PathBuf,
-}
-
-impl Game for Player {
-    fn run(&self, env: &[(String, String)]) -> Result<i32> {
-        let status = Command::new(&self.program)
-            .envs(env.iter().map(|(name, value)| (name, value)))
-            .status()
-            .map_err(|error| {
-                Error::Io(format!("cannot start {}: {error}", self.program.display()))
-            })?;
-        // No exit code means a signal ended it: not a clean quit.
-        Ok(status.code().unwrap_or(1))
-    }
-}
+pub use acnh_core::launch::{Player, RelayOff};
 
 #[cfg(test)]
 mod tests {

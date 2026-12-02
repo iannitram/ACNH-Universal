@@ -6,7 +6,8 @@
 
 use crate::error::{Error, Result};
 use crate::savecard::SaveCard;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// What one save-relay pull or push did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,10 +63,46 @@ pub trait Relay {
     }
 }
 
+/// No relay is set up on this device: every step is `Off`, which plays on with the island
+/// here (`play`).
+pub struct RelayOff;
+
+impl Relay for RelayOff {
+    fn pull(&self, _save_dir: &Path, _resolve: Option<Keep>) -> Result<Sync> {
+        Ok(Sync::Off)
+    }
+
+    fn push(&self, _save_dir: &Path, _resolve: Option<Keep>) -> Result<Sync> {
+        Ok(Sync::Off)
+    }
+
+    fn status(&self, _save_dir: &Path) -> Result<RelayStatus> {
+        Ok(RelayStatus::Off)
+    }
+}
+
 /// The built game (the player, started with `NX_DATA_ROOT` set to the data root).
 pub trait Game {
     /// Start the game with `env` added and wait until it quits; Ok with its exit code.
     fn run(&self, env: &[(String, String)]) -> Result<i32>;
+}
+
+/// The built player on this device, run as a child process until it quits.
+pub struct Player {
+    pub program: PathBuf,
+}
+
+impl Game for Player {
+    fn run(&self, env: &[(String, String)]) -> Result<i32> {
+        let status = Command::new(&self.program)
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .status()
+            .map_err(|error| {
+                Error::Io(format!("cannot start {}: {error}", self.program.display()))
+            })?;
+        // No exit code means a signal ended it: not a clean quit.
+        Ok(status.code().unwrap_or(1))
+    }
 }
 
 /// What a play session did.

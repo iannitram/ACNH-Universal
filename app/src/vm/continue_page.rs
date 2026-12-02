@@ -974,11 +974,6 @@ impl ContinuePageVm {
         true
     }
 
-    /// Complete resolution of an active conflict choice.
-    pub fn resolve(&mut self, result: std::result::Result<(), String>) {
-        self.finish_resolving(result);
-    }
-
     fn finish_resolving(&mut self, result: std::result::Result<(), String>) {
         if let Some(conflict) = &mut self.conflict {
             if let ConflictPhase::Resolving { selected } = conflict.phase {
@@ -1561,7 +1556,7 @@ mod tests {
         );
 
         // Simulate failure:
-        vm.resolve(Err("disk full".to_string()));
+        vm.finish_resolving(Err("disk full".to_string()));
         assert_eq!(
             vm.conflict().unwrap().phase,
             ConflictPhase::Failed {
@@ -1580,7 +1575,7 @@ mod tests {
         );
 
         // Now succeed:
-        vm.resolve(Ok(()));
+        vm.finish_resolving(Ok(()));
         assert_eq!(vm.state(), &ContinueState::Ready);
         assert_eq!(vm.local_card(), Some(&relay_card));
     }

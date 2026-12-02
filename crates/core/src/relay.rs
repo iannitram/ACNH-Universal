@@ -4,7 +4,7 @@
 //! `launch::Sync`.
 
 use crate::error::{Error, Result};
-use crate::launch::{Keep, Relay, RelayStatus, Sync};
+use crate::launch::{Keep, Relay, RelayOff, RelayStatus, Sync};
 use crate::savecard::SaveCard;
 use save_relay::api::{Action, SignInPrompt, SyncReport};
 use save_relay::clients::{Client, ClientSet};
@@ -624,6 +624,21 @@ pub use cloud_stream::{collect_linux_cloud_files, upload_game_to_dropbox, Dropbo
 pub const SIGN_IN_MISSING: &str =
     "the save sync sign-in on this device is missing: sign in again in Settings";
 
+/// The relay the launcher plays with, for the app and the command line alike: the adapter
+/// `open` finds, or `RelayOff` when save sync was never set up or was turned off. An error
+/// opening a set-up relay is returned, never turned into "off": play must not fall back to no
+/// sync.
+pub fn open_or_off(
+    dirs: &AppDirs,
+    creds: &dyn CredentialStore,
+    transport: Arc<dyn Transport>,
+) -> Result<Box<dyn Relay>> {
+    Ok(match open(dirs, creds, transport)? {
+        Some(relay) => Box::new(relay),
+        None => Box::new(RelayOff),
+    })
+}
+
 /// Open the save-relay machine setup this app shares with the `save-relay` CLI: its config
 /// through its `LocalStore`, and its app password or stored tokens through `creds`. No config
 /// (save sync never set up, or turned off) is `Ok(None)`. A config whose secret is gone is
@@ -1041,56 +1056,9 @@ fn setup_identity(store: &LocalStore) -> Result<(String, String)> {
         return Ok((config.device, config.root));
     }
     Ok((
-        save_relay::layout::device_slug(&default_device_name()),
+        save_relay::layout::device_slug(&crate::machine::machine_name()),
         save_relay::cli::DEFAULT_ROOT.to_string(),
     ))
-}
-
-/// This machine's name for save-relay's device slug: the host-name variables, then the
-/// `hostname` command (macOS and most Linux shells do not export `HOSTNAME`), and only when
-/// both are empty a literal "device" with a short random suffix, so two such machines never
-/// share a name. The result is stored in the config at setup, so the suffix stays stable.
-/// A Mac's `hostname` ends in `.local` (`Name.local`): only the part before the first dot is
-/// kept, so the relay does not list the device as `name-local`.
-pub fn default_device_name() -> String {
-    device_name_from(
-        ["HOSTNAME", "COMPUTERNAME"]
-            .iter()
-            .find_map(|name| std::env::var(name).ok()),
-        || {
-            std::process::Command::new("hostname")
-                .output()
-                .ok()
-                .and_then(|out| String::from_utf8(out.stdout).ok())
-        },
-        random_suffix,
-    )
-}
-
-fn device_name_from(
-    env: Option<String>,
-    command: impl FnOnce() -> Option<String>,
-    suffix: impl FnOnce() -> String,
-) -> String {
-    let usable = |name: String| Some(short_host_name(&name)).filter(|name| !name.is_empty());
-    env.and_then(usable)
-        .or_else(|| command().and_then(usable))
-        .unwrap_or_else(|| format!("device-{}", suffix()))
-}
-
-/// A host name without its domain: `Name.local` and `name.example.org` give `Name` and `name`.
-fn short_host_name(name: &str) -> String {
-    let name = name.trim();
-    name.split('.').next().unwrap_or(name).trim().to_owned()
-}
-
-/// Six hex digits from the standard library's randomly keyed hasher.
-fn random_suffix() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let value = std::collections::hash_map::RandomState::new()
-        .build_hasher()
-        .finish();
-    format!("{:06x}", value & 0xff_ffff)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1245,6 +1213,3 @@ impl HeldFallback {
         }
     }
 }
-
-#[cfg(test)]
-mod device_name_tests;
