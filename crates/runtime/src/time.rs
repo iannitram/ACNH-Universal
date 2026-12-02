@@ -713,13 +713,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
 
-    static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
     fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
-        TEST_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        crate::test_lock::lock()
     }
 
     fn reset_time_state() {
@@ -734,6 +729,8 @@ mod tests {
         st.shm_ptr = 0;
         std::env::remove_var("NX_TIME_OFFSET");
         std::env::remove_var("TZ");
+        drop(st);
+        config::reset_test_state();
     }
 
     #[test]
