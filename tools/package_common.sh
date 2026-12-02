@@ -35,7 +35,7 @@ pkg_realpath() {
             depth=$((depth + 1))
             if [ "$depth" -gt 40 ]; then
                 printf '%s%s\n' "$link" "${rest:+/$rest}"
-                return 1
+                return 0
             fi
             link=$(readlink "$link")
             case "$link" in
