@@ -20,7 +20,7 @@ if [ ! -f "$manifest" ]; then
 fi
 
 # Extract the workspace version from the manifest
-version=$(awk '/^\[/{p=($0=="[workspace.package]")} p&&/^version[ \t]*=/{gsub(/^[^"]*"|".*$/,""); print; exit}' "$manifest" | tr -d '\r')
+version=$(tr -d '\r' < "$manifest" | awk '/^\[/{p=($0=="[workspace.package]")} p&&/^version[ \t]*=/{gsub(/^[^"]*"|".*$/,""); print; exit}')
 
 if [ -z "$version" ]; then
     echo "ERROR: Manifest has no [workspace.package] version" >&2
