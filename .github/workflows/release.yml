@@ -28,7 +28,9 @@ jobs:
           submodules: false
       - name: Check release tag
         if: github.ref_type == 'tag'
-        run: bash tools/check_release_tag.sh "${{ github.ref_name }}"
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash tools/check_release_tag.sh "$TAG"
 
   linux:
     name: AppImage

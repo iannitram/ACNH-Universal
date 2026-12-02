@@ -61,9 +61,15 @@ printf '%s\n' "$ck" | grep -q -x '      - uses: actions/checkout@11d5960a326750d
   || die "check-tag does not use the pinned actions/checkout"
 printf '%s\n' "$ck" | grep -q -x '          submodules: false' || die "check-tag checkout does not set submodules: false"
 printf '%s\n' "$ck" | grep -q -x "        if: github.ref_type == 'tag'" || die "the tag condition is not on the check step"
+# The tag reaches the script through an env: variable, never interpolated into the run: text (shell injection).
+printf '%s\n' "$ck" | grep -q -x '        env:' || die "the check step has no env: block"
 # shellcheck disable=SC2016 # literal workflow expression
-printf '%s\n' "$ck" | grep -q -x '        run: bash tools/check_release_tag.sh "${{ github.ref_name }}"' \
-  || die "check-tag does not run the script on the tag name"
+printf '%s\n' "$ck" | grep -q -x '          TAG: ${{ github.ref_name }}' || die "the check step does not pass the tag in env: TAG"
+# shellcheck disable=SC2016 # literal workflow expression
+printf '%s\n' "$ck" | grep -q -x '        run: bash tools/check_release_tag.sh "$TAG"' \
+  || die "check-tag does not run the script on the TAG variable"
+# shellcheck disable=SC2016 # literal workflow expression
+if printf '%s\n' "$ck" | grep -q -E '^        run:.*[$][{][{]'; then die 'a run: line of check-tag interpolates a ${{ }} expression'; fi
 
 # P7. The three build jobs carry no job-level if: (a dispatch run must still build), and publish keeps the
 # build jobs in its needs list exactly.
