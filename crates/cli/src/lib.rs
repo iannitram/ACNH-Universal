@@ -916,7 +916,15 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                 println!("Build installed");
                 if options.with_prepared {
                     // The player is in place; the prepared game goes beside it.
-                    hub::pull_hub_prepared_desktop(addr, &dirs, name, peer, target, u64::MAX)?;
+                    hub::pull_hub_prepared_desktop(
+                        addr,
+                        &dirs,
+                        name,
+                        peer,
+                        target,
+                        u64::MAX,
+                        &|| false,
+                    )?;
                     println!("Prepared data installed");
                 }
             }
