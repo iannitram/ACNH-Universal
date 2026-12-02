@@ -191,8 +191,10 @@ bool parse_pad_script(std::string_view text, std::vector<PadStep>& out, std::str
 }
 
 #ifndef NX_TEST_VIRTUAL_PAD_STANDALONE  // the parser-only test target (tests/test_virtual_pad_test.cpp)
+#if defined(__APPLE__)
+#include <TargetConditionals.h>  // first: TARGET_OS_IPHONE is undefined until this is included
+#endif
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
-#include <TargetConditionals.h>
 #include <SDL3/SDL.h>
 #include <nx/runtime.h>
 
@@ -275,6 +277,10 @@ void test_virtual_pad_poll() {
         const PadStep& step = g_steps[g_next];
         switch (step.kind) {
         case PadStep::Kind::Attach: {
+            if (g_joystick || g_instance) {
+                nx::log("test pad: %u attach skipped, already attached", unsigned(step.at_ms));
+                break;
+            }
             SDL_VirtualJoystickDesc desc;
             SDL_INIT_INTERFACE(&desc);
             desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
@@ -285,8 +291,10 @@ void test_virtual_pad_poll() {
             if (id) {
                 g_instance = id;
                 g_joystick = SDL_OpenJoystick(id);
+                nx::log("test pad: %u %s", unsigned(step.at_ms), step_text(step).c_str());
+            } else {
+                nx::log("test pad: %u attach failed: %s", unsigned(step.at_ms), SDL_GetError());
             }
-            nx::log("test pad: %u %s", unsigned(step.at_ms), step_text(step).c_str());
             break;
         }
         case PadStep::Kind::Detach: {
