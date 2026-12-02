@@ -1,0 +1,13 @@
+FSHA fsha.fixture @ 0x0 (0xc80 bytes)
+  archive 'DemoArchive', version 3.5.1, 1 shading models
+  model 0 'DemoModel': 1 programs, 0 static + 0 dynamic options, key 0+0 words at 0x0, BNSH at 0x1f0
+    0 static options, 0 dynamic options, 0 attributes, 0 samplers, 0 images, 0 uniform blocks, 0 storage buffers
+    uniform blocks: 
+    programs -> variations: 1 distinct of 1, in order
+  BNSH fsha.fixture/DemoModel @ 0x1f0 (0xa90 bytes)
+    version 3.5.1, api 4 (4 = NVN) v1, code type 1, compiler 0x1a2b3c, 1 variations
+    code pool 0x180..0x380 (0x200 bytes, property 0x0); _RLT at 0x70: 0 sections, 0 pointers
+    1 distinct code blocks, 0x200 bytes, back to back from the pool start to 0x380 (inside the pool); 1 distinct control sections, 0 inside the pool
+    1 variations, 1 with code, stages: 1 vertex; code 0x200 bytes, 1 distinct code blocks, 1 distinct by content
+    layout check: all stages OK
+fsha.fixture/DemoModel/v00000/vertex	vertex	code 0x370+0x200	ctrl 0x570+0x710	77b2602fbd71b286
