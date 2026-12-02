@@ -151,6 +151,26 @@ mod tests {
     }
 
     #[test]
+    fn a_packed_game_beside_the_launcher_wins_over_a_caller_game_root_on_linux_and_windows() {
+        for (os, launcher) in [(Os::Linux, "acnh-app"), (Os::Windows, "acnh-app.exe")] {
+            let root = tempfile::tempdir().unwrap();
+            let dirs = AppDirs::for_os(os, &vars(root.path()));
+            let chosen = root.path().join("prepared");
+            std::fs::create_dir_all(chosen.join("analysis")).unwrap();
+            std::fs::write(chosen.join("analysis/main.bin"), b"").unwrap();
+            let packed = root.path().join("Applications/ACNH-Universal");
+            std::fs::create_dir_all(packed.join("game/analysis")).unwrap();
+            std::fs::write(packed.join("game/analysis/main.bin"), b"").unwrap();
+            let env = player_env(os, &dirs, &packed.join(launcher), Some(chosen.clone())).unwrap();
+            assert_eq!(
+                path(&env, "NX_GAME_ROOT"),
+                Some(packed.join("game")),
+                "{os:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_packed_folder_on_linux_and_windows_plays_its_own_game() {
         for (os, launcher) in [(Os::Linux, "acnh-app"), (Os::Windows, "acnh-app.exe")] {
             let root = tempfile::tempdir().unwrap();
