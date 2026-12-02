@@ -167,6 +167,19 @@ fn readable_stamp_with_local_offsets() {
         "2026-12-31 22:00"
     );
     assert_eq!(readable_stamp_with("yesterday", &|_| 3_600), "yesterday");
+    assert_eq!(
+        readable_stamp_with("2024-02-29T23:30Z", &|_| 3_600),
+        "2024-03-01 00:30"
+    );
+    // A shaped stamp with an impossible date is left as written, not turned into a wrong time.
+    assert_eq!(
+        readable_stamp_with("2026-13-45T25:61Z", &|_| 3_600),
+        "2026-13-45T25:61Z"
+    );
+    assert_eq!(
+        acnh_core::savecard::readable_stamp("2026-13-45T25:61Z"),
+        "2026-13-45 25:61 UTC"
+    );
 }
 
 #[test]

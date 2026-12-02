@@ -154,11 +154,10 @@ fn civil_at_offset(unix: u64, offset: i32) -> (i64, u32, u32, u32, u32, u32) {
 /// An RFC 3339 UTC stamp as save-relay writes it (`2026-11-24T17:39:43Z`) the way the cards
 /// show times (`2026-11-24 17:39 UTC`); anything else comes back unchanged.
 pub fn readable_stamp(stamp: &str) -> String {
-    let shown = readable_stamp_with(stamp, &|_| 0);
-    if shown == stamp {
-        shown
+    if stamp_shaped(stamp) {
+        format!("{} {} UTC", &stamp[0..10], &stamp[11..16])
     } else {
-        format!("{shown} UTC")
+        stamp.to_owned()
     }
 }
 
@@ -171,13 +170,14 @@ pub fn readable_stamp_with(stamp: &str, offset: &dyn Fn(u64) -> i32) -> String {
     }
 }
 
-fn parsed_unix(stamp: &str) -> Option<u64> {
+/// Whether `stamp` has the shape `readable_stamp` accepts (`YYYY-MM-DDTHH:MMZ`, seconds optional).
+fn stamp_shaped(stamp: &str) -> bool {
     let b = stamp.as_bytes();
     let digits = |from: usize, to: usize| {
         b.get(from..to)
             .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
     };
-    let shaped = b.len() >= 17
+    b.len() >= 17
         && digits(0, 4)
         && b[4] == b'-'
         && digits(5, 7)
@@ -187,16 +187,27 @@ fn parsed_unix(stamp: &str) -> Option<u64> {
         && digits(11, 13)
         && b[13] == b':'
         && digits(14, 16)
-        && stamp.ends_with('Z');
-    if !shaped {
+        && stamp.ends_with('Z')
+}
+
+fn parsed_unix(stamp: &str) -> Option<u64> {
+    if !stamp_shaped(stamp) {
         return None;
     }
+    let b = stamp.as_bytes();
+    let digits = |from: usize, to: usize| {
+        b.get(from..to)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+    };
     let num = |from: usize, to: usize| stamp[from..to].parse::<i64>().unwrap_or(0);
     let year = num(0, 4);
     let month = num(5, 7) as u32;
     let day = num(8, 10) as u32;
     let hour = num(11, 13);
     let minute = num(14, 16);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
     let second = if b.len() >= 19 && b[16] == b':' && digits(17, 19) {
         num(17, 19)
     } else {
