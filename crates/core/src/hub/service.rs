@@ -295,7 +295,8 @@ pub fn pull_hub_prepared(
 
 /// Pull the prepared game for a Linux or Windows device from a paired hub and install it as
 /// the contained `<install>/game/` folder beside the player (the player is pulled first, by
-/// [`pull_hub`]). `free_bytes` is the space the install may use.
+/// [`pull_hub`]). `free_bytes` is the space the install may use and `cancel` is checked
+/// between chunks; cancelling keeps the stage for the next try.
 pub fn pull_hub_prepared_desktop(
     addr: SocketAddr,
     dirs: &AppDirs,
@@ -303,6 +304,7 @@ pub fn pull_hub_prepared_desktop(
     hub_name: &str,
     target: Os,
     free_bytes: u64,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
     if !matches!(target, Os::Linux | Os::Windows) {
         return Err(hub_error(
@@ -310,7 +312,7 @@ pub fn pull_hub_prepared_desktop(
         ));
     }
     let mut t = connect(addr, Operation::Prepared, this_device, target)?;
-    pull_prepared_desktop(&mut t, dirs, hub_name, target, free_bytes)
+    pull_prepared_desktop(&mut t, dirs, hub_name, target, free_bytes, cancel)
 }
 
 /// Pull prepared Android game library and data from a paired hub and install it into

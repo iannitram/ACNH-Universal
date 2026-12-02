@@ -72,3 +72,21 @@ by morerokk (MIT), `runtime/net/ldn.c` and `vsock.c`, which proved the approach 
 - `UserConfig` 0x30: user name (0x21, UTF-8).
 - `ScanFilter` 0x60, `NetworkInfo` 0x480 (network id, common info with the SSID, then the LDN part: nodes (8 x 0x40,
   IPv4, MAC, name), advertise data up to 0x180 bytes).
+
+## Boot gate (batches and releases)
+
+Before a batch moves `main`, or a release is cut, the Project Manager runs the local boot gate on a machine that holds
+a prepared game:
+
+```sh
+tools/boot_gate.sh <install folder> [--player PATH] [--game PATH] [--frames N] [--timeout S]
+```
+
+It starts the player against the prepared game (`<install>/game` by default) and waits for `entering nnMain` and a
+`nvn: present #K` with K >= N (default 120; the runtime logs only powers of two, so it waits for #128). It exits 0
+only when both happen. A crash, an early exit or the timeout (default 90 s) exits 1, naming the last stage reached
+(none / nn::init::Start / nnMain / frames) and the last log lines.
+
+The gate needs a prepared game folder outside the checkout, on a machine that holds one (never in the repo); CI only has the synthetic `fake_game`. It puts
+`NX_DATA_ROOT` in a fresh temporary folder that it removes at the end, so it never touches the owner's saves or
+settings. A batch does not move `main` while the gate fails.

@@ -65,7 +65,7 @@ fn host(folders: &Folders, builds: &Path) -> HubHost {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     HubHost::start(
         folders.dirs("hub"),
-        listener,
+        vec![listener],
         HostConfig {
             name: "hub".into(),
             role: Hub::Mac,
@@ -174,6 +174,65 @@ fn a_hub_shows_a_generated_code_pairs_a_device_and_serves_the_published_build() 
     );
     assert!(!staged.exists());
     host.stop();
+}
+
+#[test]
+fn a_hub_serves_a_pairing_on_the_second_listener_just_like_the_first() {
+    let folders = Folders::new();
+    let install = install_folder(&folders, "install", 100_000, 4);
+    let builds = folders.path("builds");
+    let published = hub::publish_build(&builds, &install, Os::Mac, "3.0.2", "abc").unwrap();
+    let lan = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tailnet = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tailnet_address = tailnet.local_addr().unwrap();
+    let host = HubHost::start(
+        folders.dirs("hub"),
+        vec![lan, tailnet],
+        HostConfig {
+            name: "hub".into(),
+            role: Hub::Mac,
+            builds: builds.clone(),
+            prepared: None,
+            pair: true,
+            announce: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(host.addresses().len(), 2);
+    assert_eq!(host.address(), host.addresses()[0]);
+    assert_eq!(host.addresses()[1], tailnet_address);
+
+    // Both listeners serve the same hub: pair on the second, then pull on the first.
+    let code = wait_for_code(&host);
+    let client = folders.dirs("client");
+    hub::pair_hub(tailnet_address, &client, "phone", "hub", &code, Os::Mac).unwrap();
+    assert_eq!(hub::read_peers(&client).unwrap()[0].device, "hub");
+    let staged = hub::resume_dir(&client).unwrap();
+    let pulled = hub::pull_hub(host.address(), &client, "phone", "hub", Os::Mac, &staged).unwrap();
+    assert_eq!(pulled, published);
+    host.stop();
+}
+
+#[test]
+fn a_hub_refuses_a_listener_off_the_home_network() {
+    let folders = Folders::new();
+    let builds = folders.path("builds");
+    // Wildcard bind: its local address is unspecified, which is never a home address.
+    if let Ok(listener) = TcpListener::bind("0.0.0.0:0") {
+        let result = HubHost::start(
+            folders.dirs("hub"),
+            vec![listener],
+            HostConfig {
+                name: "hub".into(),
+                role: Hub::Mac,
+                builds,
+                prepared: None,
+                pair: true,
+                announce: false,
+            },
+        );
+        assert!(matches!(result, Err(error) if error.code() == "hub"));
+    }
 }
 
 // Forwards a connection to `to`, cutting what comes back after `limit` bytes.

@@ -6,6 +6,7 @@ pub mod first_run;
 pub mod fleet_report;
 pub mod hub_host;
 pub mod input;
+pub mod local_time;
 pub mod play;
 pub mod player_env;
 pub mod relay;

@@ -293,7 +293,7 @@ std::shared_ptr<Service> make_async(const char* name, std::shared_ptr<Async> a, 
             a->result = rc;
         }
         a->cv.notify_all();
-        a->event->signaled = true;
+        a->event->signaled.store(true);
         notify_all();
     }).detach();
     // cmd 3 is GetSystemEvent: ACNH calls it first and attaches the handle (AttachReadableHandleToSystemEvent).

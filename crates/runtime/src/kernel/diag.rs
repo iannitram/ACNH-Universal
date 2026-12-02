@@ -331,6 +331,25 @@ pub extern "C" fn acnh_kernel_alloc_handle() -> u32 {
     alloc_handle()
 }
 
+/// # Safety
+/// `ptr` must be null or a box C++ allocated for `host_object_release`.
+#[no_mangle]
+pub unsafe extern "C" fn acnh_kernel_add_host_object(ptr: *mut c_void) -> u32 {
+    add_host_object(ptr)
+}
+
+/// # Safety
+/// `ptr` must be null or a box C++ allocated for `host_object_release`.
+#[no_mangle]
+pub unsafe extern "C" fn acnh_kernel_set_host_object(handle: u32, ptr: *mut c_void) {
+    set_host_object(handle, ptr);
+}
+
+#[no_mangle]
+pub extern "C" fn acnh_kernel_host_object(handle: u32) -> *mut c_void {
+    host_object(handle)
+}
+
 #[no_mangle]
 pub extern "C" fn acnh_kernel_handle_close(h: u32) {
     close_handle(h);
