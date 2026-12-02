@@ -132,9 +132,12 @@ impl HubController {
             .next()
             .filter(|tailnet| *tailnet != ip);
         if let Some(tailnet) = tailnet {
-            let listener =
-                TcpListener::bind((tailnet, port)).or_else(|_| TcpListener::bind((tailnet, 0)))?;
-            listeners.push(listener);
+            // The tailnet is a bonus: if it cannot be bound, the hub still serves the LAN.
+            if let Ok(listener) =
+                TcpListener::bind((tailnet, port)).or_else(|_| TcpListener::bind((tailnet, 0)))
+            {
+                listeners.push(listener);
+            }
         }
         self.host = Some(HubHost::start(
             self.dirs.clone(),
