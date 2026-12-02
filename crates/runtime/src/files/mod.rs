@@ -560,7 +560,11 @@ pub(crate) fn mod_roots() -> Vec<PathBuf> {
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
-    let dr = data_root();
+    mod_roots_from(&list, &data_root())
+}
+
+/// The mods of `list` (NX_MODS: comma-separated names) installed under `dr`/mods/<name>/romfs, in order.
+pub(crate) fn mod_roots_from(list: &str, dr: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for raw in list.split(',') {
         let name = raw.trim();

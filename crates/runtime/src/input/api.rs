@@ -527,6 +527,96 @@ pub extern "C" fn acnh_input_set_mouse_touch(down: bool, u: f32, v: f32) {
     }
 }
 
+/// Where (u, v) across the window falls on the game's 1280x720 touch screen; false outside the picture.
+fn touch_point(ti: &TouchInputState, u: f32, v: f32) -> (bool, i32, i32) {
+    let x = (u - ti.box_rect[0]) / ti.box_rect[2];
+    let y = (v - ti.box_rect[1]) / ti.box_rect[3];
+    let px = (x * 1280.0).clamp(0.0, 1279.0) as i32;
+    let py = (y * 720.0).clamp(0.0, 719.0) as i32;
+    ((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y), px, py)
+}
+
+/// A finger on the touch screen (Android), one at a time: false beside the picture (no touch). Cancels one still
+/// down. Touches reach the game in order (`finger.rs`).
+#[no_mangle]
+pub extern "C" fn acnh_input_finger_down(u: f32, v: f32) -> bool {
+    let mut ti = touch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let (inside, px, py) = touch_point(&ti, u, v);
+    if !inside {
+        return false;
+    }
+    ti.fingers.begin(px, py);
+    true
+}
+
+/// The finger moved; it may leave the picture and comes along its edge meanwhile. `drag`: from now on it is one,
+/// whose end clicks nothing.
+#[no_mangle]
+pub extern "C" fn acnh_input_finger_move(u: f32, v: f32, drag: bool) {
+    let mut ti = touch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let b = ti.box_rect;
+    let u = u.clamp(b[0], b[0] + b[2] * 0.9999);
+    let v = v.clamp(b[1], b[1] + b[3] * 0.9999);
+    let (_, px, py) = touch_point(&ti, u, v);
+    ti.fingers.move_to(px, py, drag);
+}
+
+/// The finger lifted where it is.
+#[no_mangle]
+pub extern "C" fn acnh_input_finger_up() {
+    let now = host_monotonic_ns();
+    let mut ti = touch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    ti.fingers.end(now);
+}
+
+/// It was no touch (the system took the gesture): the game drops what it held.
+#[no_mangle]
+pub extern "C" fn acnh_input_finger_cancel() {
+    let mut ti = touch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    ti.fingers.cancel();
+}
+
+/// Another finger's whole tap.
+#[no_mangle]
+pub extern "C" fn acnh_input_finger_tap(u: f32, v: f32) {
+    let now = host_monotonic_ns();
+    let mut ti = touch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let (inside, px, py) = touch_point(&ti, u, v);
+    if inside {
+        ti.fingers.tap(px, py, now);
+    }
+}
+
+/// The touch down is cancelled, and what the game has not seen yet is dropped.
+#[no_mangle]
+pub extern "C" fn acnh_input_fingers_clear() {
+    let mut ti = touch_lock().lock().unwrap_or_else(|e| e.into_inner());
+    ti.fingers.clear();
+}
+
+/// Where the finger (the mouse's left button) is down on the 1280x720 screen; false while it is up
+/// (`games/acnh/pointer.cpp`'s `touch_held`).
+///
+/// # Safety
+/// `out_x` and `out_y` are null or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn acnh_input_touch_held(out_x: *mut i32, out_y: *mut i32) -> bool {
+    let s = touch_sample();
+    if !s.listed || (s.attributes & 2) != 0 {
+        return false;
+    }
+    // SAFETY: the caller passes null or valid pointers.
+    unsafe {
+        if !out_x.is_null() {
+            *out_x = s.x as i32;
+        }
+        if !out_y.is_null() {
+            *out_y = s.y as i32;
+        }
+    }
+    true
+}
+
 /// Sets the picture box in normalized window coordinates `(x, y, w, h)`.
 #[no_mangle]
 pub extern "C" fn acnh_input_set_picture_box(x: f32, y: f32, w: f32, h: f32) {
@@ -637,11 +727,17 @@ pub unsafe extern "C" fn acnh_input_touch_buttons(
 ) -> *const AcnhTouchButton {
     let (wonder, acnh) = current_game_kind();
     if acnh {
+        let b = acnh_buttons(aspect);
+        let on = config_get_bool(
+            "input.touch_rstick",
+            acnh_input_touch_right_stick_default(aspect),
+        );
         if !out_count.is_null() {
+            // The right stick is the last one: left out when it is off.
             // SAFETY: Caller passes a valid output pointer.
-            unsafe { *out_count = K_ACNH_COUNT };
+            unsafe { *out_count = if on { K_ACNH_COUNT } else { K_ACNH_RIGHT_STICK } };
         }
-        return acnh_buttons(aspect);
+        return b;
     }
     if wonder {
         let v = wonder_buttons();
@@ -680,8 +776,9 @@ pub unsafe extern "C" fn acnh_input_touch_stick_rest(
     let mut cy = 0.72f32;
     if acnh {
         let ptr = acnh_buttons(aspect);
+        // Beside the d-pad, not over it: its right arrow's outer edge, then the stick's radius and a gap.
         // SAFETY: `acnh_buttons` returns a pointer to `K_ACNH_COUNT` elements.
-        let right = unsafe { *ptr.add(K_ACNH_COUNT - 1) };
+        let right = unsafe { *ptr.add(K_ACNH_DPAD_RIGHT) };
         dx = right.x * aspect + right.r + r + 0.04;
         cy = (right.y - 0.14).clamp(r, 1.0 - r);
     }
@@ -749,6 +846,8 @@ pub unsafe extern "C" fn acnh_input_touch_layout_move(
     if !(aspect > 0.5 && aspect < 5.0) {
         aspect = K_ACNH_ASPECT;
     }
+    let shown = acnh_input_touch_right_stick_default(aspect);
+    let was_off_half = G_RSTICK_OFF_HALF.load(Ordering::Relaxed);
     let mut offsets = parse_layout(&config_get("input.touch_layout", ""));
     let mut found = false;
     for o in &mut offsets {
@@ -779,6 +878,137 @@ pub unsafe extern "C" fn acnh_input_touch_layout_move(
         all.push_str(&format!("{}:{:.4},{:.4}", o.group, o.dx, o.dy));
     }
     config_set("input.touch_layout", &all);
+    // A right stick shown by default does not vanish when a group and it overlap, which takes nothing from the buttons
+    // (touch_hit); apart again, nothing is kept. On the left stick's half only its own move from outside shows it, until
+    // one brings it out: a move that stays there, where larger controls put it, says nothing.
+    acnh_buttons(aspect);
+    let off_half = G_RSTICK_OFF_HALF.load(Ordering::Relaxed);
+    if group_str == K_ACNH_GROUPS[K_ACNH_RIGHT_STICK] && (off_half || was_off_half) {
+        let on = if off_half { "0" } else { "1" };
+        if config_get("input.touch_rstick_half", "") != on {
+            config_set("input.touch_rstick_half", on);
+        }
+    }
+    if !shown {
+        return;
+    }
+    let kept = if G_RSTICK_OFF_BUTTONS.load(Ordering::Relaxed) {
+        ""
+    } else {
+        "1"
+    };
+    if config_get("input.touch_rstick_kept", "") != kept {
+        config_set("input.touch_rstick_kept", kept);
+    }
+}
+
+/// Every group back to its place; the player's Right stick setting stays.
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_layout_reset() {
+    config_set("input.touch_layout", "");
+    for key in ["input.touch_rstick_kept", "input.touch_rstick_half"] {
+        if !config_get(key, "").is_empty() {
+            config_set(key, "");
+        }
+    }
+}
+
+/// Settings > Controls > Hide the stick at rest (`input.touch_stick_hide`).
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_stick_hidden() -> bool {
+    config_get_bool("input.touch_stick_hide", false)
+}
+
+/// Whether ACNH's right stick has its place free on a screen of that shape: clear of the buttons and of the left
+/// stick's half.
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_right_stick_fits(aspect: f32) -> bool {
+    acnh_buttons(aspect);
+    G_RSTICK_OFF_BUTTONS.load(Ordering::Relaxed) && G_RSTICK_OFF_HALF.load(Ordering::Relaxed)
+}
+
+// Whether the player's own move put the right stick on the left stick's half (after acnh_buttons): what
+// touch_layout_move noted, or, for a layout saved without that note, where its offset puts it at 100 %.
+fn right_stick_put_on_half() -> bool {
+    config_get_bool(
+        "input.touch_rstick_half",
+        G_RSTICK_MOVED_ON_HALF.load(Ordering::Relaxed),
+    )
+}
+
+/// Whether the right stick is on unless the player chose: it fits, or what keeps it from fitting is the player's
+/// doing in the layout editor (a button moved over it while it was on, or its own move onto the left stick's half).
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_right_stick_default(aspect: f32) -> bool {
+    acnh_buttons(aspect);
+    (G_RSTICK_OFF_HALF.load(Ordering::Relaxed) || right_stick_put_on_half())
+        && (G_RSTICK_OFF_BUTTONS.load(Ordering::Relaxed)
+            || config_get_bool("input.touch_rstick_kept", false))
+}
+
+/// Settings > Controls > Touch the game's screen (`input.touch_screen`): ACNH only, whose UI answers touches.
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_screen_enabled() -> bool {
+    let (_, acnh) = current_game_kind();
+    acnh && config_get_bool("input.touch_screen", true)
+}
+
+/// Whether a touch at `(x, y)` may go to the game's screen: on no drawn control, and not so close to a button that
+/// the thumb meant it (the middle of the face buttons' diamond too).
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_screen_at(x: f32, y: f32, aspect: f32) -> bool {
+    if !acnh_input_touch_screen_enabled() || acnh_input_touch_hit(x, y, aspect) != 0 {
+        return false;
+    }
+    let mut n = 0usize;
+    // SAFETY: `n` is a live local the callee writes to; the returned table is static.
+    let ptr = unsafe { acnh_input_touch_buttons(&mut n as *mut usize, aspect) };
+    if ptr.is_null() || n == 0 {
+        return true;
+    }
+    // SAFETY: `ptr` points to `n` `AcnhTouchButton` elements.
+    let buttons = unsafe { std::slice::from_raw_parts(ptr, n) };
+    !buttons.iter().any(|b| {
+        b.button != K_TOUCH_RIGHT_STICK
+            && ((x - b.x) * aspect).hypot(y - b.y) < b.r * K_BUTTON_REACH + (0.5 * b.r).max(0.04)
+    })
+}
+
+/// How far across the screen the stick's zone goes (0..1; from the right edge when mirrored): half of it, or less with
+/// Settings > Controls > Smaller stick area (`input.touch_stick_small`), a little past the stick's ring, from a third of
+/// the screen to half of it.
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_stick_zone(mut aspect: f32) -> f32 {
+    if !acnh_input_touch_screen_enabled() || !config_get_bool("input.touch_stick_small", false) {
+        return 0.5;
+    }
+    if !(aspect > 0.5 && aspect < 5.0) {
+        aspect = K_ACNH_ASPECT;
+    }
+    const BEYOND_RING: f32 = 0.18; // screen heights
+    let (mut x, mut y, mut r) = (0.0f32, 0.0f32, 0.0f32);
+    // SAFETY: the three outputs are live locals.
+    unsafe { acnh_input_touch_stick_rest(aspect, false, &mut x, &mut y, &mut r) };
+    ((x * aspect + r + BEYOND_RING) / aspect).clamp(1.0 / 3.0, 0.5)
+}
+
+/// Where a finger that landed on no drawn control goes: 0 nowhere, 1 the (left) stick, 2 the game's touch screen
+/// (`touch_layout.h`'s `TouchZone`).
+#[no_mangle]
+pub extern "C" fn acnh_input_touch_zone(x: f32, y: f32, aspect: f32) -> i32 {
+    let zone = acnh_input_touch_stick_zone(aspect);
+    let stick = if acnh_input_touch_mirrored() {
+        x > 1.0 - zone
+    } else {
+        x < zone
+    };
+    if stick {
+        1
+    } else if acnh_input_touch_screen_at(x, y, aspect) {
+        2
+    } else {
+        0
+    }
 }
 
 /// Returns the button under normalized coordinates `(x, y)` on a screen of `aspect`, or `0`.
@@ -794,14 +1024,24 @@ pub extern "C" fn acnh_input_touch_hit(x: f32, y: f32, aspect: f32) -> u64 {
     let buttons = unsafe { std::slice::from_raw_parts(ptr, n) };
     let mut best = 0u64;
     let mut best_d = 1e9f32;
+    // The right stick answers only where no button does: those answer as without it, wherever the player put them.
+    let mut right_stick = false;
     for b in buttons {
         let d = ((x - b.x) * aspect).hypot(y - b.y) / b.r;
-        if d < 1.35 && d < best_d {
+        if b.button == K_TOUCH_RIGHT_STICK {
+            right_stick = d < K_STICK_REACH;
+        } else if d < K_BUTTON_REACH && d < best_d {
             best = b.button;
             best_d = d;
         }
     }
-    best
+    if best != 0 {
+        best
+    } else if right_stick {
+        K_TOUCH_RIGHT_STICK
+    } else {
+        0
+    }
 }
 
 /// Fills `out` with up to `max` demo overlay circles when `NX_OVERLAY_DEMO` is set.

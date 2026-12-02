@@ -54,7 +54,14 @@ pub(crate) fn recover(data_root: &str) {
     }
 }
 
-pub(crate) fn swap_in(data_root: &str, staging: &Path, err: &mut String) -> bool {
+/// Puts `staging` in the place of the device save. `changed`: set when the save under the game is not the one it was
+/// (the new one is in, or the old one could not be put back): the game must not save over it (saves.h).
+pub(crate) fn swap_in(
+    data_root: &str,
+    staging: &Path,
+    err: &mut String,
+    changed: &mut bool,
+) -> bool {
     let dir = device_dir(data_root);
     let old = PathBuf::from(format!("{}.old", path_utf8(&dir)));
     let _ = fs::remove_dir_all(&old);
@@ -66,12 +73,13 @@ pub(crate) fn swap_in(data_root: &str, staging: &Path, err: &mut String) -> bool
         }
     }
     if let Err(e) = fs::rename(staging, &dir) {
-        if had {
-            let _ = fs::rename(&old, &dir);
+        if had && fs::rename(&old, &dir).is_err() {
+            *changed = true; // the save is in dir.old: the next start puts it back (recover)
         }
         set_err(err, format!("cannot move the new save in: {e}"));
         return false;
     }
+    *changed = true;
     let _ = fs::remove_dir_all(&old);
     true
 }

@@ -1397,10 +1397,6 @@ void page_controls() {
     row("controls.deadzone", nullptr, [&](float w) { slider("input.deadzone", 5, 50, 24, "%d%%", w); });
 #if NX_TOUCH_SETTINGS
     // Phones and tablets: the on-screen controls (on iPhone and iPad beside the keyboard's keys, for a keyboard on an iPad).
-#if defined(__ANDROID__)
-    // A controller whose X and Y arrive swapped (platform_android_input.cpp: swap_xy).
-    row("controls.swap_xy", "controls.swap_xy.desc", [&](float w) { toggle("input.swap_xy", false, w); });
-#endif
     row("controls.touch", "controls.touch.desc", [&](float w) { toggle("input.touch_controls", true, w); });
     row("controls.touch_opacity", nullptr, [&](float w) { slider("input.touch_opacity", 10, 100, 60, "%d%%", w); });
     row("controls.touch_size", nullptr, [&](float w) { slider("input.touch_size", 50, 150, 100, "%d%%", w); });
@@ -1754,19 +1750,18 @@ void page_discord() {
 }
 
 void page_about() {
-    // The emblem, the name in the title font and the tagline under it.
+    // The emblem and the name in the title font (no tagline: players see "ACNH Universal" alone, #401).
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImFont* f = g_title_font ? g_title_font : ImGui::GetFont();
         const float fs = g_title_font ? f->FontSize * ImGui::GetIO().FontGlobalScale : ImGui::GetFontSize() * 1.5f;
         const float logo = 64 * g_scale;
-        const ImVec2 ns = f->CalcTextSizeA(fs, FLT_MAX, 0, NX_PRODUCT_NAME), ts = ImGui::CalcTextSize(NX_PRODUCT_TAGLINE);
-        const float text_h = ns.y + ts.y, x = p.x + logo + 14 * g_scale;
+        const ImVec2 ns = f->CalcTextSizeA(fs, FLT_MAX, 0, NX_PRODUCT_NAME);
+        const float text_h = ns.y, x = p.x + logo + 14 * g_scale;
         const float y = p.y + std::max(0.0f, (logo - text_h) * 0.5f);
         theme_emblem(dl, ImVec2(p.x + logo * 0.5f, p.y + logo * 0.5f), logo);
         dl->AddText(f, fs, ImVec2(x, y), kThemeInk, NX_PRODUCT_NAME);
-        dl->AddText(ImVec2(x, y + ns.y), kThemeInkSoft, NX_PRODUCT_TAGLINE);
         ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, std::max(logo, text_h)));
         ImGui::Dummy(ImVec2(0, 8 * g_scale));
     }

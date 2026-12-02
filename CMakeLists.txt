@@ -261,6 +261,11 @@ if(NX_TESTS AND NOT ANDROID)
         target_compile_options(touch_input_test PRIVATE -UNDEBUG)
         target_link_libraries(touch_input_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
         add_test(NAME touch_input COMMAND touch_input_test)
+        # ACNH's drawn touch controls and the right stick (crates/runtime/src/input/, through touch_layout_wrapper.cpp)
+        add_executable(touch_layout_test tests/touch_layout_test.cpp runtime/src/touch_layout_wrapper.cpp)
+        target_include_directories(touch_layout_test PRIVATE runtime/include runtime/src "${NX_RUNTIME_INCLUDE}")
+        target_link_libraries(touch_layout_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
+        add_test(NAME touch_layout COMMAND touch_layout_test)
     endif()
     add_executable(ldn_net_test tests/ldn_net_test.cpp)
     target_include_directories(ldn_net_test PRIVATE runtime/src)
@@ -441,6 +446,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/kernel_wrapper.cpp
     runtime/src/services_wrapper.cpp
     runtime/src/input_wrapper.cpp
+    runtime/src/touch_layout_wrapper.cpp
     runtime/src/hle_hostnet.cpp
     runtime/src/hle_vsock.cpp
     runtime/src/ldn_link.cpp
