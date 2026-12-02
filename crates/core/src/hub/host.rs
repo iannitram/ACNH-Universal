@@ -21,8 +21,11 @@ pub struct HostConfig {
     /// Announce on the home network (mDNS). Tests that only use the port turn it off.
     pub announce: bool,
     /// Called once per finished request, for the hub's log.
-    pub on_request: Option<Arc<dyn Fn(&RequestRecord) + Send + Sync>>,
+    pub on_request: Option<RequestHook>,
 }
+
+/// Called with each finished request, for the hub's log.
+pub type RequestHook = std::sync::Arc<dyn Fn(&RequestRecord) + Send + Sync>;
 
 /// One finished request, as the hub writes it to its log.
 pub struct RequestRecord {

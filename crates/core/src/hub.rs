@@ -836,7 +836,7 @@ mod publish;
 mod service;
 pub use host::{
     local_home_address, local_tailnet_address, pick_listen_addresses, HostConfig, HostStatus,
-    HubHost, RequestRecord,
+    HubHost, RequestHook, RequestRecord,
 };
 pub use prepared::{
     lock_install_and_sweep, pull_prepared, pull_prepared_app, pull_prepared_app_with,
