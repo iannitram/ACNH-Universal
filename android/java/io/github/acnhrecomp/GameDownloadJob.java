@@ -33,10 +33,11 @@ public class GameDownloadJob extends JobService {
             }
 
             @Override
-            public void onFinish(String fail) {
+            public void onFinish(String fail, boolean interrupted) {
                 if (!stopped) {
-                    GameDownload.postDoneNotification(GameDownloadJob.this, fail);
-                    jobFinished(params, false);
+                    // Stopped from outside (not an error a retry cannot fix): JobScheduler runs it again.
+                    if (!interrupted) GameDownload.postDoneNotification(GameDownloadJob.this, fail);
+                    jobFinished(params, interrupted);
                 }
             }
         });
