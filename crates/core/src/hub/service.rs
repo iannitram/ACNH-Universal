@@ -259,6 +259,18 @@ pub fn serve_request_reported(
         Ok(())
     })()
     .map_err(transfer_error);
+    // The log names a device only when it is paired; anyone else is "unpaired", whatever it claimed.
+    let learned = learned.map(|(op, device)| {
+        let paired = read_peers(dirs).is_ok_and(|peers| peers.iter().any(|p| p.device == device));
+        (
+            op,
+            if paired {
+                device
+            } else {
+                "unpaired".to_owned()
+            },
+        )
+    });
     (learned, result)
 }
 

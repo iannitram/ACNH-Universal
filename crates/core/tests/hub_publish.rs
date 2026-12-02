@@ -227,9 +227,9 @@ fn a_hub_reports_each_request_as_one_line_without_the_pairing_code() {
 
     let lines = wait_for_records(&records, 3);
     assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("failed") && line.contains("phone") && line.contains("pair")),
+        lines.iter().any(|line| line.contains("failed")
+            && line.contains("unpaired")
+            && line.contains(" pair ")),
         "{lines:?}"
     );
     assert!(

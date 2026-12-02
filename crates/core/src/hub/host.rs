@@ -45,16 +45,16 @@ impl std::fmt::Display for RequestRecord {
             .unwrap_or_else(|| "unknown".into());
         let device = self.device.as_deref().unwrap_or("unknown");
         let op = self.op.unwrap_or("?");
-        let mib = self.bytes_sent / (1024 * 1024);
+        let bytes = self.bytes_sent;
         match &self.result {
             Ok(()) => write!(
                 f,
-                "hub: {addr} {device} {op} sent {mib} MiB in {} s: ok",
+                "hub: {addr} {device} {op} sent {bytes} bytes in {} s: ok",
                 self.elapsed.as_secs()
             ),
             Err(text) => write!(
                 f,
-                "hub: {addr} {device} {op} sent {mib} MiB in {} s: failed ({text})",
+                "hub: {addr} {device} {op} sent {bytes} bytes in {} s: failed ({text})",
                 self.elapsed.as_secs()
             ),
         }
@@ -387,7 +387,7 @@ mod tests {
         };
         assert_eq!(
             ok.to_string(),
-            "hub: 100.87.92.92:51234 amd-handheld prepared sent 10431 MiB in 554 s: ok"
+            "hub: 100.87.92.92:51234 amd-handheld prepared sent 10937696256 bytes in 554 s: ok"
         );
         let failed = RequestRecord {
             addr: Some(addr),
@@ -399,7 +399,7 @@ mod tests {
         };
         assert_eq!(
             failed.to_string(),
-            "hub: 100.87.92.92:51234 amd-handheld prepared sent 741 MiB in 907 s: \
+            "hub: 100.87.92.92:51234 amd-handheld prepared sent 776994816 bytes in 907 s: \
              failed (io-timeout: read timed out)"
         );
         let unknown = RequestRecord {
@@ -412,7 +412,7 @@ mod tests {
         };
         assert_eq!(
             unknown.to_string(),
-            "hub: unknown unknown ? sent 0 MiB in 0 s: ok"
+            "hub: unknown unknown ? sent 0 bytes in 0 s: ok"
         );
     }
 }
