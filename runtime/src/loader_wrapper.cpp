@@ -103,6 +103,9 @@ extern "C" NX_GAME_API uint64_t nx_variant_lo = 0, nx_variant_hi = ~0ull;
 
 namespace nx {
 
+static_assert(sizeof(AcnhCpu) == sizeof(CPU), "AcnhCpu must match nx::CPU");
+static_assert(alignof(AcnhCpu) >= alignof(CPU), "AcnhCpu must be at least as aligned as nx::CPU");
+
 bool g_trace = false;
 std::atomic<uint64_t> g_frame{0};
 
