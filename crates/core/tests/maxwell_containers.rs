@@ -70,11 +70,11 @@ fn graphics_code(sph_type: u32, seed: u8) -> Vec<u8> {
     let mut v = vec![0u8; 0x200];
     put_u32(&mut v, 0, GRAPHICS_MAGIC);
     put_u32(&mut v, 0x30, sph_type << 10);
-    for i in 0x34..0x50 {
-        v[i] = seed.wrapping_add(i as u8);
+    for (i, byte) in v.iter_mut().enumerate().take(0x50).skip(0x34) {
+        *byte = seed.wrapping_add(i as u8);
     }
-    for i in 0x100..0x110 {
-        v[i] = seed.wrapping_mul(3).wrapping_add(i as u8);
+    for (i, byte) in v.iter_mut().enumerate().take(0x110).skip(0x100) {
+        *byte = seed.wrapping_mul(3).wrapping_add(i as u8);
     }
     v
 }
