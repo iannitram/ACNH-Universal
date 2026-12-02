@@ -21,8 +21,11 @@ while IFS= read -r -d '' f; do
   if game_data_dir_blocked "$lf"; then
     echo "BLOCKED (game folder, recompiled code or local-only folder): $f"; bad=1; continue
   fi
-  case "$lf" in
-    /assets/fonts/*.ttf) continue ;;  # the menus' fonts (Fredoka, Nunito: SIL OFL; Lucide's icons: ISC), docs/UI_DESIGN.md
+  # The menus' fonts (Fredoka, Nunito: SIL OFL; Lucide's icons: ISC), docs/UI_DESIGN.md: a .ttf directly in the repo's
+  # assets/fonts, as named (not case-folded); a case * also matches "/", so a deeper folder is refused first.
+  case "/$f" in
+    /assets/fonts/*/*) ;;
+    /assets/fonts/*.ttf) continue ;;
   esac
   if game_data_ext_blocked "$lf"; then
     echo "BLOCKED (game/derived file type): $f"; bad=1; continue

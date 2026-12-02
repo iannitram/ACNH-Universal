@@ -318,7 +318,9 @@ void uw_shadow_not_a_map(const Texture& t) {
 
 void uw_shadow_full_size(Texture& t) {
     t.shadow = false;
+    if (!t.uw) return;
     keep_game_size(t);
+    t.base_w = t.base_h = 0;  // a shadow map, not a screen target: never widened again (nvn_draw.cpp)
 }
 
 bool uw_shadow_texture(Texture& t) {
