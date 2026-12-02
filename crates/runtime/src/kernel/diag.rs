@@ -434,7 +434,7 @@ pub extern "C" fn acnh_kernel_current_cpu() -> *mut AcnhCpu {
     } else {
         FALLBACK.with(|f| f.get())
     };
-    debug_assert!(ptr as usize % 16 == 0);
+    debug_assert!((ptr as usize).is_multiple_of(16));
     ptr
 }
 
