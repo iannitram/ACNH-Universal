@@ -230,6 +230,12 @@ fn same_aoc_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The native spelling of `path`: `std::fs` and most Windows APIs accept `/`, but the `cmd`
+/// builtin `mklink` reads a `/` inside the junction path as an option and fails (issue #500).
+fn native_path(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
 /// The output's whole `aoc/` link of an older preparation: removed, not written through.
 fn reset_out_aoc(aoc: &Path) -> Result<()> {
     if crate::platform::is_dir_link(aoc) {
@@ -329,8 +335,10 @@ pub fn prepare_addons(game_aoc: &Path, out_aoc: &Path) -> Result<Vec<String>> {
     }
 
     std::fs::create_dir_all(out_aoc)?;
+    let out_aoc = native_path(out_aoc);
     for (index, src) in chosen {
         let dst = out_aoc.join(index.to_string());
+        let src = native_path(&src);
         if crate::platform::is_dir_link(&dst)
             && std::fs::canonicalize(&dst).ok() == std::fs::canonicalize(&src).ok()
         {

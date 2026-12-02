@@ -63,11 +63,11 @@ fn an_unknown_index_lands_in_happy_home() {
     let d = tmp("unknown");
     let game = d.join("game/aoc");
     let out = d.join("out/aoc");
-    model(&game.join("not_a_number"), "a.bin", b"a");
+    model(&game.join("not_a_number"), "a.txt", b"a");
     let warnings = prepare_addons(&game, &out).unwrap();
     assert!(warnings.is_empty());
-    assert_eq!(fs::read(out.join("1000/Model/a.bin")).unwrap(), b"a");
-    assert!(game.join("not_a_number/Model/a.bin").is_file());
+    assert_eq!(fs::read(out.join("1000/Model/a.txt")).unwrap(), b"a");
+    assert!(game.join("not_a_number/Model/a.txt").is_file());
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -76,12 +76,12 @@ fn aoc_one_is_happy_home_and_stays_where_it_is() {
     let d = tmp("one");
     let game = d.join("game/aoc");
     let out = d.join("out/aoc");
-    model(&game.join("1"), "a.bin", b"a");
+    model(&game.join("1"), "a.txt", b"a");
     let warnings = prepare_addons(&game, &out).unwrap();
     assert!(warnings.is_empty());
-    assert_eq!(fs::read(out.join("1000/Model/a.bin")).unwrap(), b"a");
+    assert_eq!(fs::read(out.join("1000/Model/a.txt")).unwrap(), b"a");
     assert!(!out.join("1").exists());
-    assert!(game.join("1/Model/a.bin").is_file());
+    assert!(game.join("1/Model/a.txt").is_file());
     // Prepared again: already in place, nothing is renamed.
     prepare_addons(&game, &out).unwrap();
     assert!(!out.join("1000.old").exists());
@@ -93,11 +93,11 @@ fn aoc_1000_wins_when_both_exist() {
     let d = tmp("both");
     let game = d.join("game/aoc");
     let out = d.join("out/aoc");
-    model(&game.join("1"), "one.bin", b"one");
-    model(&game.join("1000"), "two.bin", b"two");
+    model(&game.join("1"), "one.txt", b"one");
+    model(&game.join("1000"), "two.txt", b"two");
     prepare_addons(&game, &out).unwrap();
-    assert_eq!(fs::read(out.join("1000/Model/two.bin")).unwrap(), b"two");
-    assert!(!out.join("1000/Model/one.bin").exists());
+    assert_eq!(fs::read(out.join("1000/Model/two.txt")).unwrap(), b"two");
+    assert!(!out.join("1000/Model/one.txt").exists());
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -108,12 +108,12 @@ fn a_bad_1000_does_not_hide_a_good_one() {
     let out = d.join("out/aoc");
     fs::create_dir_all(game.join("1000")).unwrap();
     fs::write(game.join("1000/other.txt"), b"not an add-on").unwrap();
-    model(&game.join("1"), "good.bin", b"good");
+    model(&game.join("1"), "good.txt", b"good");
     let warnings = prepare_addons(&game, &out).unwrap();
     assert!(!warnings.is_empty());
-    assert_eq!(fs::read(out.join("1000/Model/good.bin")).unwrap(), b"good");
+    assert_eq!(fs::read(out.join("1000/Model/good.txt")).unwrap(), b"good");
     assert!(game.join("1000/other.txt").is_file());
-    assert!(game.join("1/Model/good.bin").is_file());
+    assert!(game.join("1/Model/good.txt").is_file());
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -122,14 +122,14 @@ fn nothing_already_in_the_output_is_deleted() {
     let d = tmp("keep");
     let game = d.join("game/aoc");
     let out = d.join("out/aoc");
-    model(&game.join("1"), "good.bin", b"good");
+    model(&game.join("1"), "good.txt", b"good");
     fs::create_dir_all(out.join("1000")).unwrap();
     fs::write(out.join("1000/keep.txt"), b"mine").unwrap();
     fs::write(out.join("notes.txt"), b"mine too").unwrap();
     prepare_addons(&game, &out).unwrap();
     assert_eq!(fs::read(out.join("1000.old/keep.txt")).unwrap(), b"mine");
     assert_eq!(fs::read(out.join("notes.txt")).unwrap(), b"mine too");
-    assert_eq!(fs::read(out.join("1000/Model/good.bin")).unwrap(), b"good");
+    assert_eq!(fs::read(out.join("1000/Model/good.txt")).unwrap(), b"good");
     fs::remove_dir_all(&d).unwrap();
 }
 
@@ -138,7 +138,7 @@ fn a_kept_old_source_is_not_an_addon() {
     let d = tmp("old-source");
     let game = d.join("game/aoc");
     let out = d.join("out/aoc");
-    model(&game.join("1.old"), "a.bin", b"a");
+    model(&game.join("1.old"), "a.txt", b"a");
     prepare_addons(&game, &out).unwrap();
     assert!(!out.join(HAPPY_HOME_INDEX.to_string()).exists());
     fs::remove_dir_all(&d).unwrap();

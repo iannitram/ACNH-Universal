@@ -1215,7 +1215,7 @@ mod tests {
         set_test_root(&tmp.path);
 
         fs::create_dir_all(tmp.path.join("aoc/1/Model")).unwrap();
-        fs::write(tmp.path.join("aoc/1/Model/a.bin"), b"a").unwrap();
+        fs::write(tmp.path.join("aoc/1/Model/a.txt"), b"a").unwrap();
         assert_eq!(aoc_indexes_vec(), [1000]);
         assert_eq!(acnh_files_count_aoc(), 1);
 
@@ -1232,7 +1232,7 @@ mod tests {
 
         // aoc/1000 wins when both hold Model/.
         fs::create_dir_all(tmp.path.join("aoc/1000/Model")).unwrap();
-        fs::write(tmp.path.join("aoc/1000/Model/b.bin"), b"b").unwrap();
+        fs::write(tmp.path.join("aoc/1000/Model/b.txt"), b"b").unwrap();
         assert_eq!(aoc_indexes_vec(), [1000]);
         assert_eq!(acnh_files_mount_aoc(name.as_ptr(), 1000), FS_OK);
         assert_eq!(
