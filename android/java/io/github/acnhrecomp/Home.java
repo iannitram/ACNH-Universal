@@ -34,6 +34,9 @@ import java.util.List;
 import static io.github.acnhrecomp.Screen.t;
 
 public class Home extends Activity {
+    // The game folder Prepare hands over for the copy into <files>/game/ (#192); only in-process code sets it (#364).
+    static volatile String pendingInstall;
+
     static {
         System.loadLibrary("acnh");
     }
@@ -87,7 +90,10 @@ public class Home extends Activity {
             finish();
             return;
         }
-        String installFrom = getIntent().getStringExtra("install_from");
+        // The folder Prepare hands over (#364): taken from this process's own field, never from the starting intent,
+        // because Home is exported for the icon and any app could name a folder in an extra.
+        String installFrom = pendingInstall;
+        pendingInstall = null;
         if (installFrom != null && !installFrom.isEmpty()) {
             check(installFrom, false);
             return;
@@ -391,13 +397,13 @@ public class Home extends Activity {
                             + "3.0.3 (Ryujinx: right-click the game, Extract Data; yuzu or Eden: Dump RomFS, and Dump "
                             + "ExeFS in the debug settings), into one folder as exefs and romfs, copy that folder to "
                             + "the phone and choose it here: the app prepares the game from it. A computer does that "
-                            + "faster: ACNHRecomp's launcher there prepares a folder for Android too.",
+                            + "faster: ACNH Universal's launcher there prepares a folder for Android too.",
                     "Esta pasta não tem nem o jogo preparado (" + GAME_LIB + ") nem os arquivos extraídos do jogo. "
                             + "Com o seu emulador, extraia o ExeFS e o RomFS da sua cópia do jogo, com a atualização "
                             + "3.0.3 (Ryujinx: botão direito no jogo, Extract Data; yuzu ou Eden: Dump RomFS, e Dump "
                             + "ExeFS nas configurações de depuração), numa pasta como exefs e romfs, copie essa pasta "
                             + "para o celular e escolha-a aqui: o app prepara o jogo a partir dela. Um computador faz "
-                            + "isso mais rápido: o launcher do ACNHRecomp nele também prepara uma pasta para Android.");
+                            + "isso mais rápido: o launcher do ACNH Universal nele também prepara uma pasta para Android.");
         if (why.contains("cannot locate symbol"))  // a library from ACNHRecomp-Importer before 1.0.4 (no DT_NEEDED)
             return t("The app can't load the game in this folder. Usually it was prepared by an older "
                             + "ACNHRecomp-Importer (before 1.0.4): prepare it again (on this phone, below, or on a "
