@@ -6,9 +6,10 @@ inside, for Apple silicon only.
 
 ## Opening it
 
-The app is signed ad hoc (`codesign -s -`): there is no Developer ID and no notarization. Nothing in the package or in
-Prepare removes the quarantine flag macOS puts on a file that came from a download or a sync client, so the first open
-is checked by Gatekeeper.
+The app is signed with the project's self-signed certificate `ACNH Universal Signing` when the Mac (or the release
+build) that made it has it, and ad hoc (`codesign -s -`) otherwise. There is still no Developer ID and no notarization.
+Nothing in the package or in Prepare removes the quarantine flag macOS puts on a file that came from a download or a
+sync client, so the first open is checked by Gatekeeper.
 
 1. Unzip the file with Finder (double-click) or `ditto -x -k ACNH-Universal-<version>.zip <folder>`.
 2. Move `ACNH-Universal.app` out of the Dropbox folder, for example to Applications.
@@ -18,8 +19,30 @@ is checked by Gatekeeper.
    later starts open normally.
 4. Or remove the flag yourself before the first open: `xattr -dr com.apple.quarantine /Applications/ACNH-Universal.app`.
 
+The first open of a new build can take several minutes with no window while macOS checks the whole app (about 10 GB
+with the game). Wait for it. Later opens are quick.
+
 Do not edit anything inside the app: its signature seals the game files too, and a changed app fails the check again.
 Saves, settings and logs live in `~/Library/Application Support`, not in the app.
+
+## Signing and save sync
+
+An ad-hoc signature is a new code identity for every build. macOS ties a keychain item to the identity of the program
+that reads it, so after each update it asked for a password before the launcher could read the save-sync token.
+
+With the certificate, every build has the same identity. The first time each program (`acnh-app`, then
+`acnh-universal`) reads the save-sync token after the change, macOS asks once. Choose **Always Allow**, and later
+updates keep the access.
+
+A Mac gets the certificate by importing the owner's `acnh-signing.p12` into the login keychain:
+
+    security import acnh-signing.p12 -k ~/Library/Keychains/login.keychain-db -T /usr/bin/codesign
+    security set-key-partition-list -S apple-tool:,apple:,codesign: -s ~/Library/Keychains/login.keychain-db
+
+The second command asks for the login password. Check the result with `security find-identity -p codesigning`.
+
+The release build reads the repository secrets `MAC_SIGNING_P12` (the `.p12`, base64) and `MAC_SIGNING_P12_PASSWORD`.
+Without them it signs ad hoc. The environment variable `ACNH_SIGN_IDENTITY` overrides the choice, and `-` forces ad hoc.
 
 ## How the package is staged
 
