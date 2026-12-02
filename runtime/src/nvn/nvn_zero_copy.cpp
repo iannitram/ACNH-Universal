@@ -1,5 +1,6 @@
 // Zero copy (Android; NX_ZERO_COPY=0: off, 1: on even on Mali, where it is off by default).
-// Mali check: YousefMohsen0/ACNHRecomp dd72002a (MIT), https://github.com/YousefMohsen0/ACNHRecomp/commit/dd72002a A memory pool the CPU writes through its cache and the GPU reads (meshes,
+// Mali check: YousefMohsen0/ACNHRecomp dd72002a (MIT), https://github.com/YousefMohsen0/ACNHRecomp/commit/dd72002a
+// A memory pool the CPU writes through its cache and the GPU reads (meshes,
 // vertex and index data: ~80 MB of ACNH's pools) has its storage replaced by Vulkan memory exported as a
 // dma-buf and mapped at the same address (MAP_FIXED): the game's bytes stay where they were, and a VkBuffer covers
 // them, so the replay can bind them where it copied them for every draw (memcpy and dedup were ~15% of the replay
