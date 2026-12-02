@@ -388,13 +388,14 @@ fn pull_game(
                 .then(|| "The game from the hub could not be verified on this device.".into())
         }
         Err(error) => {
-            let io = matches!(error, acnh_core::Error::Io(_));
+            // Only the hub's own "no data" answer (its closed connection at the handshake,
+            // mapped in core) says there is no game; a refused or cut connection is a retry.
             let text = error.to_string();
             Some(if text.contains("free space") {
                 "There is not enough free space on this device for the game.".into()
             } else if text.contains("cancelled") {
                 "Game download cancelled. Retry to continue where it stopped.".into()
-            } else if io || text.contains("prepared data is not available") {
+            } else if text.contains("prepared data is not available") {
                 "This hub has no prepared game for this device.".into()
             } else {
                 "The game download from the hub was interrupted. Retry to continue where it stopped."
