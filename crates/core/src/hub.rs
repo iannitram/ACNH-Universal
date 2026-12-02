@@ -231,13 +231,15 @@ impl Drop for Announcement {
 /// Announce a listening hub on the supplied local interfaces. All advertised addresses must
 /// be home-network addresses; pass actual interface addresses, not wildcard bind addresses.
 /// `instance` and `hostname` identify this service on the local network. The hostname must
-/// end in `.local.` and should be unique to this hub.
+/// end in `.local.` and should be unique to this hub. `tailnet`, if given, is added to the
+/// TXT properties only; multicast stays on the LAN.
 pub fn announce(
     instance: &str,
     hostname: &str,
     hub: crate::recipe::Hub,
     addresses: &[IpAddr],
     port: u16,
+    tailnet: Option<SocketAddr>,
 ) -> Result<Announcement> {
     if addresses.is_empty() || port == 0 {
         return Err(Error::Hub(
@@ -246,6 +248,9 @@ pub fn announce(
     }
     for address in addresses {
         check_home(*address)?;
+    }
+    if let Some(tailnet) = tailnet {
+        check_home(tailnet.ip())?;
     }
     if instance.is_empty() || !hostname.ends_with(".local.") {
         return Err(Error::Hub(
@@ -257,7 +262,11 @@ pub fn announce(
         .map(|os| os.key())
         .collect::<Vec<_>>()
         .join(",");
-    let properties = [("hub", hub.key()), ("targets", targets.as_str())];
+    let tailnet_text = tailnet.map(|address| address.to_string());
+    let mut properties = vec![("hub", hub.key()), ("targets", targets.as_str())];
+    if let Some(tailnet) = tailnet_text.as_deref() {
+        properties.push(("tailnet", tailnet));
+    }
     let info = mdns_sd::ServiceInfo::new(
         SERVICE,
         instance,
@@ -324,7 +333,8 @@ impl Drop for DiscoveryDaemon {
     }
 }
 
-// TXT schema: hub=<recipe::Hub::key()>, targets=<comma-separated Os::key() values>.
+// TXT schema: hub=<recipe::Hub::key()>, targets=<comma-separated Os::key() values>, and an
+// optional tailnet=<ip:port> that the discovery parser ignores.
 fn resolved_hubs(service: &mdns_sd::ResolvedService) -> Vec<Found> {
     let port = service.get_port();
     if port == 0 {
@@ -817,7 +827,10 @@ mod host;
 mod prepared;
 mod publish;
 mod service;
-pub use host::{local_home_address, HostConfig, HostStatus, HubHost};
+pub use host::{
+    local_home_address, local_tailnet_address, pick_listen_addresses, HostConfig, HostStatus,
+    HubHost,
+};
 pub use prepared::{
     lock_install_and_sweep, pull_prepared, pull_prepared_app, pull_prepared_app_with,
     pull_prepared_desktop, serve_prepared,

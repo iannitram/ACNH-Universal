@@ -4,7 +4,7 @@
 use acnh_core::hub::{self, HostConfig, HubHost};
 use acnh_core::platform::{AppDirs, Os};
 use acnh_core::recipe;
-use std::net::{IpAddr, TcpListener};
+use std::net::{IpAddr, SocketAddr, TcpListener};
 
 /// What the hub row of the Fleet page shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,10 +36,26 @@ pub fn paired_line(names: &[String]) -> String {
     }
 }
 
+/// The listening addresses as one phrase, the LAN one first and the tailnet ones marked.
+fn listen_line(addresses: &[SocketAddr]) -> String {
+    let mut line = String::new();
+    for (index, address) in addresses.iter().enumerate() {
+        if index > 0 {
+            line.push_str(" and ");
+        }
+        line.push_str(&address.to_string());
+        if index > 0 {
+            line.push_str(" (tailnet)");
+        }
+    }
+    line
+}
+
 pub struct HubController {
     dirs: AppDirs,
     os: Os,
     address: Box<dyn Fn() -> Option<IpAddr>>,
+    tailnet: Box<dyn Fn() -> Option<IpAddr>>,
     announce: bool,
     host: Option<HubHost>,
     message: String,
@@ -47,20 +63,28 @@ pub struct HubController {
 
 impl HubController {
     pub fn new(dirs: AppDirs, os: Os) -> Self {
-        Self::with(dirs, os, Box::new(hub::local_home_address), true)
+        Self::with(
+            dirs,
+            os,
+            Box::new(hub::local_home_address),
+            Box::new(hub::local_tailnet_address),
+            true,
+        )
     }
 
-    /// With the address finder and the announcement given (tests use the loopback and no mDNS).
+    /// With the address finders and the announcement given (tests use the loopback and no mDNS).
     pub fn with(
         dirs: AppDirs,
         os: Os,
         address: Box<dyn Fn() -> Option<IpAddr>>,
+        tailnet: Box<dyn Fn() -> Option<IpAddr>>,
         announce: bool,
     ) -> Self {
         Self {
             dirs,
             os,
             address,
+            tailnet,
             announce,
             host: None,
             message: String::new(),
@@ -99,10 +123,22 @@ impl HubController {
         let builds = Self::builds_dir(&self.dirs);
         std::fs::create_dir_all(&builds)?;
         // A free port on the home address; the announcement tells other devices which.
-        let listener = TcpListener::bind((ip, 0))?;
+        let lan = TcpListener::bind((ip, 0))?;
+        let port = lan.local_addr()?.port();
+        let mut listeners = vec![lan];
+        // The tailnet listener uses the same port when it can, so one typed address works.
+        let tailnet = hub::pick_listen_addresses(None, (self.tailnet)())
+            .into_iter()
+            .next()
+            .filter(|tailnet| *tailnet != ip);
+        if let Some(tailnet) = tailnet {
+            let listener =
+                TcpListener::bind((tailnet, port)).or_else(|_| TcpListener::bind((tailnet, 0)))?;
+            listeners.push(listener);
+        }
         self.host = Some(HubHost::start(
             self.dirs.clone(),
-            listener,
+            listeners,
             HostConfig {
                 name: role.key().to_owned(),
                 role,
@@ -128,7 +164,7 @@ impl HubController {
         match &self.host {
             Some(host) => HubView {
                 available: true,
-                line: format!("Hub on at {}; {paired}", host.address()),
+                line: format!("Hub on at {}; {paired}", listen_line(&host.addresses())),
                 code: host.status().code.unwrap_or_default(),
                 button: "Turn hub off".into(),
             },
@@ -192,6 +228,7 @@ mod tests {
             dirs(root.path()),
             Os::Mac,
             Box::new(|| Some("127.0.0.1".parse().unwrap())),
+            Box::new(|| None),
             false,
         );
         assert_eq!(hub.view().button, "Turn hub on");
@@ -218,7 +255,13 @@ mod tests {
     #[test]
     fn a_device_off_the_home_network_says_so_instead_of_serving() {
         let root = tempfile::tempdir().unwrap();
-        let mut hub = HubController::with(dirs(root.path()), Os::Linux, Box::new(|| None), false);
+        let mut hub = HubController::with(
+            dirs(root.path()),
+            Os::Linux,
+            Box::new(|| None),
+            Box::new(|| None),
+            false,
+        );
         hub.toggle();
         assert!(!hub.is_on());
         assert!(hub.view().line.starts_with("Could not turn the hub on"));

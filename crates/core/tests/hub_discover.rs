@@ -98,6 +98,7 @@ fn discovers_fake_hub_on_loopback() {
         Hub::StrixHalo,
         &[addr.ip()],
         addr.port(),
+        None,
     )
     .unwrap();
     let found = discover(5000).unwrap();
@@ -154,16 +155,18 @@ fn announcement_rejects_public_and_unspecified_addresses_before_starting_mdns() 
             Hub::Mac,
             &[address.parse().unwrap()],
             1234,
+            None,
         );
         assert!(matches!(result, Err(error) if error.code() == "hub"));
     }
-    assert!(announce("test", "test.local.", Hub::Mac, &[], 1234).is_err());
+    assert!(announce("test", "test.local.", Hub::Mac, &[], 1234, None).is_err());
     assert!(announce(
         "test",
         "test.local.",
         Hub::Mac,
         &["127.0.0.1".parse().unwrap()],
-        0
+        0,
+        None,
     )
     .is_err());
 }
