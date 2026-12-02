@@ -2,7 +2,15 @@
 # Android (arm64-v8a): builds the app (lib<game>.so: the runtime, no game code; Home.java: the screen that asks for the
 # game folder) and, from the game set up on this computer, the game's recompiled code as lib<game>_game.so, which
 # goes into the game folder on the phone with the data (the adb push script was removed in #327), never into the APK. Packs the APK,
-# signs it with a local debug key and, with --install, installs it on the phone connected by adb.
+# signs it with the one signing key (below) and, with --install, installs it on the phone connected by adb.
+#
+# The signing key (#366): Android installs an APK over the one on the phone only when both carry the same key, and the
+# way round, an uninstall, removes the game and the saves. So every build, from any checkout, hub or Prepare source
+# copy, signs with one keystore outside the checkout: ACNH_ANDROID_KEYSTORE, else
+# ${XDG_CONFIG_HOME:-~/.config}/acnh-universal/android.keystore (macOS: ~/Library/Application Support/acnh-universal/).
+# The first build that finds none there takes this checkout's old private/android-debug.keystore (the key the phone
+# already has), else makes a new one, and says so: back that file up, a lost key means an uninstall. Its password and
+# alias: ACNH_ANDROID_KEYSTORE_PASS (default android) and ACNH_ANDROID_KEY_ALIAS (default debug).
 # The APK also prepares the game folder on the phone (Prepare.java, prepare/prepare_jni.cpp: lib<game>_prepare.so)
 # with the tools it carries as native libraries, the only files Android lets an app run: libzig.so (zig for
 # aarch64-linux, tools/fetch_zig.py --android) with its lib folder as assets/zig-lib.zip, and libspirv_harness.so (the
@@ -23,14 +31,17 @@
 #   from a computer (a hub, or the in-app Dropbox download, issue #230).
 #   the Vulkan headers: private/third_party/Vulkan-Headers-1.4.357 (tools/setup_acnh.sh; the NDK's are older than
 #   what the runtime calls)
+#   libvpx (the movies, #253): private/third_party/libvpx-android (NX_VPX_DIR= another folder), built by
+#   tools/build_libvpx.sh android when missing; the build stops rather than ship black movies
 #   needs: Android SDK with ndk;28.2.13676358, build-tools;35.0.0, platforms;android-35 (ANDROID_SDK_ROOT, default
-#   ~/Library/Android/sdk on macOS, ~/Android/Sdk on Linux) and a JDK 17 (JAVA_HOME; Homebrew's openjdk@17 found by
-#   itself)
+#   ~/Library/Android/sdk on macOS, ~/Android/Sdk on Linux; ~/Android/sdk too), a JDK 17 or later (JAVA_HOME;
+#   Homebrew's openjdk@17 found by itself) and the Rust target aarch64-linux-android; checked before anything is built
 cd "$(dirname "$0")/.." || exit 1
 set -e
 GAME=acnh
 # macOS: Android Studio's SDK folder; Linux: ~/Android/Sdk.
 if [ "$(uname)" = Darwin ]; then HOST=darwin-x86_64; DEF_SDK=$HOME/Library/Android/sdk; else HOST=linux-x86_64; DEF_SDK=$HOME/Android/Sdk; fi
+[ -d "$DEF_SDK" ] || [ ! -d "$HOME/Android/sdk" ] || DEF_SDK=$HOME/Android/sdk  # sdkmanager's own lower-case name
 SDK=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$DEF_SDK}}
 NDK=$SDK/ndk/28.2.13676358
 BT=$SDK/build-tools/35.0.0
@@ -73,7 +84,62 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-[ -d "$NDK" ] || { echo "NDK not found: $NDK"; exit 1; }
+
+# Preflight (#366): everything the build needs, before any of it runs, with what to install.
+missing=()
+[ -d "$SDK" ] || missing+=("the Android SDK at $SDK (ANDROID_SDK_ROOT)")
+[ -d "$NDK" ] || missing+=("the NDK: sdkmanager 'ndk;28.2.13676358'")
+[ -x "$BT/aapt2" ] && [ -x "$BT/d8" ] && [ -x "$BT/apksigner" ] || missing+=("build-tools 35.0.0: sdkmanager 'build-tools;35.0.0'")
+[ -f "$PLATFORM" ] || missing+=("platform 35: sdkmanager 'platforms;android-35'")
+for t in javac keytool; do command -v $t >/dev/null 2>&1 || missing+=("$t: a JDK 17 or later (JAVA_HOME)"); done
+command -v cargo >/dev/null 2>&1 || missing+=("cargo: Rust (https://rustup.rs)")
+if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx aarch64-linux-android; then
+  missing+=("the Rust target: rustup target add aarch64-linux-android")
+fi
+export NX_VPX_DIR=${NX_VPX_DIR:-$PWD/private/third_party}
+case "$NX_VPX_DIR" in /*) ;; *) NX_VPX_DIR=$PWD/$NX_VPX_DIR ;; esac
+VPX=$NX_VPX_DIR/libvpx-android
+if [ ! -f "$VPX/lib/libvpx.a" ]; then
+  # make: the system's, else the one the NDK carries
+  for t in git make perl; do
+    PATH=$PATH:$NDK/prebuilt/$HOST/bin command -v $t >/dev/null 2>&1 || missing+=("$t (to build libvpx once)")
+  done
+fi
+command -v zip >/dev/null 2>&1 || missing+=("zip")
+if [ ${#missing[@]} -gt 0 ]; then
+  echo "error: the Android build needs:" >&2
+  printf '  - %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+
+# The one signing key, outside the checkout (#366; see the top of this file).
+if [ -n "${ACNH_ANDROID_KEYSTORE:-}" ]; then
+  KEY=$ACNH_ANDROID_KEYSTORE
+  [ -f "$KEY" ] || { echo "error: ACNH_ANDROID_KEYSTORE names $KEY, which is not there" >&2; exit 1; }
+else
+  if [ "$(uname)" = Darwin ]; then KEYDIR="$HOME/Library/Application Support/acnh-universal"
+  else KEYDIR=${XDG_CONFIG_HOME:-$HOME/.config}/acnh-universal; fi
+  KEY=$KEYDIR/android.keystore
+fi
+KEY_PASS=${ACNH_ANDROID_KEYSTORE_PASS:-android}
+KEY_ALIAS=${ACNH_ANDROID_KEY_ALIAS:-debug}
+if [ ! -f "$KEY" ]; then
+  mkdir -p "$(dirname "$KEY")"
+  if [ -f private/android-debug.keystore ]; then
+    cp private/android-debug.keystore "$KEY"
+    echo "== the signing key: this checkout's private/android-debug.keystore is now $KEY, used by every build"
+  else
+    keytool -genkeypair -keystore "$KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS" -alias "$KEY_ALIAS" \
+      -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ACNH Recomp debug" >/dev/null 2>&1 ||
+      { echo "error: keytool could not make the signing key $KEY" >&2; rm -f "$KEY"; exit 1; }
+    echo "== a new signing key: $KEY. An APK signed with it cannot be installed over one signed with another key"
+    echo "   (only an uninstall, which removes the game and the saves). Back this file up."
+  fi
+  chmod 600 "$KEY"
+fi
+if [ -f private/android-debug.keystore ] && ! cmp -s private/android-debug.keystore "$KEY"; then
+  echo "note: private/android-debug.keystore is not the signing key ($KEY) and is not used"
+fi
 
 # The preparation's tools (prepare/README.md "The tools it runs"), made once.
 TOOLS=${PREPARE_TOOLS:-private/android-tools}
@@ -119,10 +185,6 @@ mkdir -p "$(dirname "$OUT")"
 # The Rust runtime library (save sync, issue #81: crates/runtime with save-relay's C interface), linked into
 # lib<game>.so. Its Rust has no C of its own; the NDK's clang is the linker cargo is told about all the same.
 echo "== the Rust runtime library (cargo, aarch64-linux-android)"
-command -v cargo >/dev/null 2>&1 || { echo "cargo not found (install Rust: https://rustup.rs)"; exit 1; }
-if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep -qx aarch64-linux-android; then
-  echo "the Rust target aarch64-linux-android is missing: rustup target add aarch64-linux-android"; exit 1
-fi
 NDK_BIN=$NDK/toolchains/llvm/prebuilt/$HOST/bin
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_BIN/aarch64-linux-android29-clang \
 CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android29-clang AR_aarch64_linux_android=$NDK_BIN/llvm-ar \
@@ -144,16 +206,25 @@ fi
 RUNTIME_HEADER=$(newest_runtime_header "$CARGO_OUT/aarch64-linux-android/release/build")
 [ -n "$RUNTIME_HEADER" ] || { echo "acnh_runtime.h was not generated"; exit 1; }
 
+# libvpx for the movies (#253, #366): built once when missing; without it the movies would be black.
+if [ ! -f "$VPX/lib/libvpx.a" ] || [ ! -f "$VPX/include/vpx/vpx_decoder.h" ]; then
+  echo "== libvpx for the movies (tools/build_libvpx.sh android, once)"
+  ANDROID_SDK_ROOT=$SDK PATH=$PATH:$NDK/prebuilt/$HOST/bin tools/build_libvpx.sh android > "$OUT.libvpx.log" 2>&1 ||
+    { tail -20 "$OUT.libvpx.log"; echo "error: libvpx could not be built (needs git, make, perl and the network, once): the movies would be black (log: $OUT.libvpx.log)" >&2; exit 1; }
+fi
+
 . tools/build_version.sh
 . tools/versions.env # VK_HEADERS: one list of tool versions for CI, Prepare and the scripts (#328)
 echo "== configure ($BUILD) [version $VNAME ($VCODE)]"
 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_STL=c++_shared \
   -DANDROID_PLATFORM=android-29 -DNX_GAME=$GAME -DNX_GEN_DIR="$GEN" \
-  -DNX_BUILD_VERSION="$VNAME" \
+  -DNX_BUILD_VERSION="$VNAME" -DNX_VPX_ANDROID="$VPX" \
   -DNX_VULKAN_SDK="$PWD/private/third_party/Vulkan-Headers-$VK_HEADERS" \
   -DNX_RUNTIME_ARCHIVE="$RUNTIME_LIB" -DNX_RUNTIME_INCLUDE="$(dirname "$RUNTIME_HEADER")" > "$OUT.cmake.log" 2>&1 ||
   { tail -20 "$OUT.cmake.log"; exit 1; }
+grep -q 'NX_NO_VPX' "$BUILD/build.ninja" &&
+  { echo "error: the app is configured without libvpx (NX_NO_VPX; $VPX): the movies would be black" >&2; exit 1; }
 
 TARGETS="$GAME nx_prepare_jni"
 # (NX_ANDROID_GAME_IN_APP=ON in the build's cache, for comparisons: no separate game library)
@@ -216,10 +287,8 @@ if [ "${PHONE_PREPARE:-1}" = 1 ]; then
 fi
 (cd "$OUT" && zip -q -r base.apk lib classes.dex && zip -q -r -0 base.apk assets)
 "$BT/zipalign" -f -P 16 4 "$OUT/base.apk" "$OUT/aligned.apk"
-KEY=private/android-debug.keystore
-[ -f "$KEY" ] || keytool -genkeypair -keystore "$KEY" -storepass android -keypass android -alias debug \
-  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ACNH Recomp debug" >/dev/null 2>&1
-"$BT/apksigner" sign --ks "$KEY" --ks-pass pass:android --out "$OUT/$GAME.apk" "$OUT/aligned.apk"
+ACNH_KEY_PASS=$KEY_PASS "$BT/apksigner" sign --ks "$KEY" --ks-key-alias "$KEY_ALIAS" --ks-pass env:ACNH_KEY_PASS \
+  --out "$OUT/$GAME.apk" "$OUT/aligned.apk"
 ls -la "$OUT/$GAME.apk"
 
 if [ $INSTALL = 1 ]; then
