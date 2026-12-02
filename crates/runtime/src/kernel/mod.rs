@@ -608,6 +608,8 @@ mod tests {
 
     #[test]
     fn fallback_cpu_is_16_byte_aligned() {
+        // The address alone can land aligned by chance, so check the type too: it fails without the fix.
+        assert_eq!(std::mem::align_of::<AcnhCpu>(), 16);
         let ptr = acnh_kernel_current_cpu();
         assert_eq!(
             ptr as usize % 16,
