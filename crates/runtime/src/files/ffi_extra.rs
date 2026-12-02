@@ -44,7 +44,7 @@ pub unsafe extern "C" fn acnh_files_list_aoc(out: *mut i32, offset: i32, count: 
 #[no_mangle]
 pub extern "C" fn acnh_files_mount_aoc(name: *const c_char, index: i32) -> u32 {
     let n = cstr_lossy(name);
-    let p = game_root().join("aoc").join(index.to_string());
+    let p = aoc_dir(index);
     if !p.is_dir() {
         host_log(&format!("aoc: MountAddOnContent({index}): not imported"));
         return FS_TARGET_NOT_FOUND;
