@@ -223,7 +223,9 @@ fn same_aoc_folder(a: &Path, b: &Path) -> bool {
         return true;
     }
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b && !crate::platform::is_dir_link(b),
+        (Ok(ca), Ok(cb)) => {
+            ca == cb && !crate::platform::is_dir_link(a) && !crate::platform::is_dir_link(b)
+        }
         _ => false,
     }
 }
