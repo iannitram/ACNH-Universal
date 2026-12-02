@@ -130,7 +130,8 @@ if [ ! -f "$KEY" ]; then
     echo "== the signing key: this checkout's private/android-debug.keystore is now $KEY, used by every build"
   else
     keytool -genkeypair -keystore "$KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS" -alias "$KEY_ALIAS" \
-      -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ACNH Recomp debug" >/dev/null 2>&1
+      -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ACNH Recomp debug" >/dev/null 2>&1 ||
+      { echo "error: keytool could not make the signing key $KEY" >&2; rm -f "$KEY"; exit 1; }
     echo "== a new signing key: $KEY. An APK signed with it cannot be installed over one signed with another key"
     echo "   (only an uninstall, which removes the game and the saves). Back this file up."
   fi
