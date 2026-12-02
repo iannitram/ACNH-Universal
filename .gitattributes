@@ -1,3 +1,5 @@
 tools/versions.env text eol=lf
 tools/downloads.sha256 text eol=lf
 crates/core/tests/fixtures/maxwell/extract/**/manifest.tsv text eol=lf
+crates/core/tests/fixtures/maxwell/exefs/manifest.tsv text eol=lf
+crates/core/tests/fixtures/maxwell/model/manifest.tsv text eol=lf
