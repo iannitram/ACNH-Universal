@@ -42,28 +42,17 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+/// Parse a Dropbox response body, or `None` when it is not JSON.
+fn parse_json(body: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(body).ok()
+}
+
 fn extract_json_str(body: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let idx = body.find(&needle)?;
-    let rest = &body[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after_colon = rest[colon + 1..].trim_start();
-    let after_quote = after_colon.strip_prefix('"')?;
-    let end = after_quote.find('"')?;
-    Some(after_quote[..end].to_owned())
+    parse_json(body)?.get(key)?.as_str().map(str::to_owned)
 }
 
 fn extract_json_u64(body: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let idx = body.find(&needle)?;
-    let rest = &body[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after_colon = rest[colon + 1..].trim_start();
-    let digits: String = after_colon
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
+    parse_json(body)?.get(key)?.as_u64()
 }
 
 /// Streaming [`crate::appgame::DownloadTransport`] against Dropbox's content API.
@@ -368,6 +357,8 @@ pub fn upload_game_to_dropbox(
     nx_game_abi: &str,
     progress: &mut dyn FnMut(&str),
 ) -> Result<crate::appgame::Manifest> {
+    // Refused before anything is uploaded: a manifest without a build id and ABI is useless.
+    crate::appgame::Manifest::check_stamp(build_id, nx_game_abi)?;
     let tokens = relay
         .dropbox_tokens()
         .ok_or_else(|| Error::Saves("save-relay is not signed in to Dropbox".into()))?;
@@ -400,12 +391,7 @@ pub fn upload_game_to_dropbox(
         });
     }
 
-    let manifest = crate::appgame::Manifest {
-        version: 1,
-        build_id: build_id.to_owned(),
-        nx_game_abi: nx_game_abi.to_owned(),
-        files: manifest_files,
-    };
+    let manifest = crate::appgame::Manifest::new(build_id, nx_game_abi, manifest_files)?;
     let manifest_path = format!("{base}/manifest.json");
     let manifest_arg = format!(
         "{{\"path\":{},\"mode\":\"overwrite\",\"mute\":true}}",
