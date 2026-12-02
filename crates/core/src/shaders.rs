@@ -4,12 +4,14 @@
 //! adds the blocks embedded in `main` (`exefs`) and the variations only models carry
 //! (`model`), so the SPIR-V harness sees the same tree and writes the same `summary.txt`.
 //!
-//! The Maxwell formats themselves (BNSH, FSHA, VFXB, BAHS, the sample pair) are still read by
-//! the tools under `tools/maxwell/`; this module is the stage driver, as upstream's script
-//! was, and calls them with the same arguments and logs. Its per-container work is behind
-//! [`Tools`], so the grouping and the cleanup can be tested without a game folder.
+//! The Maxwell formats themselves (BNSH, FSHA, VFXB, BAHS, the sample pair) are read by the Rust
+//! port in [`crate::maxwell::containers`]. The `exefs` and `model` helpers are still Python under
+//! `tools/maxwell/`; this module is the stage driver, as upstream's script was, and calls them
+//! with the same arguments and logs. Its per-container work is behind [`Tools`], so the grouping
+//! and the cleanup can be tested without a game folder.
 
 use crate::error::{Error, Result};
+use crate::maxwell::containers;
 use crate::prepare::{find_on_path, has_dotnet_10, repo_root};
 use std::ffi::OsStr;
 use std::fs;
@@ -40,7 +42,8 @@ pub struct Summary {
     pub notes: Vec<String>,
 }
 
-/// Where the tools that read the containers live: the repo root and the Python interpreter.
+/// Where the shader tools live: the repo root (also the output guard's repository) and the
+/// Python interpreter the `exefs` and `model` helpers run with.
 #[derive(Debug, Clone)]
 pub struct Tools {
     pub root: PathBuf,
@@ -144,9 +147,9 @@ pub fn extract_with(
             romfs.display()
         )));
     }
-    // The container formats are still read by the tools under `tools/maxwell/`. Without
-    // them (a binary installed away from its checkout) every group would fail and the stage
-    // would carry on with an empty tree: refuse with a plain message instead.
+    // The `exefs` and `model` helpers still live under `tools/maxwell/`. Without them (a
+    // binary installed away from its checkout) those groups would fail and the stage would
+    // carry on with an empty tree: refuse with a plain message instead.
     for script in [
         "tools/maxwell/containers.py",
         "tools/maxwell/exefs_shaders.py",
@@ -502,23 +505,25 @@ pub fn stage_with(
 
 fn run_container(tools: &Tools, group: &Group, out: &Path) -> Result<bool> {
     let log_path = out.join(format!("{}.log", group.name));
-    let log = fs::File::create(&log_path)?;
-    let stderr = log.try_clone().ok();
-    let mut command = Command::new(&tools.python);
-    command
-        .arg(tools.root.join("tools/maxwell/containers.py"))
-        .arg(&group.path)
-        .arg("--extract")
-        .arg(out.join(&group.name))
-        .arg("--unique")
-        .stdout(Stdio::from(log));
-    if let Some(stderr) = stderr {
-        command.stderr(Stdio::from(stderr));
+    let mut log = fs::File::create(&log_path)?;
+    let name = group
+        .path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default();
+    let outdir = out.join(&group.name);
+    let result = crate::sarc::read(&group.path)
+        .and_then(|data| containers::extract_in(&tools.root, &data, name, &outdir, true));
+    match result {
+        Ok(files) => {
+            writeln!(log, "extracted {files} files to {}", outdir.display())?;
+            Ok(true)
+        }
+        Err(error) => {
+            writeln!(log, "{error}")?;
+            Ok(false)
+        }
     }
-    let status = command
-        .status()
-        .map_err(|error| Error::Io(format!("cannot run {}: {error}", tools.python)))?;
-    Ok(status.success())
 }
 
 fn run_script(tools: &Tools, script: &str, args: &[&OsStr], log_path: &Path) -> Result<bool> {

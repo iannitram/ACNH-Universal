@@ -1,0 +1,2 @@
+id	stage	code_off	code_size	ctrl_off	ctrl_size	program_start	program_bytes	const_off	const_size	code_sha1_16	code_file	ctrl_file
+fsha.fixture/DemoModel/v00000/vertex	vertex	0x370	0x200	0x570	0x710	0x30	0x20	0x100	0x10	77b2602fbd71b286	code_77b2602fbd71b286.bin	ctrl_7a75fc9b5cb63d71.bin

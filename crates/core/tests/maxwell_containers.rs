@@ -6,7 +6,7 @@
 use acnh_core::error::Error;
 use acnh_core::maxwell::containers;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const GRAPHICS_MAGIC: u32 = 0x1234_5678;
 const CONTROL_MAGIC: u32 = 0x9876_1234;
@@ -348,6 +348,111 @@ fn list_matches_the_recorded_python_output() {
             want_path.display()
         );
     }
+}
+
+fn extract_oracle_dir(name: &str, unique: bool) -> PathBuf {
+    fixture_dir().join("extract").join(format!(
+        "{name}.{}",
+        if unique { "unique" } else { "plain" }
+    ))
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()))
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn check_extract_against_the_oracle(unique: bool) {
+    let mode = if unique { "unique" } else { "plain" };
+    for (name, data) in fixtures() {
+        let want_dir = extract_oracle_dir(name, unique);
+        let scratch = tempfile::tempdir().unwrap();
+        // A throwaway repository root, so the output lands outside it.
+        let repo = scratch.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let out = scratch.path().join(format!("{name}.{mode}"));
+        let written =
+            containers::extract_in(&repo, &data, &format!("{name}.fixture"), &out, unique)
+                .unwrap_or_else(|error| panic!("{name} ({mode}): {error}"));
+
+        let want_files = files_in(&want_dir);
+        let got_files = files_in(&out);
+        assert_eq!(
+            got_files,
+            want_files,
+            "fixture {name} ({mode}) wrote a different file set than {}",
+            want_dir.display()
+        );
+        let mut blocks = 0;
+        for file in &want_files {
+            let want = fs::read(want_dir.join(file)).unwrap();
+            let got = fs::read(out.join(file)).unwrap();
+            if file == "manifest.tsv" {
+                assert_eq!(
+                    to_lf(got),
+                    to_lf(want),
+                    "fixture {name} ({mode}): manifest.tsv differs from {}",
+                    want_dir.display()
+                );
+            } else {
+                assert_eq!(
+                    got,
+                    want,
+                    "fixture {name} ({mode}): {file} differs from {}",
+                    want_dir.display()
+                );
+                blocks += 1;
+            }
+        }
+        assert_eq!(
+            written, blocks,
+            "fixture {name} ({mode}) reported a different file count"
+        );
+    }
+}
+
+#[test]
+fn extract_unique_matches_the_recorded_python_output() {
+    check_extract_against_the_oracle(true);
+}
+
+#[test]
+fn extract_plain_matches_the_recorded_python_output() {
+    check_extract_against_the_oracle(false);
+}
+
+#[test]
+fn extract_into_the_repository_outside_private_is_refused() {
+    let scratch = tempfile::tempdir().unwrap();
+    let repo = scratch.path().join("repo");
+    fs::create_dir_all(repo.join("crates")).unwrap();
+    let out = repo.join("crates/out");
+    let (name, data) = fixtures().remove(0);
+
+    let error =
+        containers::extract_in(&repo, &data, &format!("{name}.fixture"), &out, true).unwrap_err();
+    assert!(
+        error.to_string().contains("private/"),
+        "the refusal does not say why: {error}"
+    );
+    assert!(!out.exists(), "the refused output folder was created");
+}
+
+#[test]
+fn extract_into_private_is_allowed() {
+    let scratch = tempfile::tempdir().unwrap();
+    let repo = scratch.path().join("repo");
+    let out = repo.join("private/maxwell-extract-test");
+    let (name, data) = fixtures().remove(0);
+
+    let written =
+        containers::extract_in(&repo, &data, &format!("{name}.fixture"), &out, true).unwrap();
+    assert!(out.join("manifest.tsv").is_file());
+    assert!(written > 0, "nothing was written under private/");
 }
 
 #[test]
