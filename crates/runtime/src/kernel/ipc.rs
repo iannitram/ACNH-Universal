@@ -1,7 +1,8 @@
 //! Split from the old `kernel.rs` (issue #356).
 
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use crate::sync::LockExt;
 
 // ---- IPC (HIPC / CMIF / TIPC) ------------------------------------------------------------------
 
@@ -34,9 +35,15 @@ pub(crate) fn sessions() -> &'static Mutex<HashMap<u32, KSession>> {
 
 pub(crate) fn ipc_close_session(h: u32) {
     let _il = IPC_LOCK.lock();
-    if let Some(sess) = sessions().lock().unwrap().remove(&h) {
+    if let Some(sess) = sessions().lock_or_recover().remove(&h) {
         if Arc::strong_count(&sess.dom) == 1 {
-            let objs: Vec<u64> = sess.dom.lock().unwrap().objects.values().copied().collect();
+            let objs: Vec<u64> = sess
+                .dom
+                .lock_or_recover()
+                .objects
+                .values()
+                .copied()
+                .collect();
             for s in objs {
                 if s != sess.service {
                     (host().service_drop)(s);
@@ -49,7 +56,7 @@ pub(crate) fn ipc_close_session(h: u32) {
 
 pub(crate) fn new_session_handle(service: u64) -> u32 {
     let h = alloc_handle();
-    sessions().lock().unwrap().insert(
+    sessions().lock_or_recover().insert(
         h,
         KSession {
             service,
@@ -246,7 +253,7 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         return RC_OUT_OF_RANGE;
     }
     let (sess_service, sess_domain, sess_dom) = {
-        let map = sessions().lock().unwrap();
+        let map = sessions().lock_or_recover();
         let Some(sess) = map.get(&handle) else {
             host_log(&format!("ipc: request on invalid handle {handle:x}"));
             return RC_INVALID_HANDLE;
@@ -254,9 +261,14 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         (sess.service, sess.domain, Arc::clone(&sess.dom))
     };
 
-    // SAFETY: the range is guest or caller memory of the length passed, mapped for the life of the process; the C++ dispatcher is stopped while this call runs, so nothing else writes it.
-    let w = unsafe { std::slice::from_raw_parts_mut(buf as *mut u32, 0x40) };
-    let hdr = parse_hipc_words(w, desc_addr);
+    // The request words are copied in, and every reply word goes out through `st_word`: no `&mut [u32]` over guest memory lives across the C++ dispatch.
+    // SAFETY: `buf` is guest memory of at least `cap` (at least IPC_MIN_MSG_AREA) bytes, mapped for the life of the process.
+    let req: [u32; 0x40] = std::array::from_fn(|i| unsafe { ld_u32(buf + 4 * i as u64) });
+    let st_word = |i: usize, v: u32| {
+        // SAFETY: word `i` lies inside the message area the guest passed, which stays mapped for the life of the process.
+        unsafe { st_u32(buf + 4 * i as u64, v) }
+    };
+    let hdr = parse_hipc_words(&req, desc_addr);
 
     if hdr.msg_type == 2 || hdr.msg_type == 15 {
         close_handle(handle);
@@ -342,28 +354,34 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         let has_special = out_copy_len > 0 || out_move_len > 0;
         let mut q = 2usize;
         if has_special {
-            w[q] = ((out_copy_len as u32) << 1) | ((out_move_len as u32) << 5);
+            st_word(
+                q,
+                ((out_copy_len as u32) << 1) | ((out_move_len as u32) << 5),
+            );
             q += 1;
             for &h in &out_copy[..out_copy_len] {
-                w[q] = h;
+                st_word(q, h);
                 q += 1;
             }
             for &h in &out_move[..out_move_len] {
-                w[q] = h;
+                st_word(q, h);
                 q += 1;
             }
         }
-        w[q] = rc;
+        st_word(q, rc);
         // SAFETY: the range is guest or caller memory of the length passed, mapped for the life of the process; the C++ dispatcher is stopped while this call runs, so nothing else writes it.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 out_buf.as_ptr(),
-                (&mut w[q + 1] as *mut u32).cast::<u8>(),
+                (buf + 4 * (q as u64 + 1)) as *mut u8,
                 out_len,
             );
         }
-        w[0] = hdr.msg_type;
-        w[1] = (1 + out_len.div_ceil(4) as u32) | if has_special { 0x8000_0000 } else { 0 };
+        st_word(0, hdr.msg_type);
+        st_word(
+            1,
+            (1 + out_len.div_ceil(4) as u32) | if has_special { 0x8000_0000 } else { 0 },
+        );
         return RC_OK;
     }
 
@@ -396,13 +414,13 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         }
         raw += 16;
         if domain_cmd == 2 {
-            sess_dom.lock().unwrap().objects.remove(&domain_obj);
+            sess_dom.lock_or_recover().objects.remove(&domain_obj);
             // SAFETY: the range is guest or caller memory of the length passed, mapped for the life of the process; the C++ dispatcher is stopped while this call runs, so nothing else writes it.
             unsafe { std::ptr::write_bytes(buf as *mut u8, 0, cap as usize) };
-            w[1] = 8;
+            st_word(1, 8);
             return RC_OK;
         }
-        let found = sess_dom.lock().unwrap().objects.get(&domain_obj).copied();
+        let found = sess_dom.lock_or_recover().objects.get(&domain_obj).copied();
         let Some(t) = found else {
             host_log(&format!(
                 "ipc: {} domain object {domain_obj} not found",
@@ -437,10 +455,10 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         match cmd {
             0 => {
                 // ConvertCurrentObjectToDomain
-                if let Some(sess) = sessions().lock().unwrap().get_mut(&handle) {
+                if let Some(sess) = sessions().lock_or_recover().get_mut(&handle) {
                     sess.domain = true;
                 }
-                let mut dom = sess_dom.lock().unwrap();
+                let mut dom = sess_dom.lock_or_recover();
                 let id = dom.next_object;
                 dom.next_object += 1;
                 dom.objects.insert(id, sess_service);
@@ -452,7 +470,7 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
             2 | 4 => {
                 // CloneCurrentObject / CloneCurrentObjectEx
                 let clone_h = alloc_handle();
-                sessions().lock().unwrap().insert(
+                sessions().lock_or_recover().insert(
                     clone_h,
                     KSession {
                         service: sess_service,
@@ -481,12 +499,12 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         }
         let mut in_services = Vec::new();
         if sess_domain {
-            let dom = sess_dom.lock().unwrap();
+            let dom = sess_dom.lock_or_recover();
             for id in in_objects {
                 in_services.push(dom.objects.get(&id).copied().unwrap_or(0));
             }
         } else {
-            let map = sessions().lock().unwrap();
+            let map = sessions().lock_or_recover();
             for &h in &hdr.in_move {
                 in_services.push(map.get(&h).map_or(0, |s| s.service));
             }
@@ -531,13 +549,12 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
 
     let mut out_obj_ids = Vec::new();
     let is_dom = sessions()
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .get(&handle)
         .is_some_and(|s| s.domain);
     for &o in &out_services[..out_services_len] {
         if is_dom {
-            let mut dom = sess_dom.lock().unwrap();
+            let mut dom = sess_dom.lock_or_recover();
             let id = dom.next_object;
             dom.next_object += 1;
             dom.objects.insert(id, o);
@@ -572,14 +589,17 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
     let has_special = out_copy_len > 0 || out_move_len > 0;
     let mut q = 2usize;
     if has_special {
-        w[q] = ((out_copy_len as u32) << 1) | ((out_move_len as u32) << 5);
+        st_word(
+            q,
+            ((out_copy_len as u32) << 1) | ((out_move_len as u32) << 5),
+        );
         q += 1;
         for &h in &out_copy[..out_copy_len] {
-            w[q] = h;
+            st_word(q, h);
             q += 1;
         }
         for &h in &out_move[..out_move_len] {
-            w[q] = h;
+            st_word(q, h);
             q += 1;
         }
     }
@@ -606,7 +626,7 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         end += 4;
     }
     let words = ((end - (buf + (dstart * 4) as u64)) / 4) as u32 + 4;
-    w[0] = 0;
-    w[1] = words | if has_special { 0x8000_0000 } else { 0 };
+    st_word(0, 0);
+    st_word(1, words | if has_special { 0x8000_0000 } else { 0 });
     RC_OK
 }

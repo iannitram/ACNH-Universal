@@ -5,8 +5,9 @@
 //! `plat::monotonic_ns`, `plat::sleep_ns`, `nx::log`, kernel event signaling) and registers the
 //! `NX_HLE` entries for guest CPU/IPC dispatch.
 
+use crate::sync::CondvarExt;
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void};
 use std::fs::File;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -14,6 +15,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::config;
+use crate::ffi::host_log;
 
 const BYTES_PER_SECOND: u64 = 48_000 * 2 * 2;
 const MAX_IN_FLIGHT: u32 = 4;
@@ -88,14 +90,6 @@ fn host_sleep_ns(ns: i64) {
         return;
     }
     std::thread::sleep(Duration::from_nanos(ns as u64));
-}
-
-fn host_log(msg: &str) {
-    if let Some(f) = current_host().log {
-        if let Ok(c) = CString::new(msg) {
-            f(c.as_ptr());
-        }
-    }
 }
 
 fn host_audio_queued() -> u32 {
@@ -438,7 +432,7 @@ impl BinaryLock {
     fn lock(&self) {
         let mut g = self.held.lock().unwrap_or_else(|e| e.into_inner());
         while *g {
-            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            g = self.cv.wait_or_recover(g);
         }
         *g = true;
     }
@@ -890,6 +884,7 @@ pub unsafe extern "C" fn acnh_audio_set_host(host: *const AcnhAudioHost) {
     } else {
         // SAFETY: caller guarantees `host` points to a valid `AcnhAudioHost`.
         *slot = unsafe { *host };
+        crate::ffi::set_log(slot.log);
     }
 }
 

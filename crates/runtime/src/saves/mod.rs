@@ -7,7 +7,9 @@
 //! registers `acc:u0` / `acc:u1` and `IStorage` / `IStorageAccessor` against the guest IPC
 //! dispatcher.
 
+use crate::ffi::{cstr_opt_lossy, host_log};
 #[allow(unused_imports)]
+use crate::sync::LockExt;
 use std::collections::BTreeSet;
 #[allow(unused_imports)]
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -169,23 +171,6 @@ pub(crate) fn host_data_root() -> String {
     String::from(".")
 }
 
-pub(crate) fn host_log(msg: &str) {
-    if let Some(log_fn) = current_host().log {
-        if let Ok(c) = CString::new(msg) {
-            log_fn(c.as_ptr());
-        }
-    }
-}
-
-pub(crate) fn cstr_opt(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: caller guarantees `ptr` is a valid NUL-terminated C string when non-null.
-    let s = unsafe { CStr::from_ptr(ptr) };
-    Some(s.to_string_lossy().into_owned())
-}
-
 pub(crate) fn emit_string(
     cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
     ctx: *mut c_void,
@@ -303,7 +288,7 @@ mod tests {
     }
 
     extern "C" fn test_host_data_root(buf: *mut c_char, cap: usize) -> usize {
-        let s = test_data_root_store().lock().unwrap().clone();
+        let s = test_data_root_store().lock_or_recover().clone();
         let bytes = s.as_bytes();
         if !buf.is_null() && cap > 0 {
             let n = bytes.len().min(cap - 1);
@@ -317,7 +302,7 @@ mod tests {
     }
 
     fn set_test_host(root: &str) {
-        *test_data_root_store().lock().unwrap() = root.to_string();
+        *test_data_root_store().lock_or_recover() = root.to_string();
         let host = AcnhSavesHost {
             data_root: Some(test_host_data_root),
             log: None,
@@ -357,7 +342,7 @@ mod tests {
     }
 
     fn reset_users_state() {
-        let mut st = users_lock().lock().unwrap();
+        let mut st = users_lock().lock_or_recover();
         *st = UsersState::default();
     }
 
@@ -412,7 +397,7 @@ mod tests {
 
     #[test]
     fn users_create_find_and_preselected_blob() {
-        let _guard = test_mutex().lock().unwrap();
+        let _guard = test_mutex().lock_or_recover();
         let tmp = TempRoot::new("users");
         std::env::set_var("NX_USER_NAME", "Tester");
         set_test_host(&tmp.str());
@@ -465,7 +450,7 @@ mod tests {
 
     #[test]
     fn saves_import_backup_export_zip_and_restore() {
-        let _guard = test_mutex().lock().unwrap();
+        let _guard = test_mutex().lock_or_recover();
         let tmp = TempRoot::new("saves");
         set_test_host(&tmp.str());
 

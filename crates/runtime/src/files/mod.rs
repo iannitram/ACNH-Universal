@@ -9,6 +9,8 @@
 //! entries against the guest CPU dispatcher, and handles OS dynamic library loading /
 //! SDL error dialogs for `nx::plat::load_game*`.
 
+#[cfg(test)]
+use crate::sync::LockExt;
 #[allow(unused_imports)]
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[allow(unused_imports)]
@@ -26,6 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[allow(unused_imports)]
 use std::time::Instant;
 
+use crate::ffi::{cstr_lossy, cstr_opt, host_log};
 #[allow(unused_imports)]
 use crate::{config, saves};
 
@@ -204,24 +207,6 @@ pub(crate) fn current_host() -> AcnhFilesHost {
     *host_lock().lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn cstr_opt<'a>(ptr: *const c_char) -> Option<&'a str> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: caller guarantees `ptr` is a valid NUL-terminated C string when non-null.
-    unsafe { CStr::from_ptr(ptr) }.to_str().ok()
-}
-
-pub(crate) fn cstr_lossy(ptr: *const c_char) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-    // SAFETY: caller guarantees `ptr` is a valid NUL-terminated C string when non-null.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned()
-}
-
 pub(crate) fn emit_string(
     cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
     ctx: *mut c_void,
@@ -281,15 +266,6 @@ pub(crate) fn game_root() -> PathBuf {
         }
     }
     data_root()
-}
-
-pub(crate) fn host_log(msg: &str) {
-    if let Some(log_fn) = current_host().log {
-        let sanitized = msg.replace('\0', " ");
-        if let Ok(c) = CString::new(sanitized) {
-            log_fn(c.as_ptr());
-        }
-    }
 }
 
 pub(crate) fn host_thread_id() -> i64 {
@@ -718,7 +694,7 @@ pub(crate) fn note_lost_file(st: &mut FsState, p: &Path) {
     host_log(&format!(
         "fs: {rel} was written when the game was prepared but is no longer in the game folder \
          (an antivirus or an unfinished copy may have removed it): prepare the game folder again \
-         in the ACNHRecomp launcher from the same extracted files (a RomFS prepared in place: \
+         in the ACNH Universal launcher from the same extracted files (a RomFS prepared in place: \
          extract it again), what is right is kept"
     ));
 }
@@ -847,14 +823,14 @@ mod tests {
     }
 
     fn reset_state_for_test() {
-        *host_lock().lock().unwrap() = AcnhFilesHost::default();
-        *fs_lock().lock().unwrap() = FsState::default();
-        *recent_lock().lock().unwrap() = RecentState::default();
+        *host_lock().lock_or_recover() = AcnhFilesHost::default();
+        *fs_lock().lock_or_recover() = FsState::default();
+        *recent_lock().lock_or_recover() = RecentState::default();
         if let Some(c) = PAK_CACHE.get() {
-            *c.lock().unwrap() = None;
+            *c.lock_or_recover() = None;
         }
         if let Some(c) = INDEX_CACHE.get() {
-            *c.lock().unwrap() = None;
+            *c.lock_or_recover() = None;
         }
     }
 

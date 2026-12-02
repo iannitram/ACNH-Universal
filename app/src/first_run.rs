@@ -72,7 +72,9 @@ impl FirstRun {
             .unwrap_or(vm.profile);
         vm.relay_available = setup.available();
         vm.relay_set_up = setup.account().is_some();
+        vm.steam_game_mode = Os::current() == Os::Linux && acnh_core::steam::in_game_mode();
         vm.steam_applicable = Os::current() == Os::Linux
+            && !vm.steam_game_mode
             && acnh_core::steam::userdata_roots(&vars)
                 .iter()
                 .any(|p| p.is_dir());
@@ -350,6 +352,36 @@ fn safe_error(error: acnh_core::Error, home: &Path) -> String {
         other => prepare::redact(&other.to_string(), home),
     }
 }
+/// The pull's result as an event: `Ok(None)` the player and the game are here, `Ok(Some(why))`
+/// the player only.
+fn pull_event(result: Result<Option<String>, String>) -> Event {
+    Event::Pulled(result)
+}
+/// Pull the prepared game after the player (M11). `None`: the game is here and the device has
+/// all it needs; `Some(message)`: the hub could not give it, with what to tell the owner.
+fn pull_game(addr: std::net::SocketAddr, dirs: &AppDirs, id: &str, name: &str) -> Option<String> {
+    let os = Os::current();
+    let free = crate::fleet_report::free_bytes(dirs);
+    match hub::pull_hub_prepared_desktop(addr, dirs, id, name, os, free) {
+        Ok(_) => {
+            let player = acnh_core::assemble::player(
+                os,
+                &std::env::current_exe().unwrap_or_default(),
+                &dirs.install(),
+            );
+            let builds = crate::build_actions::BuildActions {
+                dirs: dirs.clone(),
+                os,
+            };
+            (!builds.has_game_here(&player))
+                .then(|| "The game from the hub could not be verified on this device.".into())
+        }
+        Err(error) if error.to_string().contains("free space") => {
+            Some("There is not enough free space on this device for the game.".into())
+        }
+        Err(_) => Some("This hub has no prepared game for this device.".into()),
+    }
+}
 fn run(
     request: Request,
     dirs: &AppDirs,
@@ -409,7 +441,7 @@ fn run(
                     .map_err(|_| "Could not save the paired hub address".into())
                 }),
         ),
-        Request::Pull(addr, name) => Event::Finished(
+        Request::Pull(addr, name) => pull_event(
             (|| {
                 std::fs::create_dir_all(&dirs.data)?;
                 let id = device(dirs)?;
@@ -430,7 +462,7 @@ fn run(
                             "the installed Android game could not be verified".into(),
                         ));
                     }
-                    return Ok(());
+                    return Ok(None);
                 }
                 // The same staging folder every time: a pull that was cut continues from
                 // the chunks it already has.
@@ -448,42 +480,25 @@ fn run(
                 }
                 .install_bundle(&bundle, &staged)?;
                 hub::report_hub_build(addr, dirs, &id, &name, &bundle)?;
-                Ok(())
+                // The player is in place. The prepared game comes next (M11); a hub with none
+                // for this device leaves the player alone and says so, and the wizard offers
+                // the local preparation instead.
+                Ok(pull_game(addr, dirs, &id, &name))
             })()
             .map_err(|e| safe_error(e, &vars.home)),
         ),
         Request::Build(path) => Event::Finished(
             (|| {
-                let config = match std::fs::read_to_string(dirs.data_root().join("config.ini")) {
-                    Ok(text) => acnh_core::config::Config::parse(&text)?,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-                    Err(e) => return Err(e.into()),
-                };
                 let target = Os::current();
-                // The Mac's one contained app goes to Dropbox, as the hub's Prepare does.
-                let delivery = if target == Os::Mac {
-                    let launcher = match std::fs::read_to_string(dirs.config.join("launcher.ini")) {
-                        Ok(text) => acnh_core::config::Config::parse(&text)?,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-                        Err(e) => return Err(e.into()),
-                    };
-                    Some(prepare::delivery_folder(&launcher, &vars.home, "mac"))
-                } else {
-                    None
-                };
-                let request = prepare::Request {
-                    game: gamefolder::check(&path)?,
-                    out: prepare::prepared_folder(target, dirs),
+                let request = prepare::local_request(
+                    dirs,
+                    &vars.home,
+                    gamefolder::check(&path)?,
                     target,
-                    jobs: 0,
-                    source: None,
-                    fan_mods: prepare::FanMods {
-                        ptbr: config.enabled("mods.ptbr"),
-                        speedfix: config.enabled("mods.speedfix"),
-                    },
-                    delivery,
-                    install: (target == Os::Mac).then(|| dirs.install()),
-                };
+                    prepare::prepared_folder(target, dirs),
+                    // The Mac's one contained app goes to Dropbox, as the hub's Prepare does.
+                    target == Os::Mac,
+                )?;
                 let out = prepare::prepare(&request, &mut |stage| {
                     let _ = sender.send((generation, Event::Stage(stage)));
                 })?;
@@ -493,10 +508,9 @@ fn run(
                 {
                     return Err(acnh_core::Error::Build("preparation cancelled".into()));
                 }
-                if target != Os::Mac {
-                    prepare::assemble(target, &out.join("build"), &dirs.install())?;
-                }
-                save_launcher_values(dirs, &[("game_folder", &path.to_string_lossy())])?;
+                let launcher = prepare::read_settings(&dirs.config.join("launcher.ini"))?;
+                prepare::finish_local_build(dirs, &vars.home, &launcher, target, &out)?;
+                prepare::save_game_folder(dirs, &path)?;
                 Ok(())
             })()
             .map_err(|e| safe_error(e, &vars.home)),
@@ -549,6 +563,10 @@ fn cloud_download_and_sync(dirs: &AppDirs) -> acnh_core::Result<()> {
         &dirs.data.join("game"),
         u64::MAX,
         os_slug(Os::current()),
+        // The app embeds no build id or game ABI to compare against yet (#339, ruling #321);
+        // empty skips those two checks, and the manifest is still validated and every file hashed.
+        "",
+        "",
     )?;
     if Os::current() != Os::Android && Os::current() != Os::Ios {
         install_downloaded_desktop_game(&game_dir, &dirs.install())?;
@@ -724,20 +742,10 @@ fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core::Result<()
         .into_iter()
         .find(|p| p.is_dir())
         .ok_or_else(|| acnh_core::Error::Steam("No Steam user folder found".into()))?;
-    let running = || {
-        std::process::Command::new("pgrep")
-            .arg("-x")
-            .arg("steam")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    };
-    if running() {
-        return Err(acnh_core::Error::Steam(
-            "Close Steam before adding the shortcut".into(),
-        ));
+    if steam::steam_running() {
+        return Err(acnh_core::Error::Steam(steam::CLOSE_STEAM.into()));
     }
-    let images = steam_artwork(folder)?;
+    let images = acnh_core::artwork::build(Some(folder))?;
     let icon = dirs.data.join("steam-icon.png");
     if let Some((_, bytes)) = images
         .iter()
@@ -753,53 +761,10 @@ fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core::Result<()
         "Animal Crossing: New Horizons",
         &icon,
     );
-    if steam::write_shortcut(&userdata, &shortcut, &images, &running)?.is_empty() {
+    if steam::write_shortcut(&userdata, &shortcut, &images, &steam::steam_running)?.is_empty() {
         return Err(acnh_core::Error::Steam("No Steam user folder found".into()));
     }
     Ok(())
-}
-
-fn steam_artwork(folder: &Path) -> acnh_core::Result<Vec<(acnh_core::artwork::Art, Vec<u8>)>> {
-    use acnh_core::artwork;
-    use image::{imageops, ImageFormat, RgbaImage};
-    use std::io::Cursor;
-
-    let icon = folder.join("icon.png");
-    let source = icon
-        .metadata()
-        .ok()
-        .filter(|metadata| metadata.is_file() && metadata.len() <= 8 * 1024 * 1024)
-        .and_then(|_| image::open(&icon).ok())
-        .map(Ok)
-        .unwrap_or_else(|| {
-            image::open(
-                acnh_core::steam::assets_dir()
-                    .unwrap_or_default()
-                    .join("acnhrecomp.png"),
-            )
-        })
-        .map_err(|_| acnh_core::Error::Steam("Could not load shortcut artwork".into()))?;
-    artwork::ALL
-        .into_iter()
-        .map(|art| {
-            let (width, height) = artwork::size(art);
-            let resized = source
-                .resize(width, height, imageops::FilterType::Lanczos3)
-                .to_rgba8();
-            let mut canvas = RgbaImage::new(width, height);
-            imageops::overlay(
-                &mut canvas,
-                &resized,
-                i64::from((width - resized.width()) / 2),
-                i64::from((height - resized.height()) / 2),
-            );
-            let mut bytes = Cursor::new(Vec::new());
-            canvas
-                .write_to(&mut bytes, ImageFormat::Png)
-                .map_err(|_| acnh_core::Error::Steam("Could not encode shortcut artwork".into()))?;
-            Ok((art, bytes.into_inner()))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -833,6 +798,93 @@ mod tests {
         assert!(!first.needed());
     }
 
+    // A fake hub on loopback: pairs once, then serves the player build, the build report and,
+    // when `prepared` is given, the prepared game for this machine's own target.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn pulled_event(prepared: Option<&Path>) -> (Event, FirstRun, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let vars = |name: &str| Vars {
+            home: root.path().join(format!("{name}-home")),
+            data: root.path().join(format!("{name}-data")),
+            config: root.path().join(format!("{name}-config")),
+        };
+        let (hub_dirs, client_vars) = (AppDirs::new(&vars("hub")), vars("client"));
+        let client_dirs = AppDirs::new(&client_vars);
+        let os = Os::current();
+        let published = root.path().join("player");
+        let player = acnh_core::assemble::player(os, Path::new(""), &published);
+        std::fs::create_dir_all(player.parent().unwrap()).unwrap();
+        std::fs::write(&player, b"synthetic player").unwrap();
+        let builds = root.path().join("builds");
+        hub::publish_build(&builds, &published, os, "3.0.2", "synthetic").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = FirstRun::new(client_vars.clone());
+        let event = std::thread::scope(|s| {
+            let worker = s.spawn(|| {
+                let pairing = std::sync::Mutex::new(hub::PairingSession::new("123456").unwrap());
+                // Pairing, the bundle, its report and the prepared game.
+                for _ in 0..4 {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut transport = hub::TcpTransport::from_stream(stream).unwrap();
+                    let _ = hub::serve_request(
+                        &mut transport,
+                        &hub_dirs,
+                        &builds,
+                        prepared,
+                        &[os],
+                        Some(&pairing),
+                    );
+                }
+            });
+            let id = device(&client_dirs).unwrap();
+            hub::pair_hub(addr, &client_dirs, &id, "hub", "123456", os).unwrap();
+            let (sender, _receiver) = mpsc::channel();
+            let event = run(
+                Request::Pull(addr, "hub".into()),
+                &client_dirs,
+                &client_vars,
+                &sender,
+                0,
+                &AtomicU8::new(0),
+            );
+            worker.join().unwrap();
+            event
+        });
+        (event, first, root)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn pull_brings_the_player_and_the_prepared_game_and_first_run_is_no_longer_needed() {
+        let source = tempfile::tempdir().unwrap();
+        let target = acnh_core::hub::prepared_root(source.path(), Os::current());
+        std::fs::create_dir_all(target.join("analysis")).unwrap();
+        std::fs::write(target.join("analysis/main.bin"), b"synthetic analysis").unwrap();
+        std::fs::write(target.join("romfs.pak"), b"synthetic romfs").unwrap();
+        std::fs::write(target.join("spirv.pak"), b"synthetic shaders").unwrap();
+        let (event, first, _root) = pulled_event(Some(source.path()));
+        assert!(matches!(event, Event::Pulled(Ok(None))), "{event:?}");
+        // The player and the game are both in place, so the wizard does not come back.
+        assert!(!first.needed());
+        assert!(first
+            .dirs
+            .install()
+            .join("game/analysis/main.bin")
+            .is_file());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn pull_from_a_hub_with_no_prepared_game_keeps_the_player_and_says_so() {
+        let (event, first, _root) = pulled_event(None);
+        let Event::Pulled(Ok(Some(why))) = event else {
+            panic!("{event:?}");
+        };
+        assert!(why.contains("no prepared game"), "{why}");
+        assert!(first.needed());
+    }
+
     #[test]
     fn launcher_values_preserve_existing_settings() {
         let root = tempfile::tempdir().unwrap();
@@ -857,7 +909,7 @@ mod tests {
         image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 120, 200, 255]))
             .save(root.path().join("icon.png"))
             .unwrap();
-        let images = steam_artwork(root.path()).unwrap();
+        let images = acnh_core::artwork::build(Some(root.path())).unwrap();
         assert_eq!(images.len(), acnh_core::artwork::ALL.len());
         for (art, bytes) in images {
             let image =

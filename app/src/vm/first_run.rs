@@ -55,6 +55,9 @@ pub enum Event {
     Paired(Result<(), String>),
     Stage(Stage),
     Finished(Result<(), String>),
+    /// A pull from a hub ended: `Ok(None)` brought the player and the prepared game,
+    /// `Ok(Some(why))` the player only (the hub has no game for this device).
+    Pulled(Result<Option<String>, String>),
     CloudSyncFinished(Result<(), String>),
     FinishedSetup {
         steam: bool,
@@ -82,6 +85,9 @@ pub struct FirstRunVm {
     pub busy: bool,
     pub message: String,
     pub steam_applicable: bool,
+    /// The device is in Game Mode: Add to Steam is not offered, the step says to switch to
+    /// Desktop Mode and quit Steam instead (Steam is always running here).
+    pub steam_game_mode: bool,
     /// The system folder picker works on this device (Linux only); else it is not offered.
     pub system_picker: bool,
     /// Save sync can be set up on this build, and is not set up yet: step 5 is shown.
@@ -122,6 +128,7 @@ impl FirstRunVm {
             busy: false,
             message: String::new(),
             steam_applicable: cfg!(target_os = "linux"),
+            steam_game_mode: false,
             system_picker: cfg!(target_os = "linux"),
             relay_available: false,
             relay_set_up: false,
@@ -196,7 +203,7 @@ impl FirstRunVm {
             Step::GetBuild if self.cloud_downloading => {
                 "Downloading the game and syncing your island…".into()
             }
-            Step::GetBuild if self.pulling => "Getting the player build".into(),
+            Step::GetBuild if self.pulling => "Getting the player and the game from the hub".into(),
             Step::GetBuild => {
                 let current = self.stage;
                 let list = acnh_core::recipe::STAGES
@@ -216,7 +223,15 @@ impl FirstRunVm {
             Step::BuildFailed(reason) => reason.lines().next().unwrap_or("Build failed").into(),
             Step::Relay => self.relay.title(),
             Step::DeviceAndSteam => {
-                format!("Device profile: {}", profile::builtin()[self.profile].name)
+                let profile = format!("Device profile: {}", profile::builtin()[self.profile].name);
+                if self.steam_game_mode {
+                    format!(
+                        "{profile}\nTo add this to Steam, {}",
+                        acnh_core::steam::CLOSE_STEAM_STEPS
+                    )
+                } else {
+                    profile
+                }
             }
             Step::ChooseProfile => "Choose a device profile".into(),
             Step::SteamFailed(reason) => reason.clone(),
@@ -562,7 +577,7 @@ impl FirstRunVm {
                 self.pending_endpoint = Some(endpoint);
                 self.request(Request::Connect(endpoint));
             }
-            _ => self.message = "Enter a valid home-network IP and port.".into(),
+            _ => self.message = "Enter a valid home-network or tailnet IP and port.".into(),
         }
     }
 
@@ -630,6 +645,16 @@ impl FirstRunVm {
             _ => {}
         }
     }
+    // The game is on this device (built, or pulled from a hub): save sync, then the last step.
+    fn finish_build(&mut self) {
+        if self.relay_available && !self.relay_set_up {
+            self.relay.reset();
+            self.go(Step::Relay);
+        } else {
+            self.go(Step::DeviceAndSteam);
+        }
+    }
+
     pub fn event(&mut self, event: Event) {
         self.busy = false;
         match event {
@@ -695,20 +720,29 @@ impl FirstRunVm {
                 self.stage = Some(stage);
                 self.busy = true;
             }
+            Event::Pulled(Ok(None)) if self.pulling => {
+                self.pulling = false;
+                self.finish_build();
+            }
+            Event::Pulled(Ok(Some(why))) if self.pulling => {
+                self.pulling = false;
+                self.message = format!(
+                    "Player received. {why} Prepare the game on this device to finish setup."
+                );
+                self.go(Step::FindGame);
+            }
+            Event::Pulled(Err(reason)) if self.pulling => {
+                // `pulling` stays set so Retry pulls again.
+                self.go(Step::BuildFailed(reason));
+            }
+            Event::Pulled(_) => {}
             Event::Finished(Ok(())) if self.pulling => {
                 self.pulling = false;
                 self.message =
                     "Player received. Prepare the game on this device to finish setup.".into();
                 self.go(Step::FindGame);
             }
-            Event::Finished(Ok(())) => {
-                if self.relay_available && !self.relay_set_up {
-                    self.relay.reset();
-                    self.go(Step::Relay);
-                } else {
-                    self.go(Step::DeviceAndSteam);
-                }
-            }
+            Event::Finished(Ok(())) => self.finish_build(),
             Event::Finished(Err(reason)) => self.go(Step::BuildFailed(reason)),
             Event::FinishedSetup { result: Ok(()), .. } => self.go(Step::Done),
             Event::FinishedSetup {
@@ -733,6 +767,18 @@ mod tests {
     fn vm() -> FirstRunVm {
         FirstRunVm::new(PathBuf::from("/fake"))
     }
+    #[test]
+    fn in_game_mode_add_to_steam_is_a_message_not_a_button() {
+        let mut vm = FirstRunVm::new(std::path::PathBuf::from("/fake"));
+        vm.step = Step::DeviceAndSteam;
+        vm.steam_game_mode = true;
+        vm.steam_applicable = false;
+        assert_eq!(vm.options(), vec!["Change profile", "Done"]);
+        let text = vm.title();
+        assert!(text.contains("Desktop Mode"), "{text}");
+        assert!(text.contains("quit Steam"), "{text}");
+    }
+
     #[test]
     fn manual_address_retains_errors_and_edits_at_caret() {
         let mut vm = vm();
@@ -887,7 +933,7 @@ mod tests {
         assert_eq!(vm.step, Step::Done);
     }
     #[test]
-    fn client_discovers_pairs_pulls_then_requires_local_preparation() {
+    fn client_pulls_player_and_prepared_game_and_finishes() {
         let mut vm = vm();
         vm.activate(1);
         assert!(matches!(vm.take_request(), Some(Request::Discover)));
@@ -912,12 +958,38 @@ mod tests {
         vm.take_request();
         vm.event(Event::Paired(Ok(())));
         assert!(matches!(vm.take_request(), Some(Request::Pull(..))));
-        vm.event(Event::Finished(Err("offline".into())));
+        vm.event(Event::Pulled(Err("offline".into())));
         vm.activate(0);
         assert!(matches!(vm.take_request(), Some(Request::Pull(..))));
-        vm.event(Event::Finished(Ok(())));
+        // The hub sent the player and the prepared game: the same last steps as a local
+        // preparation, then Done.
+        vm.event(Event::Pulled(Ok(None)));
+        assert_eq!(vm.step, Step::DeviceAndSteam);
+        vm.event(Event::FinishedSetup {
+            steam: false,
+            result: Ok(()),
+        });
+        assert_eq!(vm.step, Step::Done);
+    }
+
+    #[test]
+    fn a_pull_from_a_hub_with_no_game_for_this_device_offers_local_preparation() {
+        let mut vm = vm();
+        vm.pulling = true;
+        vm.step = Step::GetBuild;
+        vm.event(Event::Pulled(Ok(Some(
+            "This hub has no prepared game for this device.".into(),
+        ))));
         assert_eq!(vm.step, Step::FindGame);
+        assert!(vm.message.contains("no prepared game"));
         assert!(vm.message.contains("Prepare the game"));
+        assert!(!vm.pulling);
+        // A failed pull offers Retry, which pulls again.
+        vm.pulling = true;
+        vm.step = Step::GetBuild;
+        vm.event(Event::Pulled(Err("offline".into())));
+        assert!(matches!(vm.step, Step::BuildFailed(_)));
+        assert!(vm.pulling);
     }
 
     #[test]

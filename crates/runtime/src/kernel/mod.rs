@@ -1,7 +1,9 @@
 //! Horizon kernel, synchronization, IPC (HIPC/CMIF/TIPC), and diagnostics in Rust.
 //! Replaces `runtime/src/kernel.cpp`, `runtime/src/ipc.cpp`, and `runtime/src/kernel_watch.cpp`.
 
+use crate::ffi::host_log;
 #[allow(unused_imports)]
+use crate::sync::{CondvarExt, LockExt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[allow(unused_imports)]
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -219,14 +221,6 @@ pub(crate) fn host() -> &'static AcnhKernelHost {
         .expect("acnh_kernel_set_host must be called first")
 }
 
-pub(crate) fn host_log(msg: &str) {
-    if let Some(h) = HOST.get() {
-        if let Ok(c) = CString::new(msg) {
-            (h.log)(c.as_ptr());
-        }
-    }
-}
-
 pub(crate) fn host_fatal(msg: &str) -> ! {
     if let Some(h) = HOST.get() {
         if let Ok(c) = CString::new(msg) {
@@ -289,13 +283,13 @@ impl ReentrantMutex {
 
     pub(crate) fn lock(&self) -> ReentrantGuard<'_> {
         let me = std::thread::current().id();
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_or_recover();
         while let Some(owner) = st.owner {
             if owner == me {
                 st.depth += 1;
                 return ReentrantGuard { mutex: self };
             }
-            st = self.cv.wait(st).unwrap();
+            st = self.cv.wait_or_recover(st);
         }
         st.owner = Some(me);
         st.depth = 1;
@@ -304,7 +298,7 @@ impl ReentrantMutex {
 
     pub(crate) fn try_lock(&self) -> Option<ReentrantGuard<'_>> {
         let me = std::thread::current().id();
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_or_recover();
         match st.owner {
             None => {
                 st.owner = Some(me);
@@ -320,7 +314,7 @@ impl ReentrantMutex {
     }
 
     pub(crate) fn unlock_one(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_or_recover();
         st.depth -= 1;
         if st.depth == 0 {
             st.owner = None;
@@ -329,7 +323,7 @@ impl ReentrantMutex {
     }
 
     pub(crate) fn unlock_all(&self) -> usize {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_or_recover();
         let saved = st.depth;
         st.depth = 0;
         st.owner = None;
@@ -339,9 +333,9 @@ impl ReentrantMutex {
 
     pub(crate) fn relock_all(&self, depth: usize) {
         let me = std::thread::current().id();
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.state.lock_or_recover();
         while st.owner.is_some() {
-            st = self.cv.wait(st).unwrap();
+            st = self.cv.wait_or_recover(st);
         }
         st.owner = Some(me);
         st.depth = depth;
@@ -507,5 +501,44 @@ mod tests {
         assert_eq!(parsed.a[0].addr, 0x05_1122_3344);
         assert_eq!(parsed.a[0].size, 0x100);
         assert_eq!(parsed.data_start, 12);
+    }
+
+    /// A wake that lands after the deadline but before the kernel lock is back must not read as a timeout
+    /// (nxrt 2142862): the waker has already handed this thread the guest mutex.
+    #[test]
+    fn timed_wait_woken_after_the_deadline_is_a_wake() {
+        let t = KThread::new(0x1234, 1, 0, 0, 0, 0, 0, 0, 0);
+        t.data.lock().unwrap().wake = false;
+        let guard = KERNEL_LOCK.lock();
+        let waker = {
+            let t = Arc::clone(&t);
+            std::thread::spawn(move || {
+                // Takes the lock once the waiter has let it go inside block_thread, keeps it past the
+                // waiter's 20 ms deadline, then completes the wait.
+                let held = loop {
+                    if let Some(g) = KERNEL_LOCK.try_lock() {
+                        break g;
+                    }
+                    std::thread::yield_now();
+                };
+                std::thread::sleep(Duration::from_millis(100));
+                wake_thread(&t);
+                drop(held);
+            })
+        };
+        let woken = block_thread(&t, 20_000_000);
+        waker.join().unwrap();
+        drop(guard);
+        assert!(
+            woken,
+            "a wake that ran before the lock came back was reported as a timeout"
+        );
+    }
+
+    #[test]
+    fn timed_wait_with_no_waker_still_times_out() {
+        let t = KThread::new(0x1235, 2, 0, 0, 0, 0, 0, 0, 0);
+        let _guard = KERNEL_LOCK.lock();
+        assert!(!block_thread(&t, 10_000_000));
     }
 }

@@ -6,6 +6,8 @@
 //! `monotonic_ns`, `game_id`, `touch_y_bias`), registers the `NX_HLE` entries, and forwards the
 //! `nx::` / `nx::plat::` C++ entry points.
 
+#[cfg(test)]
+use crate::sync::LockExt;
 #[allow(unused_imports)]
 use std::collections::{HashSet, VecDeque};
 #[allow(unused_imports)]
@@ -25,6 +27,7 @@ use std::time::Instant;
 
 #[allow(unused_imports)]
 use crate::config::{config_get, config_get_bool, config_get_int, config_set};
+use crate::ffi::host_log;
 
 // ---- NpadButton bits & constants (platform.h / hle_hid.cpp) ----
 
@@ -149,17 +152,6 @@ pub(crate) fn call_string_cb(
 
 pub(crate) fn host_data_root() -> String {
     call_string_cb(host_copy().data_root).unwrap_or_default()
-}
-
-pub(crate) fn host_log(msg: &str) {
-    if let Some(f) = host_copy().log {
-        let mut bytes = Vec::with_capacity(msg.len() + 1);
-        for &b in msg.as_bytes() {
-            bytes.push(if b == 0 { b' ' } else { b });
-        }
-        bytes.push(0);
-        f(bytes.as_ptr().cast::<c_char>());
-    }
 }
 
 pub(crate) fn host_describe(addr: u64) -> String {
@@ -387,7 +379,7 @@ mod tests {
 
     #[test]
     fn npad_state_and_histories() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = TEST_LOCK.lock_or_recover();
         install_test_host();
         TEST_FRAME.store(10, Ordering::Relaxed);
 
@@ -410,7 +402,7 @@ mod tests {
 
     #[test]
     fn touch_tap_and_mouse_hover_lifecycle() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = TEST_LOCK.lock_or_recover();
         install_test_host();
         acnh_input_set_picture_box(0.0, 0.0, 1.0, 1.0);
 
@@ -446,7 +438,7 @@ mod tests {
 
     #[test]
     fn touch_layout_and_hit_testing() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = TEST_LOCK.lock_or_recover();
         install_test_host();
 
         let mut count = 0usize;
@@ -474,7 +466,7 @@ mod tests {
 
     #[test]
     fn keyboard_typing_state_transitions() {
-        let _g = TEST_LOCK.lock().unwrap();
+        let _g = TEST_LOCK.lock_or_recover();
         install_test_host();
 
         TEST_FRAME.store(50, Ordering::Relaxed);

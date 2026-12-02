@@ -10,7 +10,6 @@
 
 use crate::error::{Error, Result};
 use crate::platform::Os;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -41,6 +40,11 @@ pub struct Bundle {
 /// bundled, and kept from the old install by `install`: `root` is the data root (the island,
 /// `config.ini`, the fan mods, and the game data a prepare made), `logs` the launcher's logs.
 pub const DEVICE_OWNED: &[&str] = &["root", "logs"];
+
+/// What `install` carries from the old install into the new one: the `DEVICE_OWNED` entries and
+/// `game`, the contained game a pull from a hub put beside the player (#358). `game` is not
+/// device-owned for bundling: a build folder holding one is still refused, never skipped.
+const KEPT_ON_INSTALL: &[&str] = &["root", "logs", "game"];
 
 /// True when a path (relative, with `/`) must never be in a bundle: a file name ending, in any
 /// case, in `.nsp`, `.xci`, `.nca`, `.nsz`, `.xcz`, `.nso`, `.pak` or `.keys`; a file whose
@@ -203,7 +207,7 @@ pub fn manifest(dir: &Path, target: Os, version: &str, commit: &str) -> Result<B
                 files.push(BundleFile {
                     path: rel_path,
                     size: bytes.len() as u64,
-                    sha256: format!("{:x}", Sha256::digest(&bytes)),
+                    sha256: crate::fsutil::sha256_hex(&bytes),
                 });
             }
         }
@@ -217,7 +221,7 @@ pub fn manifest(dir: &Path, target: Os, version: &str, commit: &str) -> Result<B
         .iter()
         .map(|file| format!("file {} {} {}\n", file.size, file.sha256, file.path))
         .collect::<String>();
-    let build_id = format!("{:x}", Sha256::digest(lines.as_bytes()))[..16].to_string();
+    let build_id = crate::fsutil::sha256_hex(lines.as_bytes())[..16].to_string();
     Ok(Bundle {
         target,
         version: version.to_string(),
@@ -234,8 +238,7 @@ pub fn verify(b: &Bundle, dir: &Path) -> Result<()> {
     for file in &b.files {
         let path: PathBuf = dir.join(&file.path);
         let matches = fs::read(path).ok().is_some_and(|bytes| {
-            bytes.len() as u64 == file.size
-                && format!("{:x}", Sha256::digest(&bytes)) == file.sha256
+            bytes.len() as u64 == file.size && crate::fsutil::sha256_hex(&bytes) == file.sha256
         });
         if !matches {
             return Err(Error::Hub(format!(
@@ -290,7 +293,7 @@ pub fn recover_install(install_dir: &Path) -> Result<()> {
         fs::rename(&old_dir, install_dir)?;
         return Ok(());
     }
-    for &entry in DEVICE_OWNED {
+    for &entry in KEPT_ON_INSTALL {
         let from = old_dir.join(entry);
         if !from.exists() {
             continue;

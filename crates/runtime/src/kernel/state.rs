@@ -1,7 +1,8 @@
 //! Split from the old `kernel.rs` (issue #356).
 
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use crate::sync::{CondvarExt, LockExt};
 
 // ---- Thread & Kernel State ---------------------------------------------------------------------
 
@@ -326,7 +327,7 @@ impl Drop for DeferredWakeScope {
 
 pub(crate) fn wake_thread(t: &Arc<KThread>) {
     {
-        let mut d = t.data.lock().unwrap();
+        let mut d = t.data.lock_or_recover();
         d.wake = true;
         d.wait_result = 0;
     }
@@ -342,25 +343,33 @@ pub(crate) fn remove_thread(vec: &mut Vec<Arc<KThread>>, target: &Arc<KThread>) 
     vec.retain(|t| t.ptr_id() != id);
 }
 
+/// Blocks `t` until it is woken (true) or `timeout_ns` passes (false; negative waits for ever). The caller
+/// holds `KERNEL_LOCK`, which is released while waiting and taken again before returning.
+///
+/// A timeout counts only if nobody completed the wait meanwhile. A waker holds `KERNEL_LOCK`, so one can run
+/// after the deadline but before this thread has the lock back: it sets `wake` and, for a condition variable,
+/// has already put this thread's tag in the guest mutex word. Reporting a timeout then sends the guest back to
+/// lock a mutex it already owns, and it waits for itself for ever. So `wake` is read again with the lock held
+/// (fedebuonco/nxrt 2142862 found the same race in its kernel).
 pub(crate) fn block_thread(t: &Arc<KThread>, timeout_ns: i64) -> bool {
     DeferredWakeScope::flush();
     let depth = KERNEL_LOCK.unlock_all();
-    let ok = if timeout_ns < 0 {
-        let mut d = t.data.lock().unwrap();
+    let mut ok = if timeout_ns < 0 {
+        let mut d = t.data.lock_or_recover();
         while !d.wake {
-            d = t.cv.wait(d).unwrap();
+            d = t.cv.wait_or_recover(d);
         }
         true
     } else {
         let dur = Duration::from_nanos(timeout_ns as u64);
         let deadline = Instant::now() + dur;
-        let mut d = t.data.lock().unwrap();
+        let mut d = t.data.lock_or_recover();
         while !d.wake {
             let now = Instant::now();
             if now >= deadline {
                 break;
             }
-            let (guard, res) = t.cv.wait_timeout(d, deadline - now).unwrap();
+            let (guard, res) = t.cv.wait_timeout_or_recover(d, deadline - now);
             d = guard;
             if res.timed_out() && !d.wake {
                 break;
@@ -369,6 +378,9 @@ pub(crate) fn block_thread(t: &Arc<KThread>, timeout_ns: i64) -> bool {
         d.wake
     };
     KERNEL_LOCK.relock_all(depth);
+    if !ok {
+        ok = t.data.lock_or_recover().wake;
+    }
     ok
 }
 
@@ -376,7 +388,7 @@ pub(crate) fn unlock_mutex_locked(ks: &mut KernelState, addr: u64) {
     let mut next_idx: Option<usize> = None;
     let mut more = 0usize;
     for (idx, t) in ks.mutex_waiters.iter().enumerate() {
-        if t.data.lock().unwrap().wait_mutex == addr {
+        if t.data.lock_or_recover().wait_mutex == addr {
             if next_idx.is_none() {
                 next_idx = Some(idx);
             } else {
@@ -390,7 +402,7 @@ pub(crate) fn unlock_mutex_locked(ks: &mut KernelState, addr: u64) {
         return;
     };
     let next = ks.mutex_waiters.remove(idx);
-    let tag = next.data.lock().unwrap().wait_tag;
+    let tag = next.data.lock_or_recover().wait_tag;
     let val = tag | if more > 0 { HANDLE_WAIT_MASK } else { 0 };
     // SAFETY: guest addresses come from the recompiled code; the guest address space is one identity-mapped region that stays mapped for the life of the process, and the access is atomic or unaligned-safe.
     unsafe { store32(addr, val) };

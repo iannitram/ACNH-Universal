@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cctype>
 #include <cstdio>
@@ -52,25 +53,7 @@
 #include "kernel.h"
 #include "platform.h"
 
-#ifdef NX_RUST_RUNTIME
 #include <acnh_runtime.h>
-#else
-extern "C" {
-void acnh_platform_window_set_minimized(bool minimized);
-void acnh_platform_window_set_size(uint32_t w, uint32_t h);
-void acnh_platform_window_set_refresh_hz(int32_t hz);
-void acnh_platform_pick_begin();
-void acnh_platform_pick_complete(const char* path);
-void acnh_platform_apply_gain(int16_t* pcm, size_t count, bool window_focused);
-size_t acnh_platform_pad_kind(int32_t vendor, int32_t product, const char* name, char* out, size_t cap);
-size_t acnh_platform_android_controller_kind(bool connected, int32_t vendor, int32_t product, const char* name, char* out, size_t cap);
-bool acnh_platform_xbox_layout(const char* controller_kind);
-int32_t acnh_platform_scale_stick_axis(float val, float deadzone);
-uint64_t acnh_platform_android_key_to_button(int32_t keycode, bool xbox_layout);
-uint32_t acnh_platform_touch_label_code(const char* label);
-bool acnh_platform_touch_stick_run(float dx, float dy, bool can_run, uint64_t now_ns, bool* was_run, uint64_t* past_ns);
-}
-#endif
 
 #include "controller_kind.h"
 #include "config.h"
@@ -87,8 +70,11 @@ void boot();
 
 // Save sync (issue #81; crates/runtime relay_android.rs, the JNI side in relay_android.cpp): the home screen pulls the
 // island before it starts the game; the game pushes it when it quits (synchronously, before the process ends) and
-// when the app goes to the background (on a worker). Nothing is pushed before the pull has let the game start.
+// when the app goes to the background (on a worker). The activity's destroy uses the bounded terminate export (about
+// 3 s; a late push is left waiting for the next start) so the main thread never blocks without a limit. Nothing is
+// pushed before the pull has let the game start.
 extern "C" void acnh_relay_android_after_game(const char* data_root, const char* files);
+extern "C" void acnh_relay_android_terminate(const char* data_root, const char* files);  // bounded (about 3 s): the main thread
 extern "C" void acnh_relay_android_background(const char* data_root, const char* files);
 extern "C" bool acnh_relay_android_ready(const char* files);
 extern "C" void acnh_relay_android_resume(const char* data_root, const char* files);
@@ -184,12 +170,25 @@ void exit_thread() { pthread_exit(nullptr); }
 // exit (the game could not load) pushes nothing. The quit can come by several ways in turn (restart_app pushes, then
 // exit_process; the activity's destroy): the first one pushes, the others wait for that push to finish (the mutex
 // is held for the whole push), then find it done, so no _exit cuts it short.
-void relay_after_game() {
-    static std::mutex m;
+// `bounded`: the activity's destroy, on the main thread, which must not hang: the push waits at most about 3 s (here
+// for one already running, in Rust for its own) and a late one is left for the next start.
+void relay_after_game(bool bounded = false) {
+    static std::timed_mutex m;
     static bool done = false;
-    std::lock_guard lk(m);
+    std::unique_lock lk(m, std::defer_lock);
+    if (bounded) {
+        if (!lk.try_lock_for(std::chrono::milliseconds(3000))) {
+            nx::log("relay: the final push is still running: left for the next start");
+            return;
+        }
+    } else {
+        lk.lock();
+    }
     if (done) return;
-    acnh_relay_android_after_game(g_root.c_str(), g_cache_dir.c_str());
+    if (bounded)
+        acnh_relay_android_terminate(g_root.c_str(), g_cache_dir.c_str());
+    else
+        acnh_relay_android_after_game(g_root.c_str(), g_cache_dir.c_str());
     done = true;
 }
 
@@ -580,7 +579,6 @@ uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
     }
     return done;
 }
-
 
 void log_line(const char* line) { __android_log_write(ANDROID_LOG_INFO, nx::game::kInfo.id, line); }
 
@@ -1788,7 +1786,7 @@ extern "C" void android_main(android_app* app) {
         android_poll_source* src;
         while (ALooper_pollOnce(started ? 0 : 50, nullptr, &events, reinterpret_cast<void**>(&src)) >= 0) {
             if (src) src->process(app, src);
-            if (app->destroyRequested) audio_shutdown(), relay_after_game(), nx::log_flush(), _exit(0);  // the island first
+            if (app->destroyRequested) audio_shutdown(), relay_after_game(true), nx::log_flush(), _exit(0);  // the island first
         }
         if (!started && g_window) {
             started = true;

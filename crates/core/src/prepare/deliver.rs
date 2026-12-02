@@ -16,14 +16,40 @@ pub fn delivery_subfolder(target: Os) -> Option<&'static str> {
     }
 }
 
-/// The delivery folder `<dropbox>/_transfers/ACNH-Universal/<subfolder>/` for `subfolder`
-/// ("ios" or "mac"): `<dropbox>` is `launcher.ini`'s `dropbox` key when it is set and not
-/// empty, else `<home>/Dropbox`.
-pub fn delivery_folder(config: &Config, home: &Path, subfolder: &str) -> PathBuf {
-    let dropbox = match config.get("dropbox") {
+/// The folders the app's in-app download reads, under save-relay's Dropbox app folder:
+/// `acnh-universal-game/android/` (`GameDownload.java`).
+pub const ANDROID_GAME_FOLDER: [&str; 2] = ["acnh-universal-game", "android"];
+
+/// The local copy of save-relay's Dropbox app folder, where the Android game is staged:
+/// `launcher.ini`'s `relay_app_folder` key when it is set and not empty, else
+/// `<dropbox>/Apps/save-relay`. The Dropbox client uploads what lands there, and the app
+/// signs in to that same app and reads only that folder.
+pub fn relay_app_folder(config: &Config, home: &Path) -> PathBuf {
+    match config.get("relay_app_folder") {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => dropbox_folder(config, home).join("Apps").join("save-relay"),
+    }
+}
+
+fn dropbox_folder(config: &Config, home: &Path) -> PathBuf {
+    match config.get("dropbox") {
         Some(path) if !path.is_empty() => PathBuf::from(path),
         _ => home.join("Dropbox"),
-    };
+    }
+}
+
+/// The delivery folder for `subfolder` ("ios", "mac" or "android"). For "ios" and "mac":
+/// `<dropbox>/_transfers/ACNH-Universal/<subfolder>/`, where `<dropbox>` is `launcher.ini`'s
+/// `dropbox` key when it is set and not empty, else `<home>/Dropbox`. For "android": the
+/// folder the app downloads from, `<relay app folder>/acnh-universal-game/android/`
+/// (`relay_app_folder`).
+pub fn delivery_folder(config: &Config, home: &Path, subfolder: &str) -> PathBuf {
+    if subfolder == "android" {
+        return ANDROID_GAME_FOLDER
+            .iter()
+            .fold(relay_app_folder(config, home), |path, part| path.join(part));
+    }
+    let dropbox = dropbox_folder(config, home);
     DELIVERY_ROOT
         .iter()
         .fold(dropbox, |path, part| path.join(part))
@@ -41,6 +67,23 @@ pub fn check_delivery(delivery: &Path, home: &Path) -> Result<()> {
         "the folder {} is not there: make it in your Dropbox, or set the `dropbox` key in \
          launcher.ini to the folder that holds _transfers/ACNH-Universal/",
         redact(&root.display().to_string(), home)
+    )))
+}
+
+/// Stop with `Error::Build` unless save-relay's Dropbox app folder, two above the Android
+/// `delivery` (`<app folder>/acnh-universal-game/android`), is there. Android does not make
+/// it: only the Dropbox client does, once the app is made there. The message names the
+/// `relay_app_folder` key of `launcher.ini` (paths through `redact`).
+pub fn check_android_delivery(delivery: &Path, home: &Path) -> Result<()> {
+    let game = delivery.parent().unwrap_or(delivery);
+    let app = game.parent().unwrap_or(game);
+    if app.is_dir() {
+        return Ok(());
+    }
+    Err(Error::Build(format!(
+        "the folder {} is not there: it is the local copy of save-relay's Dropbox app folder          (Apps/save-relay in your Dropbox, which the Dropbox client makes). Set the \
+         `relay_app_folder` key in launcher.ini to it",
+        redact(&app.display().to_string(), home)
     )))
 }
 
@@ -174,7 +217,7 @@ pub(super) fn short_build_version(base: &str, vcode: &str) -> Option<String> {
 
 /// The version the Apple packages are named with. In a git checkout (`root` has a `.git`)
 /// it is `tools/build_version.sh`'s, run there. A packaged source has no `.git` (the release
-/// makes it with `git archive`), so the script would print 0.0.0: the release writes the
+/// makes it with `git archive`), so the script would print a commit count of 0 and no sha: the release writes the
 /// script's output to `BUILD_VERSION` in the source instead, and that is read. When neither
 /// answers, the engine's own version.
 pub(super) fn package_version(root: &Path) -> String {
@@ -266,8 +309,8 @@ pub(super) fn bundle_mods_optional(
     made.then(|| mods.to_path_buf())
 }
 
-/// What the `ios` target does after the shared stages (which made the Mac player there too,
-/// as upstream's script cannot stop before it; the iOS build does not use it): the two packs
+/// What the `ios` target does after the shared stages (which skip the host player's build, as
+/// the iOS build does not use it): the two packs
 /// when they are missing, the `iphoneos` build under the prepared folder, and the `.ipa` in
 /// the delivery folder, whose path it returns, then the small `.ipa` and the game folder with
 /// its manifest in `<delivery>/small/` (#306).
@@ -308,20 +351,7 @@ pub(super) fn ios_deliver(
     let version = package_version(&root);
     // The small .ipa's game folder names its build and ABI: refuse before any script runs
     // when the prepared folder has no build id (the player refuses a game of another build).
-    let build_id = read_prepared_build_id(&req.out).to_ascii_uppercase();
-    if build_id.len() != 32 || !build_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(Error::Build(
-            "the prepared folder has no 32 hex digit build id (version.ini) for the small .ipa"
-                .into(),
-        ));
-    }
-    let abi = nx_game_abi(&root);
-    if abi == "unknown" {
-        return Err(Error::Build(
-            "the runtime headers (runtime/include/nx) are missing, so the ABI of the small .ipa is unknown"
-                .into(),
-        ));
-    }
+    let (build_id, abi) = game_build_and_abi(&req.out, &root, "the small .ipa")?;
     let small = delivery.join(IOS_SMALL_FOLDER);
     let (mods_dest, mods, mods_cache) = bundled_mods_folder(&req.out);
     run_script(runner, &build_args, home)?;
@@ -380,9 +410,52 @@ pub(super) fn mac_deliver(
     Ok(zip_path(delivery, &version))
 }
 
+/// The prepared folder's build id (32 hex digits, upper case) and the runtime's ABI, which a
+/// game folder's manifest names (the player refuses a game of another build or ABI):
+/// `Error::Build` when either is missing, naming `what` the manifest is for.
+pub(super) fn game_build_and_abi(out: &Path, root: &Path, what: &str) -> Result<(String, String)> {
+    let build_id = read_prepared_build_id(out).to_ascii_uppercase();
+    if build_id.len() != 32 || !build_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Build(format!(
+            "the prepared folder has no 32 hex digit build id (version.ini) for {what}"
+        )));
+    }
+    let abi = nx_game_abi(root);
+    if abi == "unknown" {
+        return Err(Error::Build(format!(
+            "the runtime headers (runtime/include/nx) are missing, so the ABI of {what} is unknown"
+        )));
+    }
+    Ok((build_id, abi))
+}
+
+/// The folder `tools/build_android.sh` makes its output in, under the prepared folder: the
+/// only place `android_deliver` takes the game library from.
+pub(super) fn android_apk_folder(out: &Path) -> PathBuf {
+    out.join("apk-android")
+}
+
+/// The arguments of `tools/build_android.sh`: the recompiled code in `gen`, the CMake build
+/// folder and the output folder, all under the prepared folder; no on-phone Prepare tools
+/// (the game comes prepared from this computer, not from the phone).
+pub(super) fn build_android_args(gen: &Path, build: &Path, apk: &Path) -> Vec<String> {
+    vec![
+        "tools/build_android.sh".to_owned(),
+        "--no-phone-prepare".to_owned(),
+        "--gen".to_owned(),
+        gen.display().to_string(),
+        "--build".to_owned(),
+        build.display().to_string(),
+        "--out".to_owned(),
+        apk.display().to_string(),
+    ]
+}
+
 /// What the `android` target does after the shared stages: ensures `romfs.pak` and `spirv.pak`,
-/// builds `libacnh_game.so` when missing, stages the prepared game files into the Dropbox
-/// delivery folder (`_transfers/ACNH-Universal/android/`), and writes `manifest.json` last.
+/// refuses a prepared folder with no build id, builds `libacnh_game.so` from the code just
+/// recompiled (`<out>/gen`; the script always runs, as its build is incremental), stages that
+/// library and the prepared game files into the folder the app downloads from
+/// (`<relay app folder>/acnh-universal-game/android/`), and writes `manifest.json` last.
 pub(super) fn android_deliver(
     req: &Request,
     runner: &mut dyn ScriptRunner,
@@ -397,35 +470,24 @@ pub(super) fn android_deliver(
     pack_stage(req)?;
 
     let root = runner.root();
-    let lib_path = if let Some(found) = find_android_game_lib(&req.out, &root) {
-        found
-    } else {
-        let args = vec!["tools/build_android.sh".to_owned()];
-        runner
-            .run(Stage::Build, &args)
-            .map_err(|log| build_error(Stage::Build, &log, home))?;
-        runner
-            .finish()
-            .map_err(|log| build_error(Stage::Build, &log, home))?;
-        find_android_game_lib(&req.out, &root)
-            .ok_or_else(|| Error::Build("libacnh_game.so was not built for Android".into()))?
-    };
-
-    let build_id = read_prepared_build_id(&req.out);
-    let abi = nx_game_abi(&root);
+    let (build_id, abi) = game_build_and_abi(&req.out, &root, "the Android game folder")?;
+    let apk = android_apk_folder(&req.out);
+    let lib_path = apk.join("libacnh_game.so");
+    // A library an earlier run left must not stand for this one's.
+    match std::fs::remove_file(&lib_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let args = build_android_args(&req.out.join("gen"), &req.out.join("build-android"), &apk);
+    run_script(runner, &args, home)?;
+    if !lib_path.is_file() {
+        return Err(Error::Build(
+            "libacnh_game.so was not built for Android".into(),
+        ));
+    }
     stage_android_delivery(&req.out, &lib_path, delivery, &build_id, &abi)?;
     Ok(delivery.to_path_buf())
-}
-
-pub(super) fn find_android_game_lib(out: &Path, root: &Path) -> Option<PathBuf> {
-    [
-        out.join("libacnh_game.so"),
-        out.join("game/android-arm64/libacnh_game.so"),
-        out.join("build-android/libacnh_game.so"),
-        root.join("private/acnh/apk/libacnh_game.so"),
-    ]
-    .into_iter()
-    .find(|p| p.is_file())
 }
 
 pub(super) fn read_prepared_build_id(out: &Path) -> String {
@@ -462,62 +524,9 @@ pub fn nx_game_abi(root: &Path) -> String {
 }
 
 pub(super) fn sha1_hex_12(data: &[u8]) -> String {
-    let mut h: [u32; 5] = [
-        0x6745_2301,
-        0xEFCD_AB89,
-        0x98BA_DCFE,
-        0x1032_5476,
-        0xC3D2_E1F0,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in msg.as_chunks::<64>().0 {
-        let mut w = [0u32; 80];
-        for (i, word) in w[..16].iter_mut().enumerate() {
-            let b = &chunk[i * 4..i * 4 + 4];
-            *word = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-    }
-
-    let full = format!(
-        "{:08x}{:08x}{:08x}{:08x}{:08x}",
-        h[0], h[1], h[2], h[3], h[4]
-    );
-    full[..12].to_owned()
+    use sha1::{Digest, Sha1};
+    let digest = Sha1::digest(data);
+    digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Stage the prepared Android game files and `manifest.json` atomically into `delivery`.
@@ -571,32 +580,28 @@ pub(super) fn stage_game_delivery(
     if let Some(game_lib) = game_lib {
         std::fs::copy(game_lib, staging.join("libacnh_game.so"))?;
     }
+    let mut known = std::collections::HashMap::new();
     for pak in ["romfs.pak", "spirv.pak"] {
         let src = prepared_out.join(pak);
         if !src.is_file() {
             return Err(Error::Build(format!("missing {}", src.display())));
         }
-        std::fs::copy(&src, staging.join(pak))?;
+        // One read of the pak: the copy is hashed as it is written, and the manifest walk
+        // below takes that digest instead of reading the staged file again.
+        let sha256 = crate::fsutil::copy_and_sha256(&src, &staging.join(pak))?;
+        known.insert(pak.to_owned(), sha256);
     }
     for dir in ["analysis", "fonts", "aoc"] {
         let src_dir = prepared_out.join(dir);
         if src_dir.is_dir() {
-            copy_dir_follow_symlinks(&src_dir, &staging.join(dir))?;
+            crate::fsutil::copy_tree_following_links(&src_dir, &staging.join(dir))?;
         }
     }
 
-    let mut manifest_files = Vec::new();
-    collect_manifest_files(&staging, Path::new(""), &mut manifest_files)?;
-    manifest_files.sort_by(|a, b| a.path.cmp(&b.path));
-
-    let manifest = crate::appgame::Manifest {
-        version: 1,
-        build_id: build_id.to_owned(),
-        nx_game_abi: nx_game_abi.to_owned(),
-        files: manifest_files,
-    };
+    let manifest =
+        crate::appgame::Manifest::scan_with_digests(&staging, build_id, nx_game_abi, &known)?;
     // Write manifest.json last so an incomplete folder is never mistaken for a finished one.
-    std::fs::write(staging.join("manifest.json"), manifest.to_json().as_bytes())?;
+    manifest.write_to(&staging)?;
 
     // A leftover backup must go first: the rename below needs its name free.
     remove_dir_retrying(&backup)?;
@@ -639,60 +644,6 @@ pub(super) fn remove_dir_retrying_with(
             }
         }
     }
-}
-
-pub(super) fn copy_dir_follow_symlinks(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".DS_Store" {
-            continue;
-        }
-        let src_path = entry.path();
-        let dst_path = dst.join(&name);
-        let meta = std::fs::metadata(&src_path)?;
-        if meta.is_dir() {
-            copy_dir_follow_symlinks(&src_path, &dst_path)?;
-        } else if meta.is_file() {
-            std::fs::copy(&src_path, &dst_path)?;
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn collect_manifest_files(
-    dir: &Path,
-    prefix: &Path,
-    out: &mut Vec<crate::appgame::ManifestFile>,
-) -> Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str == ".DS_Store" || name_str.starts_with("manifest.json") {
-            continue;
-        }
-        let path = entry.path();
-        let rel = prefix.join(&name);
-        let meta = std::fs::metadata(&path)?;
-        if meta.is_dir() {
-            collect_manifest_files(&path, &rel, out)?;
-        } else if meta.is_file() {
-            let rel_str = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let sha256 = crate::appgame::sha256_file(&path)?;
-            out.push(crate::appgame::ManifestFile {
-                path: rel_str,
-                size: meta.len(),
-                sha256,
-            });
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -803,5 +754,19 @@ mod remove_dir_retrying_tests {
             Err(Error::from(ErrorKind::NotFound))
         });
         assert!(result.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod sha1_tests {
+    use super::sha1_hex_12;
+
+    /// The ABI string is compared against shipped manifests, so the digest must stay the
+    /// standard SHA-1 truncated to 12 hex digits: one block, empty, and a multi-block input.
+    #[test]
+    fn sha1_hex_12_is_standard_sha1_truncated() {
+        assert_eq!(sha1_hex_12(b"abc"), "a9993e364706");
+        assert_eq!(sha1_hex_12(b""), "da39a3ee5e6b");
+        assert_eq!(sha1_hex_12(&[b'a'; 200]), "e61cfffe0d91");
     }
 }
