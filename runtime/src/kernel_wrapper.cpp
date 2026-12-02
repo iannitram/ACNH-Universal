@@ -16,150 +16,12 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
-#ifdef NX_RUST_RUNTIME
 #include <acnh_runtime.h>
-#endif
 
 #include "ipc.h"
 #include "kernel.h"
 #include "kernel_state.h"
 #include "platform.h"
-
-#ifndef NX_RUST_RUNTIME
-extern "C" {
-struct alignas(16) AcnhV128 {
-    uint64_t u64[2];
-};
-struct AcnhCpu {
-    uint64_t x[32];
-    AcnhV128 v[32];
-    uint8_t nf, zf, cf, vf;
-    uint64_t fpcr, fpsr;
-    uint64_t tpidr, tpidrro;
-    uint64_t excl_addr;
-    uint64_t excl_val, excl_val_hi;
-};
-struct AcnhRegionBounds {
-    uint64_t module_base;
-    uint64_t heap_base;
-    uint64_t heap_max;
-    uint64_t alias_base;
-    uint64_t alias_size;
-    uint64_t stack_base;
-    uint64_t stack_size;
-    uint64_t guest_shift;
-    bool compact_layout;
-};
-struct AcnhIpcBuffer {
-    uint64_t addr;
-    uint64_t size;
-};
-struct AcnhIpcDispatch {
-    AcnhCpu* cpu;
-    uint64_t service;
-    uint32_t cmd;
-    uint32_t msg_type;
-    uint64_t pid;
-    const uint8_t* in_ptr;
-    size_t in_size;
-    const uint32_t* in_copy;
-    size_t in_copy_len;
-    const uint32_t* in_move;
-    size_t in_move_len;
-    const AcnhIpcBuffer* a_bufs;
-    size_t a_len;
-    const AcnhIpcBuffer* b_bufs;
-    size_t b_len;
-    const AcnhIpcBuffer* x_bufs;
-    size_t x_len;
-    const AcnhIpcBuffer* c_bufs;
-    size_t c_len;
-    const uint64_t* in_services;
-    size_t in_services_len;
-    uint8_t* out_buf;
-    size_t out_cap;
-    size_t* out_len;
-    uint32_t* out_copy;
-    size_t out_copy_cap;
-    size_t* out_copy_len;
-    uint32_t* out_move;
-    size_t out_move_cap;
-    size_t* out_move_len;
-    uint64_t* out_services;
-    size_t out_services_cap;
-    size_t* out_services_len;
-};
-struct AcnhKernelHost {
-    uint64_t (*monotonic_ns)();
-    void (*sleep_ns)(int64_t ns);
-    void (*yield_thread)();
-    int64_t (*current_thread_id)();
-    void (*set_thread_name)(const char* name);
-    void (*start_thread)(void (*entry)(void*), void* arg, size_t stack_size);
-    void (*exit_thread)();
-    void (*exit_process)(int32_t code);
-    bool (*window_minimized)();
-    size_t (*data_root)(char* buf, size_t cap);
-    bool (*profile_samples)(const int64_t* tids, const uint64_t* const* lrs, size_t count, int32_t seconds,
-                            const char* out_path);
-    void (*log)(const char* msg);
-    void (*fatal)(const char* msg);
-    size_t (*describe)(uint64_t addr, char* buf, size_t cap);
-    uint64_t (*kernel_alloc)(uint64_t size, uint64_t align);
-    bool (*commit)(uint64_t addr, uint64_t size);
-    void (*decommit)(uint64_t addr, uint64_t size);
-    void (*vm_set)(uint64_t addr, uint64_t size, uint32_t state, uint32_t perm);
-    void (*vm_query)(uint64_t addr, uint64_t* out_addr, uint64_t* out_size, uint32_t* out_state, uint32_t* out_perm);
-    void (*call_guest)(AcnhCpu* cpu, uint64_t target);
-    void (*cpu_profile_register)(const char* name);
-    void (*init_tls_block)(uint64_t block);
-    uint64_t (*get_info)(uint32_t info_type, uint32_t handle, uint64_t sub, uint32_t* out_rc);
-    uint32_t (*set_thread_core_mask)(uint32_t handle, int32_t ideal, uint64_t mask, int32_t* out_core);
-    uint32_t (*map_transfer_memory)(uint32_t handle, uint64_t addr, uint64_t size);
-    uint32_t (*unmap_transfer_memory)(uint32_t handle, uint64_t addr, uint64_t size);
-    bool (*is_hades)();
-    bool (*get_trace)();
-    uint64_t (*get_frame)();
-    uint64_t (*get_guest_base)();
-    void (*get_region_bounds)(AcnhRegionBounds* out);
-    int32_t (*obj_signaled)(uint32_t handle);
-    void (*obj_consume)(uint32_t handle);
-    uint32_t (*event_signal)(uint32_t handle);
-    uint32_t (*event_clear)(uint32_t handle, bool reset_signal);
-    void (*on_thread_created)(uint32_t handle, uint64_t id, uint64_t entry, uint64_t tls, int32_t prio, int32_t core);
-    void (*on_thread_exited)(uint32_t handle);
-    void (*on_event_created)(uint32_t w_handle, uint32_t r_handle);
-    void (*on_transfer_memory_created)(uint32_t handle, uint64_t addr, uint64_t size);
-    void (*on_handle_close)(uint32_t handle);
-    uint64_t (*service_make)(const char* name);
-    size_t (*service_name)(uint64_t service, char* buf, size_t cap);
-    uint32_t (*service_dispatch)(AcnhIpcDispatch* dispatch);
-    void (*service_drop)(uint64_t service);
-    uint32_t (*shared_mem_create)(const char* name, uint64_t size, uint64_t host_addr);
-    uint32_t (*shared_mem_map)(uint32_t handle, uint64_t addr, uint64_t size);
-};
-void acnh_kernel_set_host(const AcnhKernelHost* host);
-void acnh_kernel_init();
-uint32_t acnh_kernel_alloc_handle();
-void acnh_kernel_handle_close(uint32_t h);
-void acnh_kernel_notify_all();
-uint64_t acnh_kernel_heap_size();
-uint64_t acnh_kernel_system_tick();
-void acnh_kernel_hle_get_system_tick(AcnhCpu* c);
-uint32_t acnh_kernel_create_main_thread(uint64_t stack_size);
-AcnhCpu* acnh_kernel_current_cpu();
-void acnh_kernel_backtrace(const AcnhCpu* c);
-void acnh_kernel_svc(AcnhCpu* c, uint32_t imm, uint64_t pc);
-void acnh_kernel_svc_profile_mark(int32_t role);
-void acnh_kernel_svc_profile_report(uint64_t frames, int32_t role);
-void acnh_kernel_svc_frame_take(uint64_t* total, uint64_t* top_ns, uint32_t* top_imm, uint64_t* top_pc);
-void acnh_kernel_counters(uint64_t* tick_calls, uint64_t* yield_calls, uint64_t* yield_naps, uint64_t* sleep_calls);
-uint32_t acnh_kernel_ipc_connect(const char* port, uint64_t* out_handle);
-uint32_t acnh_kernel_ipc_request(AcnhCpu* c, uint32_t handle, uint64_t buf, uint64_t size);
-uint32_t acnh_kernel_make_shared_memory(const char* name, uint64_t size);
-uint32_t acnh_kernel_map_shared_memory(uint64_t addr, uint64_t size, uint64_t host_addr, uint64_t shm_size);
-}
-#endif
 
 namespace nx {
 
@@ -172,8 +34,6 @@ std::recursive_mutex g_k;
 std::unordered_map<uint32_t, std::shared_ptr<KObject>> g_handles;
 thread_local KThread* t_self = nullptr;
 }  // namespace kstate
-
-extern std::atomic<uint64_t> g_tick_calls, g_yield_calls, g_yield_naps, g_sleep_calls;
 
 namespace {
 
@@ -408,6 +268,11 @@ uint32_t host_service_dispatch(AcnhIpcDispatch* d) {
     uint32_t rc = svc->handle(ctx);
 
     size_t out_n = std::min(ctx.out.size(), d->out_cap);
+    if (ctx.out.size() > d->out_cap) {
+        char msg[96];
+        std::snprintf(msg, sizeof(msg), "ipc: service reply of %zu bytes truncated to %zu", ctx.out.size(), d->out_cap);
+        host_log(msg);
+    }
     if (out_n) std::memcpy(d->out_buf, ctx.out.data(), out_n);
     *d->out_len = out_n;
 
@@ -494,24 +359,18 @@ void ensure_host() {
     });
 }
 
-void sync_counters() {
-    uint64_t t = 0, y = 0, n = 0, s = 0;
-    acnh_kernel_counters(&t, &y, &n, &s);
-    g_tick_calls.store(t, std::memory_order_relaxed);
-    g_yield_calls.store(y, std::memory_order_relaxed);
-    g_yield_naps.store(n, std::memory_order_relaxed);
-    g_sleep_calls.store(s, std::memory_order_relaxed);
-}
-
 void hle_get_system_tick(CPU& c) {
     ensure_host();
     acnh_kernel_hle_get_system_tick(reinterpret_cast<AcnhCpu*>(&c));
-    sync_counters();
 }
 
 }  // namespace
 
-std::atomic<uint64_t> g_tick_calls{0}, g_yield_calls{0}, g_yield_naps{0}, g_sleep_calls{0};
+// The SVC counters live in Rust; the one reader (the CPU profile line in nvn_queue.cpp) asks for them when it prints.
+void kernel_counters(uint64_t& tick_calls, uint64_t& yield_calls, uint64_t& yield_naps, uint64_t& sleep_calls) {
+    ensure_host();
+    acnh_kernel_counters(&tick_calls, &yield_calls, &yield_naps, &sleep_calls);
+}
 
 NX_HLE("_ZN2nn2os13GetSystemTickEv", hle_get_system_tick);
 
@@ -575,7 +434,6 @@ void kernel_init() {
 NX_GAME_API void svc(CPU& c, uint32_t imm, uint64_t pc) {
     ensure_host();
     acnh_kernel_svc(reinterpret_cast<AcnhCpu*>(&c), imm, pc);
-    sync_counters();
 }
 
 void svc_profile_mark(int role) {
@@ -597,7 +455,6 @@ bool frame_profile_on() {
 void svc_frame_take(uint64_t& total, uint64_t& top_ns, uint32_t& top_imm, uint64_t& top_pc) {
     ensure_host();
     acnh_kernel_svc_frame_take(&total, &top_ns, &top_imm, &top_pc);
-    sync_counters();
 }
 
 void register_service(const std::string& name, ServiceFactory f) { factories()[name] = std::move(f); }

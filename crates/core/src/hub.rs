@@ -419,6 +419,11 @@ impl<C: Clock> PairingSession<C> {
         })
     }
 
+    /// True while the code can still pair a device: not used up and not expired.
+    pub fn is_open(&self) -> bool {
+        !self.spent && !self.expired()
+    }
+
     fn expired(&self) -> bool {
         self.clock.now().saturating_duration_since(self.made) >= CODE_LIFETIME
     }
@@ -447,6 +452,22 @@ impl<C: Clock> PairingSession<C> {
             self.spent = true;
         }
     }
+}
+
+/// A fresh random six-digit pairing code (leading zeros kept), for a hub to show its owner.
+pub fn generate_code() -> Result<String> {
+    // 4_294_000_000 is a whole multiple of 1_000_000, so rejecting the top of the u32 range
+    // leaves every code equally likely.
+    for _ in 0..16 {
+        let nonce =
+            Nonce::try_generate().map_err(|_| hub_error("could not make a pairing code"))?;
+        let bytes: [u8; 12] = nonce.into();
+        let value = u32::from_be_bytes(bytes[..4].try_into().expect("four bytes"));
+        if value < 4_294_000_000 {
+            return Ok(format!("{:06}", value % 1_000_000));
+        }
+    }
+    Err(hub_error("could not make a pairing code"))
 }
 
 /// Pairs over `t` with the session's six-digit code shown on both screens; both sides derive the
@@ -789,9 +810,16 @@ fn handshake(t: &mut dyn Transport, key: &[u8], target: Os, server: bool) -> Res
     handshake_for(t, key, target, server, WIRE)
 }
 
+mod host;
 mod prepared;
+mod publish;
 mod service;
-pub use prepared::{pull_prepared, pull_prepared_app, pull_prepared_app_with, serve_prepared};
+pub use host::{local_home_address, HostConfig, HostStatus, HubHost};
+pub use prepared::{
+    lock_install_and_sweep, pull_prepared, pull_prepared_app, pull_prepared_app_with,
+    serve_prepared,
+};
+pub use publish::{publish_build, resume_dir};
 pub use service::{
     pair_hub, pull_hub, pull_hub_prepared, pull_hub_prepared_app, pull_hub_prepared_app_with,
     read_fleet, report_hub, report_hub_build, serve_request,
@@ -900,26 +928,33 @@ fn newest(builds: &Path, target: Os) -> Result<(Bundle, PathBuf, String)> {
     require_dir(builds)?;
     let mut candidates = Vec::new();
     for entry in fs::read_dir(builds)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         let manifest = entry.path().join("bundle.txt");
         match fs::symlink_metadata(&manifest) {
             Ok(m) if m.is_file() => {
-                candidates.push((m.modified()?, entry.file_name(), entry.path()));
+                if let Ok(modified) = m.modified() {
+                    candidates.push((modified, entry.file_name(), entry.path()));
+                }
             }
-            Ok(_) => return Err(hub_error("bundle text is not a plain file")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+            // A symlink, non-file or unreadable bundle.txt skips that build only.
+            Ok(_) | Err(_) => {}
         }
     }
     candidates.sort();
     for (_, _, root) in candidates.into_iter().rev() {
-        let text = read_manifest(&root.join("bundle.txt"))?;
-        let b = bundle::from_text(&text).map_err(|_| hub_error("invalid or forbidden bundle"))?;
+        let Ok(text) = read_manifest(&root.join("bundle.txt")) else {
+            continue;
+        };
+        let Ok(b) = bundle::from_text(&text) else {
+            continue;
+        };
         if b.target == target {
-            return Ok((validate_bundle(&text, target)?, root, text));
+            if let Ok(valid) = validate_bundle(&text, target) {
+                return Ok((valid, root, text));
+            }
         }
     }
     Err(hub_error("no build is ready for this target"))
@@ -1031,22 +1066,41 @@ fn cached_chunk(path: &Path, key: &[u8], aad: &[u8], length: usize) -> Result<Op
 // Same size + SHA-256 checks as bundle::verify, using one bounded buffer. bundle::verify
 // currently reads a whole file, so calling it here would break the hub's memory bound.
 fn verify_streaming(b: &Bundle, staged: &Path) -> Result<()> {
-    let mut buffer = vec![0; CHUNK_SIZE];
     for file in &b.files {
-        let mut source = File::open(file_path(staged, &file.path, false)?)?;
-        if source.metadata()?.len() != file.size {
+        let (size, sha256) =
+            crate::fsutil::size_and_sha256(&file_path(staged, &file.path, false)?)?;
+        if size != file.size || sha256 != file.sha256 {
             return Err(hub_error("a staged file does not match the bundle"));
         }
-        let mut hash = Sha256::new();
-        loop {
-            let n = source.read(&mut buffer)?;
-            if n == 0 {
-                break;
+    }
+    Ok(())
+}
+
+fn remove_entry(path: &Path) -> Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn prune_staging(staged: &Path, cache_root: &Path, cache: &Path) -> Result<()> {
+    for entry in fs::read_dir(staged)? {
+        let path = entry?.path();
+        if path != cache_root {
+            // A link in the staging folder is never ours: refuse it instead of deleting
+            // or following it.
+            if fs::symlink_metadata(&path)?.file_type().is_symlink() {
+                return Err(hub_error("a staged file is a link"));
             }
-            hash.update(&buffer[..n]);
+            remove_entry(&path)?;
         }
-        if format!("{:x}", hash.finalize()) != file.sha256 {
-            return Err(hub_error("a staged file does not match the bundle"));
+    }
+    for entry in fs::read_dir(cache_root)? {
+        let path = entry?.path();
+        if path != cache {
+            remove_entry(&path)?;
         }
     }
     Ok(())
@@ -1073,6 +1127,10 @@ fn pull_inner(t: &mut dyn Transport, peer: &Peer, target: Os, staged: &Path) -> 
     make_dir(&cache_root)?;
     let cache = cache_root.join(format!("{:x}", digest));
     make_dir(&cache)?;
+    // A resumed pull starts from a staging folder an earlier try may have left. Only the
+    // authenticated chunk cache of this very manifest carries over; anything else (files of an
+    // older build, half-assembled output) is dropped so it can never reach the install.
+    prune_staging(staged, &cache_root, &cache)?;
     for (file_index, file) in b.files.iter().enumerate() {
         let file_index = file_index as u32;
         let destination = file_path(staged, &file.path, true)?;
@@ -1126,69 +1184,4 @@ fn pull_inner(t: &mut dyn Transport, peer: &Peer, target: Os, staged: &Path) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn public_peer_is_refused_before_connecting_or_sending() {
-        for ip in ["8.8.8.8", "2001:4860:4860::8888", "::ffff:8.8.8.8"] {
-            let (mut sender, mut receiver) = MemoryTransport::pair();
-            let mut connected = false;
-            let result = connect_home(SocketAddr::new(ip.parse().unwrap(), 5353), |_| {
-                connected = true;
-                sender.write_all(b"must never be sent")?;
-                Ok(())
-            });
-            assert!(matches!(result, Err(Error::Hub(_))));
-            assert!(!connected);
-            drop(sender);
-            let mut bytes = Vec::new();
-            receiver.read_to_end(&mut bytes).unwrap();
-            assert!(bytes.is_empty());
-        }
-    }
-
-    #[test]
-    fn tcp_transport_sets_io_timeouts_on_both_ends() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpTransport::connect(listener.local_addr().unwrap()).unwrap();
-        let (accepted, _) = listener.accept().unwrap();
-        let server = TcpTransport::from_stream(accepted).unwrap();
-        for stream in [&client.0, &server.0] {
-            assert_eq!(stream.read_timeout().unwrap(), Some(IO_TIMEOUT));
-            assert_eq!(stream.write_timeout().unwrap(), Some(IO_TIMEOUT));
-        }
-    }
-
-    #[test]
-    fn resolved_records_filter_public_addresses_and_malformed_txt() {
-        let service = |port, properties: [(&str, &str); 2]| {
-            mdns_sd::ServiceInfo::new(
-                SERVICE,
-                "test",
-                "test.local.",
-                "127.0.0.1,8.8.8.8,::1",
-                port,
-                properties.as_slice(),
-            )
-            .unwrap()
-            .as_resolved_service()
-        };
-        let properties = [("hub", "mac"), ("targets", "mac,ios")];
-        let found = resolved_hubs(&service(1234, properties));
-        assert!(resolved_hubs(&service(0, properties)).is_empty());
-        assert_eq!(found.len(), 2);
-        assert!(found.iter().all(|hub| is_home_network(hub.addr)
-            && hub.hub == "mac"
-            && hub.port == 1234
-            && hub.targets == [Os::Mac, Os::Ios]));
-        for properties in [
-            [("hub", "mac"), ("targets", "mac,unknown")],
-            [("hub", "mac"), ("targets", "")],
-            [("hub", ""), ("targets", "mac")],
-            [("hub", "mac"), ("other", "mac")],
-        ] {
-            assert!(resolved_hubs(&service(1234, properties)).is_empty());
-        }
-    }
-}
+mod tests;

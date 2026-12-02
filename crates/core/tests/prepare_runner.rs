@@ -5,14 +5,12 @@ use acnh_core::gamefolder::GameFolder;
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::prepare::{
     delivery_folder, delivery_subfolder, install_mod_archive, install_mods, prepare_installed,
-    prepare_with, recomp_hash, rust_version, speedfix_args, speedfix_patch, step, toolchain_with,
-    Missing, ProcessRunner, Request, ScriptRunner, Step,
+    prepare_with, recomp_hash, recomp_hash_with, rust_version, speedfix_args, speedfix_patch,
+    toolchain_with, Missing, ProcessRunner, Request, ScriptRunner,
 };
 use acnh_core::recipe::{Hub, Stage, STAGES};
 use acnh_core::version::Version;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 fn request(name: &str, target: Os) -> Request {
     let d = std::env::temp_dir().join(format!("acnh-prep-{name}-{}", std::process::id()));
@@ -60,6 +58,10 @@ struct Fake {
     ini: Option<&'static str>,
     /// The source folder `root` answers with (the checkout when `None`).
     source_dir: Option<PathBuf>,
+    /// The tools under the source folder are gone or out of date (the record in `out` stands).
+    tools_lost: bool,
+    /// `tools/build_android.sh` makes `libacnh_game.so` in the folder named by its `--out`.
+    android_builds: bool,
 }
 
 /// A script call without the `env PATH=...` a Mac that has Homebrew puts before it.
@@ -112,6 +114,12 @@ impl ScriptRunner for Fake {
         if self.fail_at == Some(stage) {
             return Err(vec!["boom at /home/me/x".to_owned()]);
         }
+        if self.android_builds && args.first().is_some_and(|a| a == "tools/build_android.sh") {
+            let out = args.iter().position(|a| a == "--out").map(|i| &args[i + 1]);
+            let out = PathBuf::from(out.expect("the script is given --out"));
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("libacnh_game.so"), b"elf-bytes").unwrap();
+        }
         Ok(())
     }
 
@@ -120,7 +128,12 @@ impl ScriptRunner for Fake {
     }
 
     fn tools(&mut self, _req: &Request) -> Result<(), Error> {
+        self.tools_lost = false;
         Ok(())
+    }
+
+    fn tools_current(&self) -> bool {
+        !self.tools_lost
     }
 
     fn game(&mut self, _req: &Request) -> Result<(), Error> {
@@ -262,18 +275,6 @@ fn a_target_the_hub_does_not_serve_is_unsupported() {
 }
 
 #[test]
-fn step_is_rust_for_every_stage() {
-    let req = request("step", Os::Linux);
-    for stage in STAGES {
-        assert_eq!(step(stage, &req), Step::Rust);
-    }
-    let win = request("step-win", Os::Windows);
-    for stage in STAGES {
-        assert_eq!(step(stage, &win), Step::Rust);
-    }
-}
-
-#[test]
 fn completed_tools_version_and_build_do_not_run_again() {
     let req = request("completed", Os::Linux);
     std::fs::write(req.out.join(".prepare-tools.json"), "{}").unwrap();
@@ -334,16 +335,16 @@ fn incomplete_module_outputs_are_not_skipped() {
     assert!(!fake.ran.contains(&Stage::Recompile));
 }
 
-#[test]
-fn android_delivery_stages_files_and_manifest_with_build_id_and_abi() {
+/// An Android request with the prepared outputs the shared stages need, and the delivery
+/// folder where the app downloads from, inside a fake `Apps/save-relay`.
+fn android_request(name: &str) -> (Request, PathBuf, tempfile::TempDir) {
     let tmp = tempfile::TempDir::new().unwrap();
-    let mut req = request("android-deliver", Os::Android);
-    let delivery_root = tmp.path().join("Dropbox/_transfers/ACNH-Universal");
-    let delivery = delivery_root.join("android");
-    std::fs::create_dir_all(&delivery_root).unwrap();
+    let mut req = request(name, Os::Android);
+    let app = tmp.path().join("Dropbox/Apps/save-relay");
+    std::fs::create_dir_all(&app).unwrap();
+    let delivery = delivery_folder(&Config::default(), tmp.path(), "android");
+    assert_eq!(delivery, app.join("acnh-universal-game/android"));
     req.delivery = Some(delivery.clone());
-
-    // Minimal prepared outputs so pack_stage and android_deliver can stage them.
     let romfs = req.out.join("game-romfs");
     std::fs::create_dir_all(&romfs).unwrap();
     std::fs::write(romfs.join("a.bin"), b"romfs-bytes").unwrap();
@@ -357,10 +358,22 @@ fn android_delivery_stages_files_and_manifest_with_build_id_and_abi() {
         "build_id = FCD2BB238ABE99E925B4E452DF1F41F1\n",
     )
     .unwrap();
-    std::fs::write(req.out.join("libacnh_game.so"), b"elf-bytes").unwrap();
+    (req, delivery, tmp)
+}
 
+fn android_fake() -> Fake {
     let mut fake = Fake::default();
     fake.tools.push(("git", "false\n"));
+    fake.android_builds = true;
+    fake
+}
+
+#[test]
+fn android_delivery_builds_from_the_prepared_folder_and_lands_where_the_app_downloads() {
+    let (req, delivery, _tmp) = android_request("android-deliver");
+    // No library is planted: the script is the only thing that makes one.
+    assert!(!req.out.join("libacnh_game.so").exists());
+    let mut fake = android_fake();
     let mut seen = Vec::new();
     let out = prepare_with(&req, Hub::StrixHalo, &mut fake, Path::new("/h"), &mut |s| {
         seen.push(s)
@@ -369,15 +382,176 @@ fn android_delivery_stages_files_and_manifest_with_build_id_and_abi() {
 
     assert_eq!(out, delivery);
     assert!(!seen.is_empty());
+    // The script gets the folders Prepare made, not the checkout's own.
+    let script = fake
+        .args
+        .iter()
+        .find(|a| a.first().is_some_and(|x| x == "tools/build_android.sh"))
+        .expect("tools/build_android.sh ran");
+    let after = |flag: &str| {
+        let i = script.iter().position(|a| a == flag).unwrap();
+        PathBuf::from(&script[i + 1])
+    };
+    assert_eq!(after("--gen"), req.out.join("gen"));
+    assert_eq!(after("--build"), req.out.join("build-android"));
+    assert_eq!(after("--out"), req.out.join("apk-android"));
+    assert!(script.contains(&"--no-phone-prepare".to_owned()));
+
     let manifest_bytes = std::fs::read(delivery.join("manifest.json")).unwrap();
     let manifest = acnh_core::appgame::Manifest::from_json(&manifest_bytes).unwrap();
     assert_eq!(manifest.build_id, "FCD2BB238ABE99E925B4E452DF1F41F1");
-    assert!(!manifest.nx_game_abi.is_empty());
+    let abi = acnh_core::prepare::nx_game_abi(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+    assert_eq!(manifest.nx_game_abi, abi);
     let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
     assert!(paths.contains(&"analysis/main.bin"));
     assert!(paths.contains(&"libacnh_game.so"));
     assert!(paths.contains(&"romfs.pak"));
     assert!(paths.contains(&"spirv.pak"));
+}
+
+#[test]
+fn android_delivery_never_stages_a_library_it_did_not_build() {
+    let (req, delivery, _tmp) = android_request("android-stale");
+    // A library an earlier run left in the folder the script writes, and one in the old places.
+    let apk = req.out.join("apk-android");
+    std::fs::create_dir_all(&apk).unwrap();
+    std::fs::write(apk.join("libacnh_game.so"), b"stale-elf").unwrap();
+    std::fs::write(req.out.join("libacnh_game.so"), b"stale-elf").unwrap();
+    // The script runs but makes no library (the game target is not in the build).
+    let mut fake = android_fake();
+    fake.android_builds = false;
+    let error = prepare_with(
+        &req,
+        Hub::StrixHalo,
+        &mut fake,
+        Path::new("/h"),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, Error::Build(m) if m.contains("libacnh_game.so was not built")),
+        "{error:?}"
+    );
+    assert!(fake
+        .args
+        .iter()
+        .any(|a| a.first().is_some_and(|x| x == "tools/build_android.sh")));
+    assert!(!delivery.exists());
+}
+
+#[test]
+fn android_refuses_a_prepared_folder_without_a_build_id_before_any_script() {
+    for ini in [
+        "version = 3.0.2\n",
+        "build_id = \nversion = 3.0.2\n",
+        "build_id = xyz\n",
+    ] {
+        let (req, delivery, _tmp) = android_request("android-bad-build-id");
+        let mut fake = android_fake();
+        fake.ini = Some(ini);
+        // The Version stage writes `ini` when no version.ini is there yet.
+        std::fs::remove_file(req.out.join("version.ini")).unwrap();
+        let error = prepare_with(
+            &req,
+            Hub::StrixHalo,
+            &mut fake,
+            Path::new("/h"),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, Error::Build(m) if m.contains("32 hex digit build id")),
+            "{error:?}"
+        );
+        assert!(
+            fake.args
+                .iter()
+                .all(|a| a.first().is_none_or(|x| x != "tools/build_android.sh")),
+            "{ini:?}"
+        );
+        assert!(!delivery.exists());
+    }
+}
+
+#[test]
+fn android_refuses_when_the_runtime_headers_are_missing_before_any_script() {
+    let (req, delivery, _tmp) = android_request("android-no-headers");
+    let mut fake = android_fake();
+    fake.source_dir = Some(req.out.join("empty-source"));
+    let error = prepare_with(
+        &req,
+        Hub::StrixHalo,
+        &mut fake,
+        Path::new("/h"),
+        &mut |_| {},
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, Error::Build(m) if m.contains("ABI of the Android game folder is unknown")),
+        "{error:?}"
+    );
+    assert!(fake
+        .args
+        .iter()
+        .all(|a| a.first().is_none_or(|x| x != "tools/build_android.sh")));
+    assert!(!delivery.exists());
+}
+
+#[test]
+fn android_without_the_relay_app_folder_stops_before_the_first_stage() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut req = request("android-no-app-folder", Os::Android);
+    req.delivery = Some(delivery_folder(&Config::default(), tmp.path(), "android"));
+    let mut fake = android_fake();
+    let mut seen = vec![];
+    let error = prepare_with(&req, Hub::StrixHalo, &mut fake, Path::new("/h"), &mut |s| {
+        seen.push(s)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&error, Error::Build(m) if m.contains("relay_app_folder")),
+        "{error:?}"
+    );
+    assert!(fake.ran.is_empty() && seen.is_empty());
+}
+
+#[test]
+fn the_android_delivery_folder_is_the_relay_app_folder_key_or_dropbox_apps() {
+    let home = Path::new("/Users/user");
+    let game = |app: &str| PathBuf::from(app).join("acnh-universal-game/android");
+    assert_eq!(
+        delivery_folder(&Config::default(), home, "android"),
+        game("/Users/user/Dropbox/Apps/save-relay")
+    );
+    let dropbox = Config::parse("dropbox = /d\n").unwrap();
+    assert_eq!(
+        delivery_folder(&dropbox, home, "android"),
+        game("/d/Apps/save-relay")
+    );
+    let keyed = Config::parse("dropbox = /d\nrelay_app_folder = /r/app\n").unwrap();
+    assert_eq!(delivery_folder(&keyed, home, "android"), game("/r/app"));
+    let empty = Config::parse("relay_app_folder = \n").unwrap();
+    assert_eq!(
+        delivery_folder(&empty, home, "android"),
+        game("/Users/user/Dropbox/Apps/save-relay")
+    );
+}
+
+#[test]
+fn android_delivery_rebuilds_a_truncated_pack_whose_key_record_is_missing() {
+    let (req, _delivery, _tmp) = android_request("android-truncated");
+    let run = |req: &Request| {
+        let mut fake = android_fake();
+        prepare_with(req, Hub::StrixHalo, &mut fake, Path::new("/h"), &mut |_| {}).unwrap();
+    };
+    run(&req);
+    let pak = req.out.join("romfs.pak");
+    let whole = std::fs::read(&pak).unwrap();
+    // A kill mid-write: the record is removed before the work, the pack is cut short.
+    std::fs::remove_file(req.out.join(".romfs.pak.key")).unwrap();
+    std::fs::write(&pak, &whole[..whole.len() / 2]).unwrap();
+    run(&req);
+    assert_eq!(std::fs::read(&pak).unwrap(), whole);
 }
 
 #[test]
@@ -473,18 +647,7 @@ fn prepare_reaches_the_rust_shader_extraction() {
     assert!(message.contains("stage shaders"), "{message}");
 }
 
-// ---- The real runner (`ProcessRunner`) on a stand-in for upstream's script ----
-
-/// What upstream's script prints after `== ` as each stage begins (`tools/setup_acnh.py`).
-const SAYS: [&str; 7] = [
-    "tools",
-    "game (the game folder: ExeFS + RomFS, add-on content)",
-    "version",
-    "recompile (main, sdk, subsdk0)",
-    "shaders (Maxwell -> SPIR-V)",
-    "fonts (button icons)",
-    "build (-j2; the first build compiles ~5 CPU-hours of code)",
-];
+// ---- Stage outputs ----
 
 /// The files a stage leaves in the build folder (tools: none there).
 fn outputs(out: &Path, stage: Stage) -> Vec<PathBuf> {
@@ -524,295 +687,32 @@ fn make_completed_stage(out: &Path, stage: Stage) {
     }
 }
 
-/// Wait (at most 20 s) for `path` to be there.
-fn wait_for(path: &Path) -> bool {
-    let start = Instant::now();
-    while !path.is_file() {
-        if start.elapsed() > Duration::from_secs(20) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    true
-}
-
-/// Not a test of its own: the stand-in for upstream's script. The tests below start this
-/// test binary again with `setup:<out>` among its arguments, and then it does what
-/// `tools/setup_acnh.py` does, with made-up files: one pass over every stage, `== <stage>`
-/// as each begins, a stage's work skipped when its output is there, exit 1 where
-/// `fail:<stage>` says. Before it works on a stage it waits for `<out>/go-<stage>`, which a
-/// test's progress callback makes: work nobody reported never gets done (`eager`: no wait).
-/// It counts its starts in `starts.txt` of the folder it runs in.
 #[test]
-fn stand_in_setup() {
-    let args: Vec<String> = std::env::args().collect();
-    let Some(out) = args.iter().find_map(|a| a.strip_prefix("setup:")) else {
-        return;
-    };
-    let out = Path::new(out);
-    let fail = args.iter().find_map(|a| a.strip_prefix("fail:"));
-    let eager = args.iter().any(|a| a == "eager");
-    let say = |line: &str| writeln!(std::io::stdout(), "{line}").unwrap();
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("starts.txt")
-        .and_then(|mut f| f.write_all(b"start\n"))
-        .unwrap();
-    std::fs::write(
-        out.join("jobs.txt"),
-        std::env::var("JOBS").unwrap_or_default(),
-    )
-    .unwrap();
-    for (stage, name) in STAGES.into_iter().zip(SAYS) {
-        say(&format!("\n== {name}"));
-        if fail == Some(stage.key()) {
-            say("boom at /home/me/x");
-            writeln!(std::io::stderr(), "trace of {}", stage.key()).unwrap();
-            std::process::exit(1);
-        }
-        let missing: Vec<PathBuf> = outputs(out, stage)
-            .into_iter()
-            .filter(|path| !path.is_file())
-            .collect();
-        if missing.is_empty() {
-            continue;
-        }
-        if !eager && !wait_for(&out.join(format!("go-{}", stage.key()))) {
-            say(&format!("nobody reported {}", stage.key()));
-            std::process::exit(3);
-        }
-        make(&missing);
-    }
-    say("\n== done: synthetic");
-    std::fs::write(out.join("ended.txt"), "ended").unwrap();
-    std::process::exit(0);
-}
-
-/// The real `ProcessRunner`, in the build folder, started on the stand-in instead of
-/// upstream's command.
-struct StandIn {
-    runner: ProcessRunner,
-    command: Vec<String>,
-}
-
-fn stand_in(req: &Request, jobs: u32, more: &[&str]) -> StandIn {
-    let mut command = vec![
-        std::env::current_exe().unwrap().display().to_string(),
-        "--exact".to_owned(),
-        "stand_in_setup".to_owned(),
-        "--nocapture".to_owned(),
-        format!("setup:{}", req.out.display()),
-    ];
-    command.extend(more.iter().map(|a| (*a).to_owned()));
-    StandIn {
-        runner: ProcessRunner::new(req.out.clone(), jobs),
-        command,
-    }
-}
-
-impl ScriptRunner for StandIn {
-    fn run(&mut self, stage: Stage, _args: &[String]) -> Result<(), Vec<String>> {
-        self.runner.run(stage, &self.command)
-    }
-
-    fn tools(&mut self, _req: &Request) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn game(&mut self, _req: &Request) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn version(&mut self, _req: &Request) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn recompile(&mut self, _req: &Request) -> Result<(), Error> {
-        self.run(Stage::Recompile, &[]).map_err(|log| {
-            let named = log
-                .first()
-                .and_then(|l| l.strip_prefix("== "))
-                .and_then(|rest| rest.split_whitespace().next())
-                .unwrap_or("recompile");
-            let text = log.join("\n").replace("/home/me", "~");
-            Error::Build(format!("stage {named}: {text}"))
-        })
-    }
-
-    fn finish(&mut self) -> Result<(), Vec<String>> {
-        self.runner.finish()
-    }
-
-    fn shaders(&mut self, _req: &Request) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn fonts(&mut self, _req: &Request) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn build(&mut self, _req: &Request) -> Result<(), Error> {
-        Ok(())
-    }
-}
-
-/// A progress callback that records the stage and lets the stand-in work on it.
-fn report<'a>(req: &'a Request, seen: &'a mut Vec<Stage>) -> impl FnMut(Stage) + 'a {
-    move |stage| {
-        seen.push(stage);
-        std::fs::write(req.out.join(format!("go-{}", stage.key())), "").unwrap();
-    }
-}
-
-fn starts(req: &Request) -> usize {
-    std::fs::read_to_string(req.out.join("starts.txt"))
-        .map(|text| text.lines().count())
-        .unwrap_or(0)
-}
-
-#[test]
-fn one_run_of_the_script_is_followed_stage_by_stage() {
-    let req = request("followed", Os::Linux);
-    let mut seen = vec![];
-    let out = prepare_with(
-        &req,
-        Hub::StrixHalo,
-        &mut stand_in(&req, 2, &[]),
-        Path::new("/home/me"),
-        &mut report(&req, &mut seen),
-    )
-    .unwrap();
-    assert_eq!(out, req.out);
-    // The script works on a stage only once it was reported, so each was, in order, while
-    // the one run went on; and the run was over when prepare came back.
-    assert_eq!(seen, STAGES.to_vec());
-    assert_eq!(starts(&req), 1);
-    assert!(req.out.join("ended.txt").is_file());
-    assert_eq!(
-        std::fs::read_to_string(req.out.join("jobs.txt")).unwrap(),
-        "2"
-    );
-}
-
-#[test]
-fn stages_the_script_is_already_past_are_still_reported_once() {
-    let req = request("eager", Os::Linux);
-    let mut seen = vec![];
-    prepare_with(
-        &req,
-        Hub::StrixHalo,
-        &mut stand_in(&req, 0, &["eager"]),
-        Path::new("/h"),
-        &mut |stage| {
-            if stage == Stage::Shaders {
-                assert!(wait_for(&req.out.join("ended.txt")));
-            }
-            seen.push(stage);
-        },
-    )
-    .unwrap();
-    assert_eq!(seen, STAGES.to_vec());
-    assert_eq!(starts(&req), 1);
-}
-
-#[test]
-fn a_failing_script_run_names_the_stage_it_failed_in() {
-    let req = request("fail-recomp", Os::Linux);
-    let mut seen = vec![];
-    let err = prepare_with(
-        &req,
-        Hub::StrixHalo,
-        &mut stand_in(&req, 0, &["fail:recompile"]),
-        Path::new("/home/me"),
-        &mut report(&req, &mut seen),
-    )
-    .unwrap_err();
-    match err {
-        Error::Build(m) => {
-            assert!(m.starts_with("stage recompile: == recompile"), "{m}");
-            assert!(m.contains("boom at ~/x"), "{m}");
-            assert!(m.contains("trace of recompile"), "{m}");
-        }
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(seen, STAGES[..4].to_vec());
-    assert_eq!(starts(&req), 1);
-    assert!(!req.out.join("build").exists());
-}
-
-#[test]
-fn a_complete_build_folder_starts_no_script() {
-    let req = request("complete", Os::Linux);
+fn the_tools_stage_reruns_when_the_tools_are_gone_though_its_record_stands() {
+    let req = request("tools-lost", Os::Linux);
     std::fs::write(req.out.join(".prepare-tools.json"), "{}").unwrap();
     for stage in STAGES {
         make_completed_stage(&req.out, stage);
     }
+    let mut fake = stand_in_fake();
+    fake.tools_lost = true;
     let mut seen = vec![];
-    prepare_with(
-        &req,
-        Hub::StrixHalo,
-        &mut stand_in(&req, 0, &[]),
-        Path::new("/h"),
-        &mut report(&req, &mut seen),
-    )
+    prepare_with(&req, Hub::StrixHalo, &mut fake, Path::new("/h"), &mut |s| {
+        seen.push(s)
+    })
     .unwrap();
-    assert!(seen.is_empty());
-    assert_eq!(starts(&req), 0);
+    assert_eq!(seen, vec![Stage::Tools]);
+    // Once it has run, the next Prepare finds them and runs nothing.
+    let mut again = vec![];
+    prepare_with(&req, Hub::StrixHalo, &mut fake, Path::new("/h"), &mut |s| {
+        again.push(s)
+    })
+    .unwrap();
+    assert!(again.is_empty());
 }
 
-#[test]
-fn one_missing_output_is_one_reported_stage_and_the_run_ends_first() {
-    let req = request("recomp-only", Os::Linux);
-    std::fs::write(req.out.join(".prepare-tools.json"), "{}").unwrap();
-    for stage in STAGES {
-        if stage != Stage::Recompile {
-            make_completed_stage(&req.out, stage);
-        }
-    }
-    let mut seen = vec![];
-    prepare_with(
-        &req,
-        Hub::StrixHalo,
-        &mut stand_in(&req, 0, &[]),
-        Path::new("/h"),
-        &mut report(&req, &mut seen),
-    )
-    .unwrap();
-    assert_eq!(seen, vec![Stage::Recompile]);
-    assert_eq!(starts(&req), 1);
-    assert!(outputs(&req.out, Stage::Recompile)[0].is_file());
-    assert!(req.out.join("ended.txt").is_file());
-}
-
-#[test]
-fn a_failure_in_a_stage_we_did_not_wait_on_is_named_by_the_scripts_line() {
-    for (missing, fail, named) in [
-        (Stage::Recompile, "fail:tools", "stage tools: == tools"),
-        (Stage::Recompile, "fail:build", "stage build: == build"),
-    ] {
-        let req = request(fail.trim_start_matches("fail:"), Os::Linux);
-        std::fs::write(req.out.join(".prepare-tools.json"), "{}").unwrap();
-        for stage in STAGES {
-            if stage != missing {
-                make_completed_stage(&req.out, stage);
-            }
-        }
-        let mut seen = vec![];
-        let err = prepare_with(
-            &req,
-            Hub::StrixHalo,
-            &mut stand_in(&req, 0, &[fail]),
-            Path::new("/h"),
-            &mut report(&req, &mut seen),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(&err, Error::Build(m) if m.starts_with(named)),
-            "{err:?}"
-        );
-        assert_eq!(seen, vec![missing]);
-    }
+fn stand_in_fake() -> Fake {
+    Fake::default()
 }
 
 // ---- The toolchain check and a packaged source (issue 1.22a) ----
@@ -844,6 +744,8 @@ fn mac_finds_homebrew_off_path_and_names_a_missing_molten_vk() {
         "python3",
         "xcode-select",
         "cargo",
+        "tar",
+        "zstd",
     ] {
         file(&bin.join(tool));
     }
@@ -870,7 +772,9 @@ fn mac_finds_homebrew_off_path_and_names_a_missing_molten_vk() {
 fn linux_names_a_missing_clang_and_warns_about_missing_libvpx() {
     let base = toolchain_dir("linux-clang");
     let bin = base.join("usr/bin");
-    for tool in ["clang++", "curl", "python3", "cargo"] {
+    for tool in [
+        "clang++", "curl", "python3", "cargo", "tar", "zstd", "patchelf",
+    ] {
         file(&bin.join(tool));
     }
     let prefix = base.join("usr");
@@ -891,7 +795,7 @@ fn linux_names_a_missing_clang_and_warns_about_missing_libvpx() {
 fn a_missing_cargo_is_named_on_every_desktop_os() {
     let base = toolchain_dir("no-cargo");
     let bin = base.join("usr/bin");
-    for tool in ["clang", "clang++", "curl", "python3"] {
+    for tool in ["clang", "clang++", "curl", "python3", "tar", "zstd"] {
         file(&bin.join(tool));
     }
     let missing = toolchain_with(Os::Linux, &bin, &[]);
@@ -906,7 +810,9 @@ fn a_missing_cargo_is_named_on_every_desktop_os() {
 fn a_complete_toolchain_has_nothing_missing() {
     let base = toolchain_dir("linux-complete");
     let bin = base.join("usr/bin");
-    for tool in ["clang", "clang++", "curl", "python3", "cargo"] {
+    for tool in [
+        "clang", "clang++", "curl", "python3", "cargo", "tar", "zstd", "patchelf",
+    ] {
         file(&bin.join(tool));
     }
     let prefix = base.join("usr");
@@ -925,7 +831,9 @@ fn linked_python(name: &str, with_venv: bool) -> Vec<Missing> {
     let base = toolchain_dir(name);
     let prefix = base.join("usr");
     let bin = prefix.join("bin");
-    for tool in ["clang", "clang++", "curl", "cargo"] {
+    for tool in [
+        "clang", "clang++", "curl", "cargo", "tar", "zstd", "patchelf",
+    ] {
         file(&bin.join(tool));
     }
     file(&prefix.join("include/SDL3/SDL.h"));
@@ -2056,16 +1964,21 @@ fn recompile_with_matching_hash_stays_cached() {
 }
 
 #[test]
-fn recompile_hash_changes_when_recomp_python_file_changes() {
+fn recompile_hash_changes_with_the_emitter_fingerprint_and_the_regcache_switches() {
+    let none = |_: &str| None::<String>;
+    let h1 = recomp_hash_with("emitter-1", none);
+    let h2 = recomp_hash_with("emitter-2", none);
+    assert_ne!(h1, h2);
+    let switched = |name: &str| (name == "NX_REGCACHE").then(|| "0".to_owned());
+    assert_ne!(h1, recomp_hash_with("emitter-1", switched));
+    // The old python files under the source are no longer an input.
     let source = std::env::temp_dir().join(format!("acnh-recomp-src-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&source);
     std::fs::create_dir_all(source.join("recomp")).unwrap();
     std::fs::write(source.join("recomp/emit.py"), "def emit(): return 1\n").unwrap();
-
-    let h1 = recomp_hash(&source).unwrap();
+    let before = recomp_hash(&source).unwrap();
     std::fs::write(source.join("recomp/emit.py"), "def emit(): return 2\n").unwrap();
-    let h2 = recomp_hash(&source).unwrap();
-    assert_ne!(h1, h2);
+    assert_eq!(before, recomp_hash(&source).unwrap());
     let _ = std::fs::remove_dir_all(&source);
 }
 
@@ -2129,4 +2042,28 @@ mkdir -p "$t/release/build/acnh-runtime/abc/out/include"
         "{calls}"
     );
     assert!(lines[2].starts_with("ninja "), "{calls}");
+}
+
+#[test]
+fn a_missing_zstd_or_tar_is_named_with_a_steamos_hint() {
+    let base = toolchain_dir("linux-no-zstd");
+    let bin = base.join("usr/bin");
+    for tool in ["clang", "clang++", "curl", "python3", "cargo"] {
+        file(&bin.join(tool));
+    }
+    let missing = toolchain_with(Os::Linux, &bin, &[]);
+    let zstd = find(&missing, "zstd").expect("zstd is named");
+    assert!(zstd.warning, "{zstd:?}");
+    assert!(zstd.install.contains("pacman -S zstd"), "{zstd:?}");
+    let tar = find(&missing, "tar").expect("tar is named");
+    assert!(!tar.warning, "{tar:?}");
+    assert!(find(&missing, "patchelf").is_some(), "{missing:?}");
+}
+
+#[test]
+fn windows_names_a_missing_python() {
+    let base = toolchain_dir("windows-no-python");
+    let missing = toolchain_with(Os::Windows, base.join("empty"), &[]);
+    let python = find(&missing, "python").expect("python is named");
+    assert!(!python.warning, "{python:?}");
 }

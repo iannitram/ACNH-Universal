@@ -72,7 +72,9 @@ impl FirstRun {
             .unwrap_or(vm.profile);
         vm.relay_available = setup.available();
         vm.relay_set_up = setup.account().is_some();
+        vm.steam_game_mode = Os::current() == Os::Linux && acnh_core::steam::in_game_mode();
         vm.steam_applicable = Os::current() == Os::Linux
+            && !vm.steam_game_mode
             && acnh_core::steam::userdata_roots(&vars)
                 .iter()
                 .any(|p| p.is_dir());
@@ -100,12 +102,11 @@ impl FirstRun {
         if !player.is_file() {
             return true;
         }
-        let prepared_here = self.dirs.data_root().join("analysis/main.bin").is_file();
-        let packaged = player
-            .parent()
-            .and_then(|p| p.parent())
-            .is_some_and(|p| p.join("Resources/game/analysis/main.bin").is_file());
-        !(prepared_here || packaged)
+        let builds = crate::build_actions::BuildActions {
+            dirs: self.dirs.clone(),
+            os: Os::current(),
+        };
+        !builds.has_game_here(&player)
     }
     pub fn complete(&self) -> std::io::Result<()> {
         use std::io::Write;
@@ -277,6 +278,34 @@ impl FirstRun {
         false
     }
 }
+/// The machine's own name as a short, plain label ("deck", "macbook"), or "device".
+fn friendly_host() -> String {
+    let raw = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            let out = std::process::Command::new("hostname").output().ok()?;
+            String::from_utf8(out.stdout).ok()
+        })
+        .unwrap_or_default();
+    let label: String = raw
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(24)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if label.is_empty() {
+        "device".into()
+    } else {
+        label
+    }
+}
+
 pub(crate) fn device(dirs: &AppDirs) -> acnh_core::Result<String> {
     let path = dirs.config.join("hub-device");
     if let Ok(name) = std::fs::read_to_string(&path) {
@@ -287,7 +316,12 @@ pub(crate) fn device(dirs: &AppDirs) -> acnh_core::Result<String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let name = format!("device-{stamp:x}-{:x}", std::process::id());
+    // The hub lists paired devices by this name: the machine's own name leads it.
+    let name = format!(
+        "{}-{:x}",
+        friendly_host(),
+        (stamp ^ u128::from(std::process::id())) & 0xffff_ffff
+    );
     acnh_core::platform::atomic_write(&path, name.as_bytes())?;
     Ok(name)
 }
@@ -328,6 +362,9 @@ fn run(
 ) -> Event {
     match request {
         Request::Folders(root) => {
+            if root.as_os_str().is_empty() && cfg!(windows) {
+                return Event::Folders(drive_roots(|p| p.is_dir()));
+            }
             let mut folders = std::fs::read_dir(root)
                 .ok()
                 .into_iter()
@@ -397,10 +434,10 @@ fn run(
                     }
                     return Ok(());
                 }
-                let staged = tempfile::Builder::new()
-                    .prefix(".first-run-")
-                    .tempdir_in(&dirs.data)?;
-                let bundle = hub::pull_hub(addr, dirs, &id, &name, Os::current(), staged.path())?;
+                // The same staging folder every time: a pull that was cut continues from
+                // the chunks it already has.
+                let staged = hub::resume_dir(dirs)?;
+                let bundle = hub::pull_hub(addr, dirs, &id, &name, Os::current(), &staged)?;
                 if cancelled
                     .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)
                     .is_err()
@@ -411,7 +448,7 @@ fn run(
                     dirs: dirs.clone(),
                     os: Os::current(),
                 }
-                .install_bundle(&bundle, staged.path())?;
+                .install_bundle(&bundle, &staged)?;
                 hub::report_hub_build(addr, dirs, &id, &name, &bundle)?;
                 Ok(())
             })()
@@ -514,6 +551,10 @@ fn cloud_download_and_sync(dirs: &AppDirs) -> acnh_core::Result<()> {
         &dirs.data.join("game"),
         u64::MAX,
         os_slug(Os::current()),
+        // The app embeds no build id or game ABI to compare against yet (#339, ruling #321);
+        // empty skips those two checks, and the manifest is still validated and every file hashed.
+        "",
+        "",
     )?;
     if Os::current() != Os::Android && Os::current() != Os::Ios {
         install_downloaded_desktop_game(&game_dir, &dirs.install())?;
@@ -669,6 +710,15 @@ fn pick_folder_native(_start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The drive roots (`A:\\` to `Z:\\`) `exists` accepts: what the Windows browser lists above a
+/// drive root, so it can change drive.
+fn drive_roots(exists: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    ('A'..='Z')
+        .map(|letter| PathBuf::from(format!("{letter}:\\")))
+        .filter(|root| exists(root))
+        .collect()
+}
+
 fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core::Result<()> {
     use acnh_core::steam;
     if Os::current() != Os::Linux {
@@ -680,20 +730,10 @@ fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core::Result<()
         .into_iter()
         .find(|p| p.is_dir())
         .ok_or_else(|| acnh_core::Error::Steam("No Steam user folder found".into()))?;
-    let running = || {
-        std::process::Command::new("pgrep")
-            .arg("-x")
-            .arg("steam")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    };
-    if running() {
-        return Err(acnh_core::Error::Steam(
-            "Close Steam before adding the shortcut".into(),
-        ));
+    if steam::steam_running() {
+        return Err(acnh_core::Error::Steam(steam::CLOSE_STEAM.into()));
     }
-    let images = steam_artwork(folder)?;
+    let images = acnh_core::artwork::build(Some(folder))?;
     let icon = dirs.data.join("steam-icon.png");
     if let Some((_, bytes)) = images
         .iter()
@@ -709,58 +749,42 @@ fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core::Result<()
         "Animal Crossing: New Horizons",
         &icon,
     );
-    if steam::write_shortcut(&userdata, &shortcut, &images, &running)?.is_empty() {
+    if steam::write_shortcut(&userdata, &shortcut, &images, &steam::steam_running)?.is_empty() {
         return Err(acnh_core::Error::Steam("No Steam user folder found".into()));
     }
     Ok(())
 }
 
-fn steam_artwork(folder: &Path) -> acnh_core::Result<Vec<(acnh_core::artwork::Art, Vec<u8>)>> {
-    use acnh_core::artwork;
-    use image::{imageops, ImageFormat, RgbaImage};
-    use std::io::Cursor;
-
-    let icon = folder.join("icon.png");
-    let source = icon
-        .metadata()
-        .ok()
-        .filter(|metadata| metadata.is_file() && metadata.len() <= 8 * 1024 * 1024)
-        .and_then(|_| image::open(&icon).ok())
-        .map(Ok)
-        .unwrap_or_else(|| {
-            image::open(
-                acnh_core::steam::assets_dir()
-                    .unwrap_or_default()
-                    .join("acnhrecomp.png"),
-            )
-        })
-        .map_err(|_| acnh_core::Error::Steam("Could not load shortcut artwork".into()))?;
-    artwork::ALL
-        .into_iter()
-        .map(|art| {
-            let (width, height) = artwork::size(art);
-            let resized = source
-                .resize(width, height, imageops::FilterType::Lanczos3)
-                .to_rgba8();
-            let mut canvas = RgbaImage::new(width, height);
-            imageops::overlay(
-                &mut canvas,
-                &resized,
-                i64::from((width - resized.width()) / 2),
-                i64::from((height - resized.height()) / 2),
-            );
-            let mut bytes = Cursor::new(Vec::new());
-            canvas
-                .write_to(&mut bytes, ImageFormat::Png)
-                .map_err(|_| acnh_core::Error::Steam("Could not encode shortcut artwork".into()))?;
-            Ok((art, bytes.into_inner()))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_roots_lists_the_existing_drives() {
+        let roots = drive_roots(|p| p.to_string_lossy().starts_with(['C', 'D']));
+        assert_eq!(roots, vec![PathBuf::from("C:\\"), PathBuf::from("D:\\")]);
+    }
+
+    #[test]
+    fn needed_reads_the_prepared_and_contained_game() {
+        let root = tempfile::tempdir().unwrap();
+        let vars = Vars {
+            home: root.path().into(),
+            data: root.path().join("data"),
+            config: root.path().join("config"),
+        };
+        let first = FirstRun::new(vars);
+        // The test binary is the launcher; make it the "installed player" too.
+        let launcher = std::env::current_exe().unwrap();
+        let player = acnh_core::assemble::player(Os::current(), &launcher, &first.dirs.install());
+        std::fs::create_dir_all(player.parent().unwrap()).unwrap();
+        std::fs::write(&player, b"p").unwrap();
+        assert!(first.needed());
+        let prepared = acnh_core::prepare::prepared_folder(Os::current(), &first.dirs);
+        std::fs::create_dir_all(prepared.join("analysis")).unwrap();
+        std::fs::write(prepared.join("analysis/main.bin"), []).unwrap();
+        assert!(!first.needed());
+    }
 
     #[test]
     fn launcher_values_preserve_existing_settings() {
@@ -782,7 +806,11 @@ mod tests {
     #[test]
     fn steam_artwork_uses_the_size_for_each_library_slot() {
         let root = tempfile::tempdir().unwrap();
-        let images = steam_artwork(root.path()).unwrap();
+        // A generated icon keeps the test independent of where the executable lives.
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 120, 200, 255]))
+            .save(root.path().join("icon.png"))
+            .unwrap();
+        let images = acnh_core::artwork::build(Some(root.path())).unwrap();
         assert_eq!(images.len(), acnh_core::artwork::ALL.len());
         for (art, bytes) in images {
             let image =

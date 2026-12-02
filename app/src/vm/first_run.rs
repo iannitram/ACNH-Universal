@@ -82,6 +82,11 @@ pub struct FirstRunVm {
     pub busy: bool,
     pub message: String,
     pub steam_applicable: bool,
+    /// The device is in Game Mode: Add to Steam is not offered, the step says to switch to
+    /// Desktop Mode and quit Steam instead (Steam is always running here).
+    pub steam_game_mode: bool,
+    /// The system folder picker works on this device (Linux only); else it is not offered.
+    pub system_picker: bool,
     /// Save sync can be set up on this build, and is not set up yet: step 5 is shown.
     pub relay_available: bool,
     pub relay_set_up: bool,
@@ -120,6 +125,8 @@ impl FirstRunVm {
             busy: false,
             message: String::new(),
             steam_applicable: cfg!(target_os = "linux"),
+            steam_game_mode: false,
+            system_picker: cfg!(target_os = "linux"),
             relay_available: false,
             relay_set_up: false,
             relay: RelaySetupVm::new(true),
@@ -213,7 +220,15 @@ impl FirstRunVm {
             Step::BuildFailed(reason) => reason.lines().next().unwrap_or("Build failed").into(),
             Step::Relay => self.relay.title(),
             Step::DeviceAndSteam => {
-                format!("Device profile: {}", profile::builtin()[self.profile].name)
+                let profile = format!("Device profile: {}", profile::builtin()[self.profile].name);
+                if self.steam_game_mode {
+                    format!(
+                        "{profile}\nTo add this to Steam, {}",
+                        acnh_core::steam::CLOSE_STEAM_STEPS
+                    )
+                } else {
+                    profile
+                }
             }
             Step::ChooseProfile => "Choose a device profile".into(),
             Step::SteamFailed(reason) => reason.clone(),
@@ -244,11 +259,10 @@ impl FirstRunVm {
                 "Find a hub".into(),
             ],
             Step::PickFolder => {
-                let mut out = vec![
-                    "Use this folder".into(),
-                    "Parent folder".into(),
-                    "Open system folder picker".into(),
-                ];
+                let mut out = vec!["Use this folder".into(), "Parent folder".into()];
+                if self.system_picker {
+                    out.push("Open system folder picker".into());
+                }
                 out.extend(self.folders.iter().map(|p| {
                     p.file_name()
                         .unwrap_or_default()
@@ -374,14 +388,17 @@ impl FirstRunVm {
             }
             Step::PickFolder if index == 0 => self.request(Request::Check(self.folder.clone())),
             Step::PickFolder if index == 1 => {
-                self.folder.pop();
+                // At a drive root on Windows the parent is the list of drives (an empty path).
+                if !self.folder.pop() && cfg!(windows) {
+                    self.folder = PathBuf::new();
+                }
                 self.request(Request::Folders(self.folder.clone()));
             }
-            Step::PickFolder if index == 2 => {
+            Step::PickFolder if index == 2 && self.system_picker => {
                 self.request(Request::SystemPickFolder(self.folder.clone()));
             }
             Step::PickFolder => {
-                self.folder = self.folders[index - 3].clone();
+                self.folder = self.folders[index - 2 - usize::from(self.system_picker)].clone();
                 self.request(Request::Folders(self.folder.clone()));
             }
             Step::FolderRejected(_) => self.go(Step::PickFolder),
@@ -633,7 +650,9 @@ impl FirstRunVm {
                 self.folder = path;
                 self.request(Request::Check(self.folder.clone()));
             }
-            Event::SystemPicked(None) => {}
+            Event::SystemPicked(None) => {
+                self.message = "No folder was chosen. Pick one from the list.".into();
+            }
             Event::CloudSyncFinished(Ok(())) => {
                 self.cloud_downloading = false;
                 self.pulling = false;
@@ -726,6 +745,18 @@ mod tests {
     fn vm() -> FirstRunVm {
         FirstRunVm::new(PathBuf::from("/fake"))
     }
+    #[test]
+    fn in_game_mode_add_to_steam_is_a_message_not_a_button() {
+        let mut vm = FirstRunVm::new(std::path::PathBuf::from("/fake"));
+        vm.step = Step::DeviceAndSteam;
+        vm.steam_game_mode = true;
+        vm.steam_applicable = false;
+        assert_eq!(vm.options(), vec!["Change profile", "Done"]);
+        let text = vm.title();
+        assert!(text.contains("Desktop Mode"), "{text}");
+        assert!(text.contains("quit Steam"), "{text}");
+    }
+
     #[test]
     fn manual_address_retains_errors_and_edits_at_caret() {
         let mut vm = vm();
@@ -964,5 +995,39 @@ mod tests {
         vm.activate(1);
         assert_eq!(vm.step, Step::PickFolder);
         assert!(matches!(vm.take_request(), Some(Request::Folders(_))));
+    }
+
+    #[test]
+    fn system_picker_is_offered_only_where_it_works() {
+        let mut vm = FirstRunVm::new(PathBuf::from("/h"));
+        vm.step = Step::PickFolder;
+        vm.folders = vec![PathBuf::from("/h/a"), PathBuf::from("/h/b")];
+        vm.system_picker = false;
+        assert_eq!(
+            vm.options(),
+            vec!["Use this folder", "Parent folder", "a", "b"]
+        );
+        vm.activate(3);
+        assert_eq!(vm.folder, PathBuf::from("/h/b"));
+        vm.step = Step::PickFolder;
+        vm.busy = false;
+        vm.system_picker = true;
+        assert_eq!(
+            vm.options(),
+            vec![
+                "Use this folder",
+                "Parent folder",
+                "Open system folder picker",
+                "a",
+                "b"
+            ]
+        );
+        vm.activate(2);
+        assert!(matches!(
+            vm.take_request(),
+            Some(Request::SystemPickFolder(_))
+        ));
+        vm.event(Event::SystemPicked(None));
+        assert!(!vm.message.is_empty());
     }
 }

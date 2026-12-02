@@ -8,13 +8,13 @@
 use crate::bundle::is_forbidden;
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::fsutil::{make_read_only_recursive, remove_tree_writable, GitTree};
 use crate::platform::{AppDirs, Os, Vars};
 use crate::prepare::redact;
 use crate::recipe::output;
 use crate::steam::assets_dir_for;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 
 const APP_FOLDER: &str = "ACNH-Universal";
 const PARTIAL_FOLDER: &str = ".ACNH-Universal.partial";
@@ -115,6 +115,7 @@ pub fn pack_folder_with(
     out: &Path,
     ctx: &mut PackContext<'_>,
 ) -> Result<PathBuf> {
+    repack_if_stale(prepared, ctx)?;
     check_prepared(prepared, ctx)?;
     check_out_location(out, ctx)?;
 
@@ -260,6 +261,25 @@ fn collect_assembled_files(assembled: &Path, os: Os) -> Result<Vec<(String, Path
     Ok(files)
 }
 
+/// Rebuilds a pack whose key record is missing or stale (a killed run can leave a truncated
+/// `romfs.pak` beside intact records of other stages), when the game's RomFS is at hand. A
+/// no-op while the records match, and without a game folder there is nothing to rebuild from.
+fn repack_if_stale(prepared: &Path, ctx: &PackContext<'_>) -> Result<()> {
+    let Some(game) = ctx.game_folder else {
+        return Ok(());
+    };
+    let Some(romfs) = [game.join("romfs"), game.join("extract").join("romfs")]
+        .into_iter()
+        .find(|dir| dir.is_dir())
+    else {
+        return Ok(());
+    };
+    if !prepared.is_dir() {
+        return Ok(());
+    }
+    crate::prepare::pack_prepared(prepared, &romfs)
+}
+
 fn check_prepared(prepared: &Path, ctx: &PackContext<'_>) -> Result<()> {
     for rel in ["analysis/main.bin", "romfs.pak", "spirv.pak"] {
         if !prepared.join(rel).is_file() {
@@ -296,13 +316,7 @@ fn check_out_location(out: &Path, ctx: &mut PackContext<'_>) -> Result<()> {
     let abs_out = normalize_abs(out)?;
     let redacted = redact(&abs_out.display().to_string(), ctx.home);
 
-    let mut existing = abs_out.as_path();
-    while !existing.is_dir() {
-        match existing.parent() {
-            Some(parent) => existing = parent,
-            None => break,
-        }
-    }
+    let existing = crate::fsutil::nearest_existing_dir(&abs_out);
     if (ctx.git_in_work_tree)(existing)? {
         return Err(Error::Build(format!(
             "cannot pack into {redacted}: it is inside a git work tree"
@@ -473,99 +487,20 @@ fn set_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn make_read_only_recursive(dir: &Path) -> Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            make_read_only_recursive(&path)?;
-        } else {
-            set_read_only(&path)?;
-        }
-    }
-    set_read_only(dir)?;
-    Ok(())
-}
-
-fn set_read_only(path: &Path) -> Result<()> {
-    let mut perms = fs::metadata(path)?.permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(perms.mode() & !0o222);
-    }
-    #[cfg(not(unix))]
-    {
-        perms.set_readonly(true);
-    }
-    fs::set_permissions(path, perms)?;
-    Ok(())
-}
-
-fn remove_tree_writable(dir: &Path) -> Result<()> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    make_writable_recursive(dir)?;
-    fs::remove_dir_all(dir)?;
-    Ok(())
-}
-
-fn make_writable_recursive(dir: &Path) -> Result<()> {
-    set_writable(dir)?;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type()?.is_dir() {
-            make_writable_recursive(&path)?;
-        } else {
-            set_writable(&path)?;
-        }
-    }
-    Ok(())
-}
-
-fn set_writable(path: &Path) -> Result<()> {
-    let mut perms = fs::metadata(path)?.permissions();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        perms.set_mode(perms.mode() | 0o200);
-    }
-    #[cfg(not(unix))]
-    {
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-    }
-    fs::set_permissions(path, perms)?;
-    Ok(())
-}
-
 fn host_git_in_work_tree(existing: &Path) -> Result<bool> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(existing)
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| {
-            Error::Build(format!(
-                "cannot tell whether {} is inside a git work tree (is git installed?): {err}",
-                existing.display()
-            ))
-        })?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).trim() == "true");
+    match crate::fsutil::host_git_in_work_tree(existing) {
+        GitTree::Inside => Ok(true),
+        GitTree::Outside => Ok(false),
+        GitTree::Unknown(detail) => Err(Error::Build(format!(
+            "cannot tell whether {} is inside a git work tree (is git installed?){}",
+            existing.display(),
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(": {detail}")
+            }
+        ))),
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if stderr.contains("not a git repository") {
-        return Ok(false);
-    }
-    Err(Error::Build(format!(
-        "cannot tell whether {} is inside a git work tree: {}",
-        existing.display(),
-        stderr.trim()
-    )))
 }
 
 fn normalize_abs(path: &Path) -> Result<PathBuf> {

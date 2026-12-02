@@ -2,7 +2,10 @@
 # Android private-storage checks (#192):
 # 1. android/AndroidManifest.xml sets android:allowBackup="false" and android:dataExtractionRules.
 # 2. android/res/xml/data_extraction_rules.xml excludes game/ from both cloud-backup and device-transfer.
-# 3. runtime/src/platform_android_wrapper.cpp (and platform.rs) does not reference data_root.txt or /storage/emulated/0/.
+# 3. Home is the only MAIN/LAUNCHER activity and holds the app shortcuts; LauncherActivity (Slint) is not exported (#363).
+# 4. Home takes nothing from outside beyond the icon (#364): NativeActivity is not exported, only SignInReturn holds the
+#    acnhrecomp filter, and Home takes the game folder from Prepare in-process, never from an intent extra.
+# 5. runtime/src/platform_android_wrapper.cpp (and platform.rs) does not reference data_root.txt or /storage/emulated/0/.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -49,9 +52,79 @@ for section in ("cloud-backup", "device-transfer"):
         sys.exit(f"data_extraction_rules.xml: <{section}> must explicitly exclude domain='file' path='game'")
 PY
 
+python3 - "$manifest" "$root/android/res/xml/shortcuts.xml" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+A = "{http://schemas.android.com/apk/res/android}"
+app = ET.parse(sys.argv[1]).getroot().find("application")
+launchers = []
+shortcut_owners = []
+for act in app.findall("activity"):
+    name = act.get(A + "name")
+    for f in act.findall("intent-filter"):
+        actions = {a.get(A + "name") for a in f.findall("action")}
+        cats = {c.get(A + "name") for c in f.findall("category")}
+        if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in cats:
+            launchers.append(name)
+    if any(m.get(A + "name") == "android.app.shortcuts" for m in act.findall("meta-data")):
+        shortcut_owners.append(name)
+    if name.endswith(".LauncherActivity") and act.get(A + "exported") != "false":
+        sys.exit("AndroidManifest.xml: LauncherActivity (Slint) must not be exported (#363)")
+home = "io.github.acnhrecomp.Home"
+if launchers != [home]:
+    sys.exit(f"AndroidManifest.xml: Home must be the only MAIN/LAUNCHER activity, got {launchers!r} (#363)")
+if shortcut_owners != [home]:
+    sys.exit(f"AndroidManifest.xml: android.app.shortcuts must be on Home only, got {shortcut_owners!r} (#363)")
+targets = {i.get(A + "targetClass") for i in ET.parse(sys.argv[2]).getroot().iter("intent")}
+if targets != {home}:
+    sys.exit(f"shortcuts.xml: every shortcut must target Home, got {targets!r}")
+PY
+
+python3 - "$manifest" "$root/android/java/io/github/acnhrecomp" <<'PY'
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+A = "{http://schemas.android.com/apk/res/android}"
+app = ET.parse(sys.argv[1]).getroot().find("application")
+java = sys.argv[2]
+acts = {a.get(A + "name"): a for a in app.findall("activity")}
+native = acts.get("android.app.NativeActivity")
+if native is None or native.get(A + "exported") != "false":
+    sys.exit('AndroidManifest.xml: android.app.NativeActivity must have android:exported="false" (#364)')
+holders = []
+for name, act in acts.items():
+    for f in act.findall("intent-filter"):
+        for d in f.findall("data"):
+            if d.get(A + "scheme") == "acnhrecomp":
+                holders.append(name)
+fwd = "io.github.acnhrecomp.SignInReturn"
+if holders != [fwd]:
+    sys.exit(f"AndroidManifest.xml: only SignInReturn may hold the acnhrecomp filter, got {holders!r} (#364)")
+if acts[fwd].get(A + "exported") != "true":
+    sys.exit("AndroidManifest.xml: SignInReturn must be exported: the browser's return links to it")
+
+
+def src(n):
+    with open(os.path.join(java, n + ".java")) as f:
+        return f.read()
+
+
+sir = src("SignInReturn")
+if "getData()" not in sir or re.search(r"getExtras|get[A-Za-z]*Extra\(|putExtras|new Intent\(getIntent", sir):
+    sys.exit("SignInReturn.java: must forward the Uri only, no extras (#364)")
+home, prepare = src("Home"), src("Prepare")
+if '"install_from"' in home + prepare:
+    sys.exit("install_from must not travel in an intent extra: Home is exported (#364)")
+if "pendingInstall" not in home or "Home.pendingInstall" not in prepare:
+    sys.exit("Home.java/Prepare.java: the prepared folder must be handed over in-process (Home.pendingInstall) (#364)")
+PY
+
 if bad=$(grep -nE 'data_root\.txt|/storage/emulated/0/' "$plat" "$plat_rs"); then
     printf 'platform Android files still reference outside storage:\n%s\n' "$bad" >&2
     exit 1
 fi
 
-printf 'android_app_check: private storage manifest, rules, and platform_android_wrapper.cpp OK\n'
+printf 'android_app_check: private storage manifest, Home as launcher, no outside install_from or sign-in filter on Home, rules, and platform_android_wrapper.cpp OK\n'

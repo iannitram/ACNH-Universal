@@ -93,8 +93,15 @@ The first time, **ACNH Recomp** shows its home screen:
   (`<files>/game/`), with nothing of it outside the app (issue #230, #192). The app signs in with save-relay's Dropbox
   app (an App folder app: it sees only `Apps/<that app>/`), so the files wait in
   `Apps/<that app>/acnh-universal-game/android/`, put there on the computer with
-  `tools/stage_dropbox_game.sh <work folder> private/acnh/apk/libacnh_game.so ~/Dropbox/Apps/<that app>` (it also
-  writes `manifest.json`: each file's size and SHA-256). The download runs as a foreground service with a progress
+  `tools/stage_dropbox_game.sh --build-id <32 hex> <work folder> private/acnh/apk/libacnh_game.so ~/Dropbox/Apps/<that app>`
+  (it also writes `manifest.json` with `acnh-universal manifest`: each file's size and SHA-256, the build id and the ABI),
+  or by Prepare's `android` target (#365), which builds
+  `libacnh_game.so` from the code it just recompiled (`tools/build_android.sh --gen <work folder>/gen --build <work
+  folder>/build-android --out <work folder>/apk-android --no-phone-prepare`; those three options are for a hand build
+  too), refuses a work folder with no 32 hex digit build id or a runtime with no ABI, and stages the game and its
+  `manifest.json` straight into that folder: `launcher.ini`'s `relay_app_folder` key (the local copy of
+  `Apps/<that app>`), else `<dropbox>/Apps/save-relay`. It works offline, with no Dropbox token in the CLI; the
+  Dropbox client does the upload. The download runs as a foreground service with a progress
   notification: it keeps going with the app in the background or swiped away, picks up a file where it stopped (an
   HTTP range request), checks every file's hash, and the game starts when all are there. Never share that folder
   or make a link to it.
@@ -129,7 +136,7 @@ Saves are written to `user/device_save` on the phone; copy it back the same way 
 
 ### Save sync
 
-Or let save-relay carry the island through your Dropbox, as the iPad and the computers do (issue #81). *Set up save
+Or let save-relay carry the island through your Dropbox, as the iPad and the computers do (issues #81, #361): the iPad offers Dropbox beside Nextcloud at its first start, with the same save-relay Dropbox app, so one Dropbox account carries one island between the iPad and this phone. *Set up save
 sync (Dropbox)* on the home screen signs in with save-relay's Dropbox app in the browser. It is one sign-in for both:
 signing in to download the game turns save sync on too, so you never sign in twice. The first game start also
 offers it once, and *Not now* is remembered as `relay.ask = 0` in the game folder's `config.ini`. From then on the app pulls the island before the game starts, and the game starts only
