@@ -1,4 +1,5 @@
-// Zero copy (Android; NX_ZERO_COPY=0: off). A memory pool the CPU writes through its cache and the GPU reads (meshes,
+// Zero copy (Android; NX_ZERO_COPY=0: off, 1: on even on Mali, where it is off by default).
+// Mali check: YousefMohsen0/ACNHRecomp dd72002a (MIT), https://github.com/YousefMohsen0/ACNHRecomp/commit/dd72002a A memory pool the CPU writes through its cache and the GPU reads (meshes,
 // vertex and index data: ~80 MB of ACNH's pools) has its storage replaced by Vulkan memory exported as a
 // dma-buf and mapped at the same address (MAP_FIXED): the game's bytes stay where they were, and a VkBuffer covers
 // them, so the replay can bind them where it copied them for every draw (memcpy and dedup were ~15% of the replay
@@ -38,7 +39,18 @@ bool wanted() {
 #if defined(__ANDROID__)
     static const bool on = [] {
         const char* e = std::getenv("NX_ZERO_COPY");
-        return !(e && e[0] == '0');
+        if (e) return e[0] != '0';  // an explicit value always wins
+        // Mali advertises dma-buf export, but its driver cannot map the exported FD back into the process: each pool
+        // allocated a Vulkan buffer, exported an FD and tore it down again ("mmap of the dma-buf" for every eligible
+        // pool). NX_ZERO_COPY=1 keeps the path available there as an experiment. (The device is chosen before the
+        // first call: nvn_vk.cpp asks while it creates the device.)
+        VkPhysicalDeviceProperties props{};
+        p_vkGetPhysicalDeviceProperties(vk_physical(), &props);
+        if (props.vendorID == 0x13B5) {
+            log("zero copy: disabled by default on Mali (dma-buf mmap unsupported; NX_ZERO_COPY=1 overrides)");
+            return false;
+        }
+        return true;
     }();
     return on;
 #else
