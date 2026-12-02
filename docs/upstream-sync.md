@@ -8,7 +8,7 @@ that came with it, our merge commit, the PR, and a short note.
 
 | Date of merge | Upstream's newest commit merged | Our merge commit | PR | Note |
 | --- | --- | --- | --- | --- |
-| 2026-11-23 | `cb83646` (2026-11-23) | `860ee4a` | #246 | 140 upstream commits, from 2026-11-06; closes #145 |
+| 2026-11-23 | `cb83646` (2026-11-23) | `860ee4a` | #246 | 148 upstream commits (129 not merges), from 2026-11-05; closes #145 |
 
 **Not yet merged:** the sync of upstream to `d614b8d` (2026-12-01, 212 commits) is #461, in progress.
 

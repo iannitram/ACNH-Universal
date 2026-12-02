@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
     --remote) [ $# -ge 2 ] || die "--remote needs a name"; remote=$2; shift 2 ;;
     --branch) [ $# -ge 2 ] || die "--branch needs a ref"; branch=$2; shift 2 ;;
     --max-days) [ $# -ge 2 ] || die "--max-days needs a number"; max_days=$2; shift 2 ;;
-    -h|--help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done

@@ -11,7 +11,7 @@ commit() {
   local repo=$1 msg=$2 date=$3
   GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date git_ "$repo" commit -q --allow-empty -m "$msg"
 }
-behind() { (cd "$clone" && bash "$root/tools/upstream_behind.sh" "$@"); }
+behind() { (cd "$clone" && bash "$root/tools/upstream_behind.sh" ${@+"$@"}); }
 behind_now() {
   local now=$1
   shift
@@ -47,6 +47,8 @@ want="behind: 3 commits; oldest unmerged upstream commit: $oldest_sha 2026-02-01
 out=$(behind_now $((oldest_ct + 86400)) --max-days 5) \
   || die "one day old with --max-days 5 should exit 0: $out"
 [ "$out" = "$want" ] || die "--max-days changed the line: $out"
+out=$(behind_now $((oldest_ct + 5 * 86400)) --max-days 5) \
+  || die "exactly five days old with --max-days 5 should exit 0: $out"
 status=0
 out=$(behind_now $((oldest_ct + 10 * 86400)) --max-days 5 2>&1) || status=$?
 [ "$status" -ne 0 ] || die "ten days old with --max-days 5 should exit 1: $out"
