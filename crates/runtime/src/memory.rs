@@ -596,6 +596,12 @@ pub unsafe extern "C" fn acnh_write_watch_take(
     true
 }
 
+fn write_watch_record(w: &WatchSlot, page: u64, ps: u64) {
+    atomic_min_u64(&w.lo, page);
+    atomic_max_u64(&w.hi, page.saturating_add(ps));
+    w.written.store(true, Ordering::Release);
+}
+
 #[no_mangle]
 pub extern "C" fn acnh_write_watch_fault(at: u64) -> bool {
     let ps = page_size();
@@ -606,15 +612,25 @@ pub extern "C" fn acnh_write_watch_fault(at: u64) -> bool {
             && at >= w.begin.load(Ordering::Acquire)
             && at < w.end.load(Ordering::Acquire)
         {
-            atomic_min_u64(&w.lo, page);
-            atomic_max_u64(&w.hi, page.saturating_add(ps));
-            w.written.store(true, Ordering::Release);
+            write_watch_record(w, page, ps);
             hit = true;
         }
     }
     if hit {
         if let Some(mprotect_rw) = host_copy().mprotect_rw {
             mprotect_rw(page, ps);
+        }
+        // A take that ran between the record above and the page opening has already consumed it and armed
+        // the range; the page is open now, so the writes that follow would never fault again. Record once
+        // more, after the page is open: then a pending record outlives any take that overlapped the open
+        // (peiikai/LASRecomp 1a22c60e and 0d586846 fixed the same race in their own tracking).
+        for w in &WATCHES {
+            if w.addr.load(Ordering::Acquire) != 0
+                && at >= w.begin.load(Ordering::Acquire)
+                && at < w.end.load(Ordering::Acquire)
+            {
+                write_watch_record(w, page, ps);
+            }
         }
     }
     hit
@@ -1053,6 +1069,50 @@ mod tests {
         acnh_write_watch_remove(addr);
         assert!(MPROTECT_RO_CALLS.load(Ordering::Relaxed) >= 3);
         assert!(MPROTECT_RW_CALLS.load(Ordering::Relaxed) >= 2);
+    }
+
+    static RW_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn test_mprotect_rw_hooked(_addr: u64, _size: u64) -> bool {
+        MPROTECT_RW_CALLS.fetch_add(1, Ordering::Relaxed);
+        let addr = RW_HOOK.swap(0, Ordering::Relaxed) as u64;
+        if addr != 0 {
+            // The render thread's take runs while the fault handler is opening the page.
+            // SAFETY: test-only: null out pointers are accepted by the function.
+            unsafe { acnh_write_watch_take(addr, std::ptr::null_mut(), std::ptr::null_mut()) };
+        }
+        true
+    }
+
+    #[test]
+    fn write_watch_fault_overlapping_a_take_is_not_lost() {
+        let _g = TEST_LOCK.lock().unwrap();
+        setup_test_host();
+        let addr = 0x2000_0000u64;
+        assert!(acnh_write_watch_add(addr, 0x2000));
+        let (mut lo, mut hi) = (0u64, 0u64);
+        // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call.
+        unsafe { acnh_write_watch_take(addr, &mut lo, &mut hi) };
+
+        // Run the fault with a host whose mprotect_rw lets a take run first.
+        let host = AcnhMemoryHost {
+            mprotect_ro: Some(test_mprotect_ro),
+            mprotect_rw: Some(test_mprotect_rw_hooked),
+            page_size: Some(test_page_size),
+            ..Default::default()
+        };
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_memory_set_host(&host) };
+        RW_HOOK.store(addr as usize, Ordering::Relaxed);
+        assert!(acnh_write_watch_fault(addr + 0x10));
+        assert_eq!(RW_HOOK.load(Ordering::Relaxed), 0, "the take did not run");
+
+        // The page is open now and takes no more faults: the write must still be reported.
+        setup_test_host();
+        // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call.
+        assert!(unsafe { acnh_write_watch_take(addr, &mut lo, &mut hi) });
+        assert_eq!((lo, hi), (0, 0x1000));
+        acnh_write_watch_remove(addr);
     }
 
     #[test]
