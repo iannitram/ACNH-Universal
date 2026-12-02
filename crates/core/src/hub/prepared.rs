@@ -217,7 +217,7 @@ fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>)
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => {
-            return Err(hub_error("prepared folder is not a plain directory"))
+            return Err(hub_error("prepared folder is not a plain directory"));
         }
         Ok(_) => {}
     }
@@ -485,15 +485,19 @@ fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
     }
 }
 
+struct PullOptions<'a> {
+    free_bytes: u64,
+    resume: bool,
+    cancel: &'a dyn Fn() -> bool,
+}
+
 fn pull_verified_to_stage(
     t: &mut dyn Transport,
     dirs: &AppDirs,
     device: &str,
     target: Os,
     stage_dir: &Path,
-    free_bytes: u64,
-    resume: bool,
-    cancel: &dyn Fn() -> bool,
+    options: &PullOptions<'_>,
 ) -> Result<()> {
     let layout = layout(target)?;
     let peer = trusted(dirs, device)?;
@@ -507,7 +511,7 @@ fn pull_verified_to_stage(
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|_| hub_error("invalid prepared data manifest"))?;
     validate(&manifest, layout)?;
-    let have = if resume && directory_exists(stage_dir)? {
+    let have = if options.resume && directory_exists(stage_dir)? {
         resume_stage(stage_dir, &manifest)?
     } else {
         BTreeSet::new()
@@ -518,7 +522,7 @@ fn pull_verified_to_stage(
         .enumerate()
         .filter(|(i, _)| !have.contains(i))
         .fold(0u64, |sum, (_, file)| sum.saturating_add(file.size));
-    if needed > free_bytes {
+    if needed > options.free_bytes {
         return Err(hub_error("not enough free space for the prepared data"));
     }
     if !directory_exists(stage_dir)? {
@@ -539,7 +543,7 @@ fn pull_verified_to_stage(
         let mut remaining = entry.size;
         let mut index = 0u64;
         while remaining > 0 {
-            check_cancel(cancel)?;
+            check_cancel(options.cancel)?;
             let len = remaining.min(CHUNK_SIZE as u64) as usize;
             let mut aad = digest.to_vec();
             aad.extend_from_slice(&(i as u64).to_be_bytes());
@@ -558,7 +562,7 @@ fn pull_verified_to_stage(
             return Err(hub_error("prepared file failed verification"));
         }
     }
-    check_cancel(cancel)?;
+    check_cancel(options.cancel)?;
     channel.send(t, &digest, vec![1])?;
     if channel.receive(t, &digest, 1)? != [1] {
         return Err(hub_error("hub did not finish the prepared transfer"));
@@ -586,9 +590,18 @@ pub fn pull_prepared(
         let had_old = recover_install(&dest, &backup, &stage_path, false)?;
         fs::create_dir(&stage_path)?;
         let stage = Staging(stage_path);
-        pull_verified_to_stage(t, dirs, device, target, &stage.0, u64::MAX, false, &|| {
-            false
-        })?;
+        pull_verified_to_stage(
+            t,
+            dirs,
+            device,
+            target,
+            &stage.0,
+            &PullOptions {
+                free_bytes: u64::MAX,
+                resume: false,
+                cancel: &|| false,
+            },
+        )?;
         swap_in(&stage.0, &dest, &backup, had_old)
     })()
     .map_err(transfer_error)
@@ -645,9 +658,11 @@ pub fn pull_prepared_desktop(
             device,
             target,
             &stage_path,
-            free_bytes,
-            true,
-            cancel,
+            &PullOptions {
+                free_bytes,
+                resume: true,
+                cancel,
+            },
         )?;
         swap_in(&stage_path, &dest, &backup, had_old)?;
         Ok(dest)
@@ -692,9 +707,11 @@ pub fn pull_prepared_app_with(
         device,
         target,
         staged.path(),
-        u64::MAX,
-        false,
-        &|| false,
+        &PullOptions {
+            free_bytes: u64::MAX,
+            resume: false,
+            cancel: &|| false,
+        },
     )
     .map_err(transfer_error)?;
     let dest = private_dir.join(crate::appgame::GAME_DIR);
