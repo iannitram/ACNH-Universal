@@ -278,22 +278,9 @@ impl FirstRun {
         false
     }
 }
-/// The machine's own name as a short, plain label ("deck", "macbook"), or "device".
+/// The machine's own name as a short, plain label ("deck", "macbook") for the hub's device list.
 fn friendly_host() -> String {
-    let raw = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .ok()
-        .filter(|name| !name.is_empty())
-        .or_else(|| {
-            let out = std::process::Command::new("hostname").output().ok()?;
-            String::from_utf8(out.stdout).ok()
-        })
-        .unwrap_or_default();
-    let label: String = raw
-        .trim()
-        .split('.')
-        .next()
-        .unwrap_or("")
+    let label: String = acnh_core::machine::machine_name()
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
         .take(24)
@@ -738,32 +725,17 @@ fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core::Result<()
             "Steam setup is available on Linux devices".into(),
         ));
     }
-    let userdata = steam::userdata_roots(vars)
-        .into_iter()
-        .find(|p| p.is_dir())
-        .ok_or_else(|| acnh_core::Error::Steam("No Steam user folder found".into()))?;
-    if steam::steam_running() {
-        return Err(acnh_core::Error::Steam(steam::CLOSE_STEAM.into()));
-    }
-    let images = acnh_core::artwork::build(Some(folder))?;
-    let icon = dirs.data.join("steam-icon.png");
-    if let Some((_, bytes)) = images
-        .iter()
-        .find(|(art, _)| *art == acnh_core::artwork::Art::Icon)
-    {
-        std::fs::write(&icon, bytes)?;
-    }
     let exe = std::env::current_exe()?;
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
-    let shortcut = steam::launcher_shortcut(
+    steam::add_launcher(
+        vars,
+        dirs,
         &exe,
         appimage.as_deref(),
         "Animal Crossing: New Horizons",
-        &icon,
-    );
-    if steam::write_shortcut(&userdata, &shortcut, &images, &steam::steam_running)?.is_empty() {
-        return Err(acnh_core::Error::Steam("No Steam user folder found".into()));
-    }
+        Some(folder),
+        &steam::steam_running,
+    )?;
     Ok(())
 }
 

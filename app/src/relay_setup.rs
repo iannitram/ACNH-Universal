@@ -231,7 +231,7 @@ mod system {
                 }),
                 Arc::new(|| save_relay::oauth::in_game_mode(&|name| std::env::var(name).ok())),
                 Arc::new(|url| save_relay::oauth::open_browser(url).is_ok()),
-                acnh_core::relay::default_device_name(),
+                acnh_core::machine::machine_name(),
             ))
         }
 
@@ -676,6 +676,8 @@ impl RelaySettings {
 
 /// A scripted save sync setup for tests: no network, no credential store. It accepts one app
 /// password, hands out one sign-in prompt, and waits in `finish_sign_in` until `release`.
+/// Built for the unit tests and for the integration tests (`test-support`), never into a release.
+#[cfg(any(test, feature = "test-support"))]
 pub mod fake {
     use super::RelaySetup;
     use crate::vm::relay_setup::{Account, Prompt, Service};
