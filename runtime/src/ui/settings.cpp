@@ -523,12 +523,14 @@ void touch_layout_editor() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), rgb(58, 92, 70), 10.0f * g_scale);
     dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), rgb(107, 79, 54), 10.0f * g_scale, 0, 2.0f * g_scale);
-    // Where the stick starts (touch_zone), shaded.
+#if defined(__ANDROID__)
+    // Where the stick starts (touch_zone), shaded. Android's: on iOS the stick is the left half, as before.
     const float zone = plat::touch_stick_zone(aspect);
     const bool mirrored = plat::touch_mirrored();
     dl->AddRectFilled(ImVec2(p0.x + (mirrored ? 1.0f - zone : 0.0f) * w, p0.y),
                       ImVec2(p0.x + (mirrored ? 1.0f : zone) * w, p0.y + h), rgb(255, 255, 255, 22), 10.0f * g_scale,
                       mirrored ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersLeft);
+#endif
     float sx, sy, sr;
     plat::touch_stick_rest(aspect, plat::touch_mirrored(), sx, sy, sr);
     dl->AddCircle(ImVec2(p0.x + sx * w, p0.y + sy * h), sr * h, rgb(255, 255, 255, 110), 0, 2.0f * g_scale);
@@ -1401,9 +1403,14 @@ void page_controls() {
     row("controls.touch_opacity", nullptr, [&](float w) { slider("input.touch_opacity", 10, 100, 60, "%d%%", w); });
     row("controls.touch_size", nullptr, [&](float w) { slider("input.touch_size", 50, 150, 100, "%d%%", w); });
     row("controls.touch_run", "controls.touch_run.desc", [&](float w) { toggle("input.touch_run", true, w); });
+#if defined(__ANDROID__)
+    // Android's own (platform_android_input_wrapper.cpp); the iPhone and iPad controls (touch_input.cpp) have none of
+    // these, as before the upstream sync (#509).
     row("controls.touch_stick_hide", "controls.touch_stick_hide.desc",
         [&](float w) { toggle("input.touch_stick_hide", false, w); });
+#endif
     if (plat::touch_group(0)) {
+#if defined(__ANDROID__)
         row("controls.touch_rstick", "controls.touch_rstick.desc", [&](float w) {
             const ImVec2 d = ImGui::GetIO().DisplaySize;
             toggle("input.touch_rstick", plat::touch_right_stick_default(d.y > 0 ? d.x / d.y : 16.0f / 9.0f), w);
@@ -1412,6 +1419,7 @@ void page_controls() {
         if (plat::touch_screen_enabled())
             row("controls.touch_stick_small", "controls.touch_stick_small.desc",
                 [&](float w) { toggle("input.touch_stick_small", false, w); });
+#endif
         row("controls.touch_layout", "controls.touch_layout.desc", [&](float w) {
             if (button(tr(g_touch_edit ? "controls.touch_layout.done" : "controls.touch_layout.edit"), w))
                 g_touch_edit = !g_touch_edit;

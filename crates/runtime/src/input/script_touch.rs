@@ -127,6 +127,9 @@ pub const K_TOUCH_RIGHT_STICK: u64 = 1 << 62;
 pub(crate) const K_ACNH_DPAD_RIGHT: usize = 14;
 /// The right stick is the last of the ACNH layout: `touch_buttons` leaves it out when it is off.
 pub(crate) const K_ACNH_RIGHT_STICK: usize = K_ACNH_COUNT - 1;
+/// Whether this host's touch controls have the right stick: Android's (platform_android_input_wrapper.cpp). The iPhone
+/// and iPad controls (touch_input.cpp) have none, as before the upstream sync (#509): their layout ends before it.
+pub(crate) const RIGHT_STICK_HOST: bool = !cfg!(target_os = "ios");
 /// How far from its centre a button, and the right stick, answers (radii): a little past the drawn edge.
 pub(crate) const K_BUTTON_REACH: f32 = 1.35;
 pub(crate) const K_STICK_REACH: f32 = 1.2;

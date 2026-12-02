@@ -728,10 +728,11 @@ pub unsafe extern "C" fn acnh_input_touch_buttons(
     let (wonder, acnh) = current_game_kind();
     if acnh {
         let b = acnh_buttons(aspect);
-        let on = config_get_bool(
-            "input.touch_rstick",
-            acnh_input_touch_right_stick_default(aspect),
-        );
+        let on = RIGHT_STICK_HOST
+            && config_get_bool(
+                "input.touch_rstick",
+                acnh_input_touch_right_stick_default(aspect),
+            );
         if !out_count.is_null() {
             // The right stick is the last one: left out when it is off.
             // SAFETY: Caller passes a valid output pointer.
@@ -878,6 +879,9 @@ pub unsafe extern "C" fn acnh_input_touch_layout_move(
         all.push_str(&format!("{}:{:.4},{:.4}", o.group, o.dx, o.dy));
     }
     config_set("input.touch_layout", &all);
+    if !RIGHT_STICK_HOST {
+        return; // no right stick here: nothing of it to note
+    }
     // A right stick shown by default does not vanish when a group and it overlap, which takes nothing from the buttons
     // (touch_hit); apart again, nothing is kept. On the left stick's half only its own move from outside shows it, until
     // one brings it out: a move that stays there, where larger controls put it, says nothing.
@@ -923,6 +927,9 @@ pub extern "C" fn acnh_input_touch_stick_hidden() -> bool {
 /// stick's half.
 #[no_mangle]
 pub extern "C" fn acnh_input_touch_right_stick_fits(aspect: f32) -> bool {
+    if !RIGHT_STICK_HOST {
+        return false;
+    }
     acnh_buttons(aspect);
     G_RSTICK_OFF_BUTTONS.load(Ordering::Relaxed) && G_RSTICK_OFF_HALF.load(Ordering::Relaxed)
 }
@@ -940,6 +947,9 @@ fn right_stick_put_on_half() -> bool {
 /// doing in the layout editor (a button moved over it while it was on, or its own move onto the left stick's half).
 #[no_mangle]
 pub extern "C" fn acnh_input_touch_right_stick_default(aspect: f32) -> bool {
+    if !RIGHT_STICK_HOST {
+        return false;
+    }
     acnh_buttons(aspect);
     (G_RSTICK_OFF_HALF.load(Ordering::Relaxed) || right_stick_put_on_half())
         && (G_RSTICK_OFF_BUTTONS.load(Ordering::Relaxed)
@@ -1064,8 +1074,11 @@ pub unsafe extern "C" fn acnh_input_touch_overlay(out: *mut AcnhOverlayShape, ma
     if !ptr.is_null() && n > 0 {
         // SAFETY: `ptr` points to `n` `AcnhTouchButton` elements and `out` holds `max`.
         let buttons = unsafe { std::slice::from_raw_parts(ptr, n) };
-        while k < n && k < max {
-            let b = buttons[k];
+        // The buttons as before the right stick (Android's, drawn by its host): the desktop demo as it was.
+        for b in buttons.iter().filter(|b| b.button != K_TOUCH_RIGHT_STICK) {
+            if k >= max {
+                break;
+            }
             // SAFETY: `k < max`.
             unsafe {
                 *out.add(k) = AcnhOverlayShape {
