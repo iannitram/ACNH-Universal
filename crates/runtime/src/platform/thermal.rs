@@ -1,6 +1,7 @@
 //! The thermal governor and frame timing (`thermal.cpp`).
 
 use super::*;
+use crate::sync::LockExt;
 
 // ---- Thermal Governor & Frame Timing (`thermal.cpp`) -------------------------------------------
 
@@ -96,7 +97,7 @@ pub extern "C" fn acnh_platform_thermal_mode() -> i32 {
     }
     static CACHE: OnceLock<Mutex<(u64, i32)>> = OnceLock::new();
     let mu = CACHE.get_or_init(|| Mutex::new((u64::MAX, 1)));
-    let mut g = mu.lock().unwrap();
+    let mut g = mu.lock_or_recover();
     let gen = config_generation();
     if g.0 != gen {
         g.0 = gen;

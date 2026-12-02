@@ -5,6 +5,7 @@
 //! `hle_movie.cpp`, `hle_friends.cpp`, `hle_ngc.cpp`, and `hle_ldn.cpp`.
 
 use crate::ffi::host_log;
+use crate::sync::LockExt;
 #[allow(unused_imports)]
 use std::collections::{BTreeMap, VecDeque};
 #[allow(unused_imports)]
@@ -214,11 +215,11 @@ pub unsafe extern "C" fn acnh_services_set_host(host: *const AcnhServicesHost) {
     }
     let h = std::ptr::read(host);
     crate::ffi::set_log(h.log);
-    *HOST.lock().unwrap() = Some(h);
+    *HOST.lock_or_recover() = Some(h);
 }
 
 pub(crate) fn with_host<R>(f: impl FnOnce(&AcnhServicesHost) -> R) -> Option<R> {
-    let g = HOST.lock().unwrap();
+    let g = HOST.lock_or_recover();
     g.as_ref().map(f)
 }
 

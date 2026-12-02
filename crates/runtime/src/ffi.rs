@@ -65,6 +65,7 @@ pub(crate) fn cstr_opt_lossy(ptr: *const c_char) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::LockExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -72,7 +73,7 @@ mod tests {
 
     extern "C" fn sink(msg: *const c_char) {
         CALLS.fetch_add(1, Ordering::SeqCst);
-        SEEN.lock().unwrap().push(cstr_lossy(msg));
+        SEEN.lock_or_recover().push(cstr_lossy(msg));
     }
 
     #[test]
@@ -80,7 +81,7 @@ mod tests {
         set_log(Some(sink));
         set_log(None); // a table without a callback keeps the one already installed
         host_log("one\0two");
-        assert!(SEEN.lock().unwrap().iter().any(|l| l == "one two"));
+        assert!(SEEN.lock_or_recover().iter().any(|l| l == "one two"));
         assert!(CALLS.load(Ordering::SeqCst) >= 1);
     }
 

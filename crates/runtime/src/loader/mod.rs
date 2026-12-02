@@ -2,6 +2,7 @@
 //! HLE thunks, logging, and boot sequence, ported from `runtime/src/loader.cpp`,
 //! `runtime/src/main.cpp`, and `runtime/src/game_abi.cpp`.
 
+use crate::sync::{CondvarExt, LockExt};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
@@ -157,8 +158,7 @@ static LAYOUT: OnceLock<Mutex<AcnhLoaderLayout>> = OnceLock::new();
 fn host() -> AcnhLoaderHost {
     *HOST
         .get_or_init(|| Mutex::new(AcnhLoaderHost::default()))
-        .lock()
-        .unwrap()
+        .lock_or_recover()
 }
 
 fn layout() -> AcnhLoaderLayout {
@@ -170,8 +170,7 @@ fn layout() -> AcnhLoaderLayout {
                 thunk_size: 0x10_0000,
             })
         })
-        .lock()
-        .unwrap()
+        .lock_or_recover()
 }
 
 fn copy_str_to_buf(s: &str, out: *mut c_char, cap: usize) -> usize {
@@ -266,7 +265,7 @@ fn open_log_locked(state: &mut LogState) {
 
 fn write_pending_locked() {
     let (lines, mut file_opt) = {
-        let mut state = LOG_LOCK.lock().unwrap();
+        let mut state = LOG_LOCK.lock_or_recover();
         if state.pending.is_empty() {
             return;
         }
@@ -292,7 +291,7 @@ fn write_pending_locked() {
 
 fn log_msg(msg: &str) {
     let now = {
-        let mut state = LOG_LOCK.lock().unwrap();
+        let mut state = LOG_LOCK.lock_or_recover();
         open_log_locked(&mut state);
         if msg.starts_with("CRASH") || msg.starts_with("FATAL") || msg.contains("GPU hang") {
             state.sync = true;
@@ -306,21 +305,20 @@ fn log_msg(msg: &str) {
                 .name("nx-log-writer".into())
                 .spawn(|| loop {
                     {
-                        let state = LOG_LOCK.lock().unwrap();
+                        let state = LOG_LOCK.lock_or_recover();
                         if state.pending.is_empty() {
-                            let _ = LOG_CV
-                                .wait_timeout(state, Duration::from_millis(250))
-                                .unwrap();
+                            let _ =
+                                LOG_CV.wait_timeout_or_recover(state, Duration::from_millis(250));
                         }
                     }
-                    let _w = WRITE_LOCK.lock().unwrap();
+                    let _w = WRITE_LOCK.lock_or_recover();
                     write_pending_locked();
                 });
         }
         now
     };
     if now {
-        let _w = WRITE_LOCK.lock().unwrap();
+        let _w = WRITE_LOCK.lock_or_recover();
         write_pending_locked();
     } else {
         LOG_CV.notify_one();
@@ -330,7 +328,7 @@ fn log_msg(msg: &str) {
 fn fatal_msg(msg: &str) -> ! {
     log_msg(&format!("FATAL: {msg}"));
     {
-        let _w = WRITE_LOCK.lock().unwrap();
+        let _w = WRITE_LOCK.lock_or_recover();
         write_pending_locked();
     }
     if !FATAL_SHOWN.swap(true, Ordering::SeqCst) {
@@ -513,7 +511,7 @@ fn hle_lookup_internal(name: &str) -> Option<HleFn> {
     if let Some((fn_ptr, _)) = libc_lookup(name) {
         return Some(fn_ptr);
     }
-    registry().lock().unwrap().get(name).copied()
+    registry().lock_or_recover().get(name).copied()
 }
 
 extern "C" fn missing_stub(c: *mut AcnhCpu) {
@@ -534,7 +532,7 @@ extern "C" fn missing_stub(c: *mut AcnhCpu) {
 fn hle_address_or_internal(name: &str, fallback: HleFn) -> u64 {
     let lay = layout();
     let max_thunks = (lay.thunk_size as usize) / 16;
-    let mut table = thunks().lock().unwrap();
+    let mut table = thunks().lock_or_recover();
     if let Some(&addr) = table.by_name.get(name) {
         return addr;
     }
@@ -569,8 +567,7 @@ pub unsafe extern "C" fn acnh_loader_set_host(h: *const AcnhLoaderHost) {
     let val = unsafe { *h };
     *HOST
         .get_or_init(|| Mutex::new(AcnhLoaderHost::default()))
-        .lock()
-        .unwrap() = val;
+        .lock_or_recover() = val;
 }
 
 /// # Safety
@@ -582,7 +579,7 @@ pub unsafe extern "C" fn acnh_loader_set_layout(lay: *const AcnhLoaderLayout) {
     }
     // SAFETY: Caller passes a valid `AcnhLoaderLayout` pointer.
     let val = unsafe { *lay };
-    *LAYOUT.get_or_init(|| Mutex::new(val)).lock().unwrap() = val;
+    *LAYOUT.get_or_init(|| Mutex::new(val)).lock_or_recover() = val;
 }
 
 #[no_mangle]
@@ -605,13 +602,13 @@ pub extern "C" fn acnh_loader_log(msg: *const c_char) {
 
 #[no_mangle]
 pub extern "C" fn acnh_loader_log_flush() {
-    let _w = WRITE_LOCK.lock().unwrap();
+    let _w = WRITE_LOCK.lock_or_recover();
     write_pending_locked();
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_loader_log_file_path(out: *mut c_char, cap: usize) -> usize {
-    let state = LOG_LOCK.lock().unwrap();
+    let state = LOG_LOCK.lock_or_recover();
     copy_str_to_buf(&state.path, out, cap)
 }
 
@@ -630,7 +627,7 @@ pub extern "C" fn acnh_loader_register_hle(
     };
     let s = cstr_or_empty(name);
     if !s.is_empty() {
-        registry().lock().unwrap().insert(s.to_owned(), fp);
+        registry().lock_or_recover().insert(s.to_owned(), fp);
     }
 }
 
@@ -665,14 +662,14 @@ pub extern "C" fn acnh_loader_register_hook(
     fn_ptr: Option<extern "C" fn(*mut AcnhCpu)>,
 ) {
     if let Some(fp) = fn_ptr {
-        hooks().lock().unwrap().insert(offset, fp);
+        hooks().lock_or_recover().insert(offset, fp);
     }
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_loader_hook(c: *mut AcnhCpu, pc: u64) {
     let off = pc.wrapping_sub(layout().module_base);
-    let fn_opt = hooks().lock().unwrap().get(&off).copied();
+    let fn_opt = hooks().lock_or_recover().get(&off).copied();
     if let Some(fp) = fn_opt {
         fp(c);
     } else {
@@ -701,8 +698,7 @@ pub unsafe extern "C" fn acnh_loader_register_variant(
     // SAFETY: `words` holds `2 * count` u32s (`(offset, word)` pairs).
     let slice = unsafe { std::slice::from_raw_parts(words, count * 2) };
     variants()
-        .lock()
-        .unwrap()
+        .lock_or_recover()
         .insert(name.to_owned(), slice.to_vec());
 }
 

@@ -5,7 +5,7 @@
 // authenticated resumable transfer: 546-1136). See NOTICE for the MIT notice.
 //! The build hub on the home network (SPEC.md M11; docs/adr/0004-build-hubs.md): find a hub,
 //! pair with it once, and transfer player bundles or prepared Android data. The `hub` feature
-//! enables both protocols. TCP checks that addresses are on the home network.
+//! enables both protocols. TCP checks that addresses are on the home network or the owner's tailnet.
 
 use crate::bundle::{self, Bundle, BundleFile};
 use crate::error::{Error, Result};
@@ -188,8 +188,10 @@ impl Write for MemoryTransport {
 
 impl Transport for MemoryTransport {}
 
-/// True for loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, IPv6 loopback, fc00::/7 and
-/// fe80::/10; false for anything else. Every connection checks it first.
+/// True for loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 (the CGNAT range every
+/// tailnet address is in), IPv6 loopback, fc00::/7 (a tailnet's IPv6 addresses, fd7a:115c:a1e0::/48,
+/// are in it) and fe80::/10; false for anything else. The hub works by address, never by name, so a
+/// MagicDNS name is resolved by the caller before this check. Every connection checks it first.
 pub fn is_home_network(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(addr) => {
@@ -199,6 +201,7 @@ pub fn is_home_network(addr: IpAddr) -> bool {
                 || (octets[0] == 172 && (16..=31).contains(&octets[1]))
                 || (octets[0] == 192 && octets[1] == 168)
                 || (octets[0] == 169 && octets[1] == 254)
+                || (octets[0] == 100 && octets[1] & 0xc0 == 0x40)
         }
         IpAddr::V6(addr) => {
             let octets = addr.octets();
@@ -817,12 +820,13 @@ mod service;
 pub use host::{local_home_address, HostConfig, HostStatus, HubHost};
 pub use prepared::{
     lock_install_and_sweep, pull_prepared, pull_prepared_app, pull_prepared_app_with,
-    serve_prepared,
+    pull_prepared_desktop, serve_prepared,
 };
 pub use publish::{publish_build, resume_dir};
 pub use service::{
-    pair_hub, pull_hub, pull_hub_prepared, pull_hub_prepared_app, pull_hub_prepared_app_with,
-    read_fleet, report_hub, report_hub_build, serve_request,
+    pair_hub, prepared_root, pull_hub, pull_hub_prepared, pull_hub_prepared_app,
+    pull_hub_prepared_app_with, pull_hub_prepared_desktop, read_fleet, report_hub,
+    report_hub_build, serve_request,
 };
 
 // Reject traversal, Windows aliases, duplicate names, file/directory collisions and our

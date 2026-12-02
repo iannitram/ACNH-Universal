@@ -11,8 +11,8 @@ const REGCACHE_SWITCHES: [&str; 4] = [
     "NX_REGCACHE_V",
 ];
 
-/// A build version that moves with the code: the engine's version (fixed at 0.0.0 in the
-/// workspace) plus a fingerprint of this crate's source. It is the version term in the
+/// A build version that moves with the code: the engine's version (the workspace
+/// version) plus a fingerprint of this crate's source. It is the version term in the
 /// `romfs.pak`, `spirv.pak` and shaders keys.
 pub(super) fn build_version() -> String {
     format!(

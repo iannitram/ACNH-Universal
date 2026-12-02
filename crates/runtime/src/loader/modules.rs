@@ -1,6 +1,7 @@
 //! Module loading and linking, the module initializers and the boot sequence (`main.cpp`).
 
 use super::*;
+use crate::sync::LockExt;
 
 // ---- Module loading & linking ------------------------------------------------------------------
 
@@ -12,12 +13,12 @@ pub(super) fn put_env(name: &str, value: &str) {
 }
 
 pub(super) fn find_symbol_internal(name: &str) -> u64 {
-    exports().lock().unwrap().get(name).copied().unwrap_or(0)
+    exports().lock_or_recover().get(name).copied().unwrap_or(0)
 }
 
 pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &str, dynamic: bool) {
     let mut variant_on = std::env::var("NX_SPEEDFIX").as_deref() == Ok("1");
-    let has_main_variant = variants().lock().unwrap().contains_key("main");
+    let has_main_variant = variants().lock_or_recover().contains_key("main");
     if variant_on && !has_main_variant {
         log_msg("loader: frame rate 60 asked, but this game's code has no SpeedFix: 30 fps");
         variant_on = false;
@@ -76,7 +77,7 @@ pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &s
         if f.read_exact(dst).is_err() {
             fatal_msg(&format!("{path}: expected {image:x} bytes"));
         }
-        if let Some(words) = variants().lock().unwrap().get(mod_name).cloned() {
+        if let Some(words) = variants().lock_or_recover().get(mod_name).cloned() {
             let count = words.len() / 2;
             if variant_on && words_on {
                 for &[off, word] in words.as_chunks::<2>().0 {
@@ -100,14 +101,14 @@ pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &s
             vm_set(mi.base + mi.data, size - mi.data, K_MEM_CODE_DATA, 3);
         }
 
-        modules().lock().unwrap().push(AcnhLoadedModule {
+        modules().lock_or_recover().push(AcnhLoadedModule {
             info: mi_ptr,
             base: mi.base,
             size,
         });
 
         {
-            let mut fd = FAST_DISPATCH.lock().unwrap();
+            let mut fd = FAST_DISPATCH.lock_or_recover();
             if dynamic && fd.anchor == 0 && mi.func_count > 0 && !mi.funcs.is_null() {
                 // SAFETY: `mi.funcs` has at least one entry.
                 let first = unsafe { (*mi.funcs).fn_ptr };
@@ -150,7 +151,7 @@ pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &s
             unsafe { std::slice::from_raw_parts(mi.symbols, mi.symbol_count) }
         };
         {
-            let mut exp = exports().lock().unwrap();
+            let mut exp = exports().lock_or_recover();
             for s in syms {
                 if s.imported != 0 || s.bind == 0 {
                     continue;
@@ -178,7 +179,7 @@ pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &s
     let mut hle = 0usize;
     let mut missing = 0usize;
     let mut linked = 0usize;
-    let loaded = modules().lock().unwrap().clone();
+    let loaded = modules().lock_or_recover().clone();
     for lm in loaded {
         // SAFETY: `lm.info` points to static `AcnhModuleInfo`.
         let mi = unsafe { &*lm.info };

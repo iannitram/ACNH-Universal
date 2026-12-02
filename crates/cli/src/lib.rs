@@ -39,7 +39,7 @@ use acnh_core::gamefolder;
 use acnh_core::hub;
 use acnh_core::launch::{self, Game, Keep, Relay, Sync};
 use acnh_core::platform::{AppDirs, Os, Vars};
-use acnh_core::prepare::{self, Request};
+use acnh_core::prepare;
 use acnh_core::profile;
 use acnh_core::savecard;
 use acnh_core::saves;
@@ -62,9 +62,9 @@ cloud-upload --os linux --install <folder> --prepared <folder> --build-id <id> -
 manifest --out <game folder> --build-id <id> --abi <abi> (writes manifest.json: every file's path, size and SHA-256)\n\
 exit codes: play 3 conflict, 4 held, 5 relay unreachable, 6 push conflict after the game ran; the game's own failure is 1\n\
 hub publish --out <builds> --version <game version> [--target <os>] [--install <folder>] [--commit <id>]\n\
-hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] [--prepared <data>] (--pair shows a generated six-digit code)\n\
+hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] [--prepared <data>; Linux and Windows data in <data>/linux and <data>/windows] (--pair shows a generated six-digit code)\n\
 hub pair --address <ip:port> --name <device> --peer <hub> [--target <os>]\n\
-hub pull --address <ip:port> --name <device> --peer <hub> [--target <os>] [--prepared <private-data-root>]\n\
+hub pull --address <ip:port> --name <device> --peer <hub> [--target <os>] [--prepared <private-data-root> | --with-prepared (Linux, Windows: also install the prepared game)]\n\
 hub report --address <ip:port> --name <device> --peer <hub> --target <os> --version <version> --build-id <id> --last-sync <seconds> --free <bytes>";
 const NAME: &str = "Animal Crossing: New Horizons";
 
@@ -84,6 +84,7 @@ struct Options {
     hub: Option<String>,
     prepared: Option<PathBuf>,
     pair: bool,
+    with_prepared: bool,
     version: Option<String>,
     commit: Option<String>,
     build_id: Option<String>,
@@ -163,6 +164,10 @@ fn parse(args: &[String]) -> std::result::Result<Options, String> {
             }
             "--pair" if inline.is_none() => {
                 options.pair = true;
+                index += 1;
+            }
+            "--with-prepared" if inline.is_none() => {
+                options.with_prepared = true;
                 index += 1;
             }
             "--game" | "--target" | "--out" | "--profile" | "--address" | "--name" | "--peer"
@@ -369,62 +374,28 @@ fn build(options: &Options) -> Result<i32> {
         .out
         .clone()
         .unwrap_or_else(|| default_build_out(&vars));
-    let config_path = AppDirs::new(&vars).data_root().join("config.ini");
-    let config = match std::fs::read_to_string(&config_path) {
-        Ok(text) => acnh_core::config::Config::parse(&text)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
-        Err(error) => {
-            return Err(Error::Io(format!(
-                "cannot read {}: {error}",
-                config_path.display()
-            )))
-        }
-    };
-    let delivery = match prepare::delivery_subfolder(target) {
-        Some(subfolder @ ("ios" | "mac" | "android")) => {
-            let launcher =
-                match std::fs::read_to_string(AppDirs::new(&vars).config.join("launcher.ini")) {
-                    Ok(text) => acnh_core::config::Config::parse(&text)?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        Default::default()
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-            Some(prepare::delivery_folder(&launcher, &vars.home, subfolder))
-        }
-        _ => None,
-    };
-    let request = Request {
-        game: gamefolder::check(game)?,
-        out,
+    let dirs = AppDirs::new(&vars);
+    let request = prepare::local_request(
+        &dirs,
+        &vars.home,
+        gamefolder::check(game)?,
         target,
-        jobs: 0,
-        source: None,
-        fan_mods: prepare::FanMods {
-            ptbr: config.enabled("mods.ptbr"),
-            speedfix: config.enabled("mods.speedfix"),
-        },
-        delivery,
-        install: (target == Os::Mac).then(|| AppDirs::new(&vars).install()),
-    };
+        out,
+        true,
+    )?;
     let (out, warnings) =
         prepare::prepare_with_warnings(&request, &mut |stage| println!("== {}", stage.key()))?;
     for warning in warnings {
         eprintln!("warning: {warning}");
     }
-    if matches!(target, Os::Ios | Os::Mac) {
-        // The one contained app is the `.ipa` or `.zip` in Dropbox (the Mac's app was
-        // assembled in the install folder on the way): nothing to assemble here.
-        println!("built {} for {}", out.display(), target.key());
-        return Ok(0);
-    }
     println!("built {} for {}", out.display(), target.key());
     // The bare player becomes a self-contained one in the install folder (on the Mac, the
-    // one contained app).
-    let vars = Vars::from_lookup(Os::current(), |name| std::env::var(name).ok())?;
-    let install = AppDirs::new(&vars).install();
-    let player = prepare::assemble(target, &out.join("build"), &install)?;
-    println!("assembled {}", player.display());
+    // one contained app, already in Dropbox), as the launcher's own build does.
+    let launcher = prepare::read_settings(&dirs.config.join("launcher.ini"))?;
+    if let Some(player) = prepare::finish_local_build(&dirs, &vars.home, &launcher, target, &out)? {
+        println!("assembled {}", player.display());
+    }
+    prepare::save_game_folder(&dirs, &request.game.root)?;
     Ok(0)
 }
 
@@ -900,9 +871,9 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     match options.hub_action.as_deref() {
         Some("serve") => {
             let role = acnh_core::recipe::hub_by_key(required(&options.hub, "--hub")?)?;
-            if options.prepared.is_some() && role != acnh_core::recipe::Hub::StrixHalo {
+            if options.prepared.is_some() && role == acnh_core::recipe::Hub::Mac {
                 return Err(Error::Hub(
-                    "prepared Android data requires the Strix Halo hub".into(),
+                    "prepared data requires the Strix Halo or desktop hub".into(),
                 ));
             }
             let builds = options
@@ -949,6 +920,11 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
         Some("pull") => {
             let peer = required(&options.peer, "--peer")?;
             let target = target(options)?;
+            if options.with_prepared && !matches!(target, Os::Linux | Os::Windows) {
+                return Err(Error::Hub(
+                    "--with-prepared is for Linux and Windows pulls".into(),
+                ));
+            }
             if let Some(root) = &options.prepared {
                 hub::pull_hub_prepared(addr, &dirs, name, peer, target, root)?;
                 println!("Prepared data installed");
@@ -964,6 +940,11 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                 hub::report_hub_build(addr, &dirs, name, peer, &bundle)
                     .map_err(|_| Error::Hub("build installed, but fleet report failed".into()))?;
                 println!("Build installed");
+                if options.with_prepared {
+                    // The player is in place; the prepared game goes beside it.
+                    hub::pull_hub_prepared_desktop(addr, &dirs, name, peer, target, u64::MAX)?;
+                    println!("Prepared data installed");
+                }
             }
             Ok(0)
         }

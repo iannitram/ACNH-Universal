@@ -1,5 +1,5 @@
 //! Fingerprint of this crate's own source: the build version in the `romfs.pak`, `spirv.pak`
-//! and shaders keys, which the workspace version (fixed at 0.0.0) cannot be.
+//! and shaders keys, which the workspace version (set by hand, once per release) cannot be.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};

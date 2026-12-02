@@ -1,6 +1,7 @@
 //! Indirect-call dispatch, the fast call cache and the HLE thunks.
 
 use super::*;
+use crate::sync::LockExt;
 
 // ---- Dispatch & fast call cache ----------------------------------------------------------------
 
@@ -91,7 +92,7 @@ pub(super) fn fast_lookup(m: &FastModule, off: u64) -> Option<HleFn> {
 }
 
 pub(super) fn module_at_internal(addr: u64) -> Option<AcnhLoadedModule> {
-    let mods = modules().lock().unwrap();
+    let mods = modules().lock_or_recover();
     mods.iter()
         .find(|m| addr.wrapping_sub(m.base) < m.size)
         .copied()
@@ -102,7 +103,7 @@ pub(super) fn describe_internal(addr: u64) -> String {
     let thunk_off = addr.wrapping_sub(lay.thunk_base);
     if thunk_off < lay.thunk_size {
         let idx = (thunk_off / 16) as usize;
-        let table = thunks().lock().unwrap();
+        let table = thunks().lock_or_recover();
         let name = table
             .list
             .get(idx)
@@ -161,8 +162,8 @@ pub fn hle_vtable_override_name(name: &str) -> bool {
 }
 
 pub(super) fn register_hle_call_overrides() {
-    let mods = modules().lock().unwrap().clone();
-    let mut ov = hle_call_overrides().lock().unwrap();
+    let mods = modules().lock_or_recover().clone();
+    let mut ov = hle_call_overrides().lock_or_recover();
     ov.clear();
     let mut n = 0usize;
     for lm in mods {
@@ -216,12 +217,12 @@ pub(super) fn dump_regs_and_backtrace(c: *mut AcnhCpu) {
 
 #[inline(never)]
 pub(super) fn call_slow(c: *mut AcnhCpu, t: u64) {
-    if let Some(fn_ptr) = hle_call_overrides().lock().unwrap().get(&t).copied() {
+    if let Some(fn_ptr) = hle_call_overrides().lock_or_recover().get(&t).copied() {
         fn_ptr(c);
         return;
     }
     {
-        let fd = FAST_DISPATCH.lock().unwrap();
+        let fd = FAST_DISPATCH.lock_or_recover();
         for k in 0..fd.count {
             if let Some(m) = &fd.modules[k] {
                 let off = t.wrapping_sub(m.base);
@@ -259,7 +260,7 @@ pub(super) fn call_slow(c: *mut AcnhCpu, t: u64) {
     if off < lay.thunk_size {
         let idx = (off / 16) as usize;
         let thunk_info = {
-            let table = thunks().lock().unwrap();
+            let table = thunks().lock_or_recover();
             table.list.get(idx).map(|th| {
                 (
                     th.fn_ptr,
