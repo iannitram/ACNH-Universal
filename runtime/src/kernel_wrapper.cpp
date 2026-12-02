@@ -31,13 +31,29 @@ void cpu_profile_register(const char* name);  // cpu_profile.cpp
 
 namespace kstate {
 std::recursive_mutex g_k;
-std::unordered_map<uint32_t, std::shared_ptr<KObject>> g_handles;
 thread_local KThread* t_self = nullptr;
 }  // namespace kstate
 
 namespace {
 
+// Guards the lifetime of every box Rust holds in its handle table, so a shared_ptr copy in
+// handle_get cannot race the deleter Rust calls from close_handle.
 std::mutex g_obj_lock;
+
+std::shared_ptr<KObject>* box_object(std::shared_ptr<KObject> o) {
+    return new std::shared_ptr<KObject>(std::move(o));
+}
+
+std::shared_ptr<KObject> unbox_object(void* p) {
+    if (!p) return nullptr;
+    return *reinterpret_cast<std::shared_ptr<KObject>*>(p);
+}
+
+void host_object_release(void* p) {
+    if (!p) return;
+    std::lock_guard lk(g_obj_lock);
+    delete reinterpret_cast<std::shared_ptr<KObject>*>(p);
+}
 
 std::unordered_map<std::string, ServiceFactory>& factories() {
     static std::unordered_map<std::string, ServiceFactory> f;
@@ -180,14 +196,14 @@ void host_obj_consume(uint32_t handle) {
 uint32_t host_event_signal(uint32_t handle) {
     auto e = std::dynamic_pointer_cast<KEvent>(handle_get(handle));
     if (!e) return 0xE401;
-    e->state->signaled = true;
+    e->state->signaled.store(true);
     return 0;
 }
 uint32_t host_event_clear(uint32_t handle, bool reset_signal) {
     auto e = std::dynamic_pointer_cast<KEvent>(handle_get(handle));
     if (!e) return 0xE401;
-    uint32_t rc = (reset_signal && !e->state->signaled) ? 0xFA01 : 0;
-    e->state->signaled = false;
+    uint32_t rc = (reset_signal && !e->state->signaled.load()) ? 0xFA01 : 0;
+    e->state->signaled.store(false);
     return rc;
 }
 void host_on_thread_created(uint32_t handle, uint64_t id, uint64_t entry, uint64_t tls, int32_t prio, int32_t core) {
@@ -199,8 +215,7 @@ void host_on_thread_created(uint32_t handle, uint64_t id, uint64_t entry, uint64
     t->tls = tls;
     t->prio = prio;
     t->core = core;
-    std::lock_guard lk(g_obj_lock);
-    kstate::g_handles[handle] = t;
+    acnh_kernel_set_host_object(handle, box_object(t));
     if (id == 0x50 && !kstate::t_self) {
         t->started = true;
         kstate::t_self = t.get();
@@ -216,20 +231,14 @@ void host_on_event_created(uint32_t w_handle, uint32_t r_handle) {
     auto w = std::make_shared<KEvent>();
     auto r = std::make_shared<KEvent>();
     w->state = r->state = st;
-    std::lock_guard lk(g_obj_lock);
-    kstate::g_handles[w_handle] = w;
-    kstate::g_handles[r_handle] = r;
+    acnh_kernel_set_host_object(w_handle, box_object(w));
+    acnh_kernel_set_host_object(r_handle, box_object(r));
 }
 void host_on_transfer_memory_created(uint32_t handle, uint64_t addr, uint64_t size) {
     auto tm = std::make_shared<KTransferMemory>();
     tm->addr = addr;
     tm->size = size;
-    std::lock_guard lk(g_obj_lock);
-    kstate::g_handles[handle] = tm;
-}
-void host_on_handle_close(uint32_t handle) {
-    std::lock_guard lk(g_obj_lock);
-    kstate::g_handles.erase(handle);
+    acnh_kernel_set_host_object(handle, box_object(tm));
 }
 
 uint64_t host_service_make(const char* name) {
@@ -348,7 +357,7 @@ void ensure_host() {
         host.on_thread_exited = host_on_thread_exited;
         host.on_event_created = host_on_event_created;
         host.on_transfer_memory_created = host_on_transfer_memory_created;
-        host.on_handle_close = host_on_handle_close;
+        host.host_object_release = host_object_release;
         host.service_make = host_service_make;
         host.service_name = host_service_name;
         host.service_dispatch = host_service_dispatch;
@@ -376,17 +385,13 @@ NX_HLE("_ZN2nn2os13GetSystemTickEv", hle_get_system_tick);
 
 uint32_t handle_add(std::shared_ptr<KObject> o) {
     ensure_host();
-    uint32_t h = acnh_kernel_alloc_handle();
-    std::lock_guard lk(g_obj_lock);
-    kstate::g_handles[h] = std::move(o);
-    return h;
+    return acnh_kernel_add_host_object(box_object(std::move(o)));
 }
 
 std::shared_ptr<KObject> handle_get(uint32_t h) {
     std::lock_guard lk(g_obj_lock);
     if (h == kstate::kPseudoCurrentThread && kstate::t_self) return kstate::t_self->self.lock();
-    auto it = kstate::g_handles.find(h);
-    return it == kstate::g_handles.end() ? nullptr : it->second;
+    return unbox_object(acnh_kernel_host_object(h));
 }
 
 void handle_close(uint32_t h) {

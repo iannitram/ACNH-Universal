@@ -41,7 +41,7 @@ bool g_tag_present_pending = false;
 void signal_state(const std::shared_ptr<EventState>& state) {
     if (!state) return;
     std::lock_guard lk(g_k);
-    state->signaled = true;
+    state->signaled.store(true);
     notify_all();
 }
 

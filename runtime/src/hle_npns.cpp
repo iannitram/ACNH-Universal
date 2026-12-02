@@ -226,7 +226,7 @@ void push(const char* type, const char* action, uint64_t target) {
     str("receiver_user_id"), u64(g_me);
     str("target_user_id"), u64(target);
     g_queue.emplace_back(std::move(m));
-    g_event->signaled = true;
+    g_event->signaled.store(true);
     log("npns: %s %s", type, action);
 }
 
@@ -276,12 +276,12 @@ uint32_t receive(IpcCtx& c) {
     const Buffer out = c.out_buf(0);
     std::lock_guard lk(g_mu);
     if (g_queue.empty()) {
-        g_event->signaled = false;
+        g_event->signaled.store(false);
         return kNothingToReceive;
     }
     const std::string json = std::move(g_queue.front());
     g_queue.pop_front();
-    if (g_queue.empty()) g_event->signaled = false;
+    if (g_queue.empty()) g_event->signaled.store(false);
     if (!out.addr || out.size < kRecordSize) {
         log("npns: receive buffer of %llu bytes, %zu expected", (unsigned long long)out.size, kRecordSize);
         return kNothingToReceive;
