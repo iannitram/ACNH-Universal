@@ -157,6 +157,14 @@ jobs:
         run: bash tests/package_source_test.sh
       - name: Build version comes from the workspace manifest
         run: bash tests/build_version_test.sh
+      - name: No predefined macro names as identifiers (#531)
+        # -std=gnu++20 predefines unix, linux and i386 as 1: a parameter with one of those names does not compile.
+        # String literals and // comments are skipped; __linux__ is not matched (underscores are word characters).
+        run: |
+          find runtime prepare -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.mm' -o -name '*.c' \) -print0 |
+            xargs -0 awk '{ line = $0; gsub(/"([^"\\]|\\.)*"/, "", line); sub(/\/\/.*/, "", line)
+              if (line ~ /(^|[^A-Za-z0-9_])(unix|linux|i386)([^A-Za-z0-9_]|$)/) { print FILENAME ":" FNR ": " $0; bad = 1 } }
+              END { exit bad }'
 
   boot-smoke:
     name: Boot smoke (Linux)
