@@ -26,6 +26,7 @@ pub mod glyphs;
 pub mod hub;
 pub mod launch;
 pub mod machine;
+pub mod maxwell;
 pub mod msg;
 pub mod nso;
 pub mod nso2bin;
