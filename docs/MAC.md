@@ -28,3 +28,24 @@ Saves, settings and logs live in `~/Library/Application Support`, not in the app
 is never written into the synced folder. Only the finished zip (or .ipa and game folder) is moved in, with one rename.
 A stage left by a killed run is cleared by the next run. When no such folder is on the delivery folder's volume, the
 scripts stage inside it, as before.
+
+## Testing input without a controller
+
+For tests only, the macOS player can attach a scripted virtual gamepad. Set `NX_TEST_VIRTUAL_PAD` to the path of a
+script file; with it unset the player does nothing differently, not even a log line. The file holds one step per line,
+`<ms> <step>` (milliseconds since the player started the script, non-decreasing), with `#` starting a comment:
+
+```
+0 attach
+100 down a
+200 axis leftx 20000
+300 up a
+400 detach
+500 attach
+```
+
+Steps are `attach`, `detach`, `down <button>`, `up <button>` and `axis <axis> <value>`; buttons are SDL3 gamepad names
+(`a b x y back guide start leftstick rightstick leftshoulder rightshoulder dpup dpdown dpleft dpright`), axes are
+`leftx lefty rightx righty lefttrigger righttrigger`, and axis values are -32768..32767. This drives SDL's gamepad
+path (SDL gamepad events into the player); it does not reach Apple's GameController framework, which still needs a
+real controller (#124).
