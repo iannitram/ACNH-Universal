@@ -167,6 +167,7 @@ public class GameDownload extends Service {
         synchronized (GameDownload.class) {
             if (!restart) {
                 stopping = false;
+                worker = null;  // done: a start from here on launches a fresh worker instead of waiting on this one
                 return false;
             }
             error = null;  // the stop's message is not this run's
@@ -310,14 +311,16 @@ public class GameDownload extends Service {
             } catch (Exception e) {
                 fail = e.getMessage() == null ? e.toString() : e.getMessage();
             }
-            // a fetch ended by stopWorker's cancelAll fails with a closed connection, not an interrupt
-            synchronized (GameDownload.class) { interrupted |= stopping; }
-            if (relaunched(ctx)) return;  // started again while it stopped: the new worker reports to the new sink
-            error = fail;
-            finished = fail == null;
-            running = false;
-            releaseWake();
-            ProgressSink sink = activeSink;
+            ProgressSink sink;
+            synchronized (GameDownload.class) {  // so this state never lands on a run a later start launched
+                interrupted |= stopping;  // a fetch ended by stopWorker's cancelAll fails with a closed connection
+                if (relaunched(ctx)) return;  // started again while it stopped: the new worker reports to the new sink
+                error = fail;
+                finished = fail == null;
+                running = false;
+                releaseWake();
+                sink = activeSink;
+            }
             if (sink != null) sink.onFinish(fail, interrupted);
         }
 
@@ -367,8 +370,10 @@ public class GameDownload extends Service {
             it.path = f.getString("path");
             it.size = f.getLong("size");
             it.sha = f.getString("sha256").toLowerCase(Locale.ROOT);
+            String segs = "/" + it.path + "/";  // "./user/x", "a//b": the same file under another name
             if (it.path.isEmpty() || it.path.startsWith("/") || it.path.contains("..") || it.path.contains("\\")
-                    || it.path.startsWith("manifest.json") || it.path.startsWith("user/"))
+                    || segs.contains("//") || segs.contains("/./")
+                    || it.path.startsWith("manifest.json") || it.path.startsWith("user/") || it.path.equals("user"))
                 throw new Fatal("A bad name in the game's file list: " + it.path);
             items.add(it);
         }
