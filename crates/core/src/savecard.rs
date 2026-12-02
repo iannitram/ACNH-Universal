@@ -209,7 +209,7 @@ fn parsed_unix(stamp: &str) -> Option<u64> {
 fn unix_from_civil(year: i64, month: u32, day: u32, hour: i64, minute: i64, second: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = (if y >= 0 { y } else { y - 399 }) / 400;
-    let yoe = (y - era * 400) as i64;
+    let yoe = y - era * 400;
     let mp = if month > 2 { month - 3 } else { month + 9 } as i64;
     let doy = (153 * mp + 2) / 5 + day as i64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;

@@ -1786,12 +1786,24 @@ mod tests {
         assert_eq!(vm.take_request(), None);
         let view = vm.view();
         let (this, relay) = view.chooser.expect("both cards are shown");
-        assert_eq!(this.saved, savecard::side_by_side(&this_card)[0]);
-        assert_eq!(this.played, savecard::side_by_side(&this_card)[1]);
+        assert_eq!(
+            this.saved,
+            savecard::side_by_side_with(&this_card, &|_| 0)[0]
+        );
+        assert_eq!(
+            this.played,
+            savecard::side_by_side_with(&this_card, &|_| 0)[1]
+        );
         assert_eq!(this.version, "Version 3.0.2");
         assert_eq!(this.badges, "");
-        assert_eq!(relay.saved, savecard::side_by_side(&relay_card)[0]);
-        assert_eq!(relay.played, savecard::side_by_side(&relay_card)[1]);
+        assert_eq!(
+            relay.saved,
+            savecard::side_by_side_with(&relay_card, &|_| 0)[0]
+        );
+        assert_eq!(
+            relay.played,
+            savecard::side_by_side_with(&relay_card, &|_| 0)[1]
+        );
         assert_eq!(relay.badges, "Newer, Longer play");
         assert_eq!(view.focus, FocusTarget::Keep(Side::Relay));
         assert_eq!(view.button, "");
