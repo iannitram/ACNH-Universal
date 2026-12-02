@@ -217,7 +217,7 @@ pub(super) fn short_build_version(base: &str, vcode: &str) -> Option<String> {
 
 /// The version the Apple packages are named with. In a git checkout (`root` has a `.git`)
 /// it is `tools/build_version.sh`'s, run there. A packaged source has no `.git` (the release
-/// makes it with `git archive`), so the script would print 0.0.0: the release writes the
+/// makes it with `git archive`), so the script would print a commit count of 0 and no sha: the release writes the
 /// script's output to `BUILD_VERSION` in the source instead, and that is read. When neither
 /// answers, the engine's own version.
 pub(super) fn package_version(root: &Path) -> String {
