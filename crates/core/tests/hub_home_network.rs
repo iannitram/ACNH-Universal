@@ -26,6 +26,28 @@ fn ipv4_private_ranges_are_home() {
 }
 
 #[test]
+fn tailnet_addresses_are_home() {
+    // 100.64.0.0/10 is the range a tailnet's IPv4 addresses come from (owner ruling on #358,
+    // 2026-12-01: "Yes. Home or tailnet"); its IPv6 prefix fd7a:115c:a1e0::/48 is in fc00::/7.
+    for s in [
+        "100.64.0.0",
+        "100.100.100.100",
+        "100.127.255.255",
+        "fd7a:115c:a1e0::1",
+        "fd7a:115c:a1e0:ab12:4843:cd96:6200:1",
+    ] {
+        assert!(is_home_network(ip(s)), "{s}");
+    }
+}
+
+#[test]
+fn just_outside_the_tailnet_range_is_not_home() {
+    for s in ["100.63.255.255", "100.128.0.0", "100.0.0.1", "101.64.0.0"] {
+        assert!(!is_home_network(ip(s)), "{s}");
+    }
+}
+
+#[test]
 fn ipv4_just_outside_the_ranges_is_not_home() {
     for s in [
         "0.0.0.0",

@@ -577,7 +577,7 @@ impl FirstRunVm {
                 self.pending_endpoint = Some(endpoint);
                 self.request(Request::Connect(endpoint));
             }
-            _ => self.message = "Enter a valid home-network IP and port.".into(),
+            _ => self.message = "Enter a valid home-network or tailnet IP and port.".into(),
         }
     }
 
