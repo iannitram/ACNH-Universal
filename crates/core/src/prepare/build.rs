@@ -182,6 +182,16 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
         }
     }
 
+    // The x86-64 level this computer's CPU runs (`5e42bb6`, `bb18f27`): CMake builds the
+    // player and the recompiled code at it, and the files beside the game folder say which
+    // one it was so the launcher and the player refuse one above the CPU's.
+    let host_level = level::host_level();
+    let x86_level = if host_level == level::NOT_X86 {
+        None
+    } else {
+        Some(level::build_level(host_level))
+    };
+
     let mut cmake_args = vec![
         "-S".to_owned(),
         ".".to_owned(),
@@ -195,6 +205,10 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
         format!("-DNX_VULKAN_INCLUDE={}", vkh.join("include").display()),
         format!("-DNX_GEN_DIR={}", req.out.join("gen").display()),
     ];
+    if let Some(x86_level) = x86_level {
+        let name = if x86_level == level::V2 { "v2" } else { "v3" };
+        cmake_args.push(format!("-DNX_X86_LEVEL={name}"));
+    }
 
     let env = if cfg!(windows) {
         cmake_args.push("-DCMAKE_C_COMPILER=clang-cl".to_owned());
@@ -249,5 +263,10 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
         &[],
         None,
     )?;
+    // The level beside the game folder, written only once the build is in place: a folder
+    // that does not say it is x86-64-v3 (the highest), never a lower one (`bb18f27`).
+    if let Some(x86_level) = x86_level {
+        level::write_prepared_level(&req.out, x86_level, level::REVISION)?;
+    }
     Ok(())
 }

@@ -362,6 +362,9 @@ pub struct ContinuePageVm {
     request: Option<Request>,
     build_request: Request,
     build_configured: bool,
+    /// The line under the card while the build is missing: the "Prepare again" note for a
+    /// game folder built on a newer CPU (`a150deb`), else nothing.
+    build_note: Option<String>,
 }
 
 impl Default for ContinuePageVm {
@@ -412,6 +415,7 @@ impl ContinuePageVm {
             request: None,
             build_request: Request::Build,
             build_configured: false,
+            build_note: None,
         }
     }
 
@@ -479,11 +483,18 @@ impl ContinuePageVm {
     pub fn set_build_missing(&mut self, local: bool) {
         self.build_request = Request::Build;
         self.state = ContinueState::BuildMissing;
+        self.build_note = None;
         self.play_action = Some(if local {
             PlayAction::Prepare
         } else {
             PlayAction::Pull
         });
+    }
+
+    /// The note shown under the card while the build is missing: the "Prepare again" line
+    /// when the game folder was built on a newer CPU than this one (`a150deb`).
+    pub fn set_build_note(&mut self, note: impl Into<String>) {
+        self.build_note = Some(note.into());
     }
 
     pub fn begin_status(&mut self) -> bool {
@@ -1254,6 +1265,11 @@ impl ContinuePageVm {
         if let Some(toast) = &self.status_message {
             return toast.clone();
         }
+        if self.state == ContinueState::BuildMissing {
+            if let Some(note) = &self.build_note {
+                return note.clone();
+            }
+        }
         if let Some(conflict) = &self.conflict {
             let from = |side: Side| device_name(conflict.side_card(side));
             return match &conflict.phase {
@@ -1699,6 +1715,19 @@ mod tests {
         vm.on_play_event(PlayEvent::Updated(Ok(())));
         assert_eq!(vm.state(), &ContinueState::Ready);
         assert!(vm.view().message.contains("ios is not supported"));
+    }
+
+    #[test]
+    fn a_build_from_a_newer_cpu_asks_for_prepare_again_on_the_page() {
+        let mut vm = ContinuePageVm::default();
+        vm.set_build_missing(true);
+        vm.set_build_note(acnh_core::prepare::PREPARE_AGAIN);
+        assert_eq!(vm.state(), &ContinueState::BuildMissing);
+        assert_eq!(vm.view().button, "Prepare");
+        assert!(vm.view().message.contains("Prepare again"));
+        // Preparing (or any later build-missing state without a note) does not keep it.
+        vm.set_build_missing(true);
+        assert_eq!(vm.view().message, "");
     }
 
     #[test]
