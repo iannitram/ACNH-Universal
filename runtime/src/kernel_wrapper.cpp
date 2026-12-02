@@ -26,6 +26,7 @@
 namespace nx {
 
 static_assert(sizeof(AcnhCpu) == sizeof(CPU), "AcnhCpu must match nx::CPU");
+static_assert(alignof(AcnhCpu) >= alignof(CPU), "AcnhCpu must be at least as aligned as nx::CPU");
 
 void cpu_profile_register(const char* name);  // cpu_profile.cpp
 
