@@ -60,7 +60,6 @@ Each of these stops work until I answer. The issue holds the detail.
 | Do hubs serve game data to PCs (M11 as written), or only the player? | First run cannot finish on a pull-only PC; the draft PR serves it to my paired PCs (SPEC change included) | #358 |
 | Which Adreno device is the 1.0 Android device, or does M9 change? | Every Android result is from the Mali Pixel Fold | #370 |
 | Where does the one Android signing key live? | Each checkout signs with its own; an APK from another machine cannot update the app | #366 |
-| How does the SpeedFix patch (CC BY-NC 4.0) ship, and what must `NOTICE` carry? | It is tracked in this public MIT repo and built into my apps | #329 |
 | Do upstream's online services (`nextendo`, `hle_ssl`, `hle_hostnet`) stay on in our builds? | Online play is a Won't for 1.0; they came in with the sync | #352 |
 | One recompiler or two after 1.0 | The on-phone Prepare still uses upstream's C++ recompiler | #351 |
 
@@ -79,7 +78,7 @@ Work is in three bands. Inside a band, anything not blocked can be taken.
 | #326 | 0.08 | The game-data check's gaps (M14) | merged (PR #404) |
 | #328 | 0.10 | Pin the Rust toolchain, save-relay's revision, actions and downloads | merged (PR #413) |
 | #327 | 0.09 | Delete dead scripts, headers and workflow | merged (PR #406) |
-| #329 | 0.11 | Licences and `NOTICE` | PR #416 merged (Refs); the SpeedFix ruling is mine |
+| #329 | 0.11 | Licences and `NOTICE` | PR #416 merged (Refs); this PR finishes it (the SpeedFix ruling: stay in repo + NOTICE) |
 
 ### Band 2: fix what blocks each device run
 
@@ -159,6 +158,7 @@ The "Merged" column is what merged on 2026-11-26; only the Mac's first pull (#42
 - owner's answer 2026-11-23, in the Mac session, asked which Dropbox access the in-app download should use (with the note that the path in the Dropbox exception changes): "Reuse Save Relay's app". Here: 9.02b's Android download (#233) signs in to save-relay's Dropbox app, an App folder app, and reads only `Apps/save-relay/acnh-universal-game/android/` (the manifest and the prepared game's files, staged there by `tools/stage_dropbox_game.sh`); `SPEC.md`'s Dropbox exception names that folder. 8.03f (#231) does the same on the iPad.
 - owner's choice 2026-11-23, in the Mac session: Dropbox for the Android save sync. Here: 9.03 (#81) brings save-relay into the Android app with its Dropbox backend, through save-relay's own Android bindings (its C interface and JNI, and its Kotlin wrapper ported to Java), the same Dropbox app the download signs in to.
 - owner's question 2026-11-23, in the Mac session: "Can we try 60 on both platforms?" (Android and the iPad). Here: my own builds turn the SpeedFix on (`mods.speedfix`, the patch in `prepare/recomp/acnh/speedfix-3.0.3.pchtxt`). The 3.0.3 prepare with it is running on the Mac for the iPad, and the Android game library with it will be built on the Strix Halo tablet and staged to my Dropbox. The SpeedFix stays off by default with its own switch (M16), and 60 is not above 60 FPS (the Won'ts), so the spec stays approved.
+- owner ruling 2026-12-02: "Stay in repo + NOTICE": the SpeedFix files stay in the repository and are marked CC BY-NC 4.0 in `NOTICE`, in About and in a per-file header; releases are free and non-commercial (#329).
 
 Since these were written: the SPEC change of 2026-11-18 was approved the same day; the 3.0.3 prepare with the SpeedFix ran on the Mac and the Android game library was built on the Linux hub and staged (#264). My comment on #68 of 2026-11-18 ("the game folder lives in Dropbox, encrypted; keys stay on the device") is not yet a decision here: #321 asks me to make it one or withdraw it. The red `cpp-windows` job was accepted for the Apple merges in their merge commits; it was not an Apple fault and #322 (PR #372) made it green.
 

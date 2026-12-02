@@ -105,6 +105,26 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
         role: "Compression library the players link on desktop",
     },
     ProjectCredit {
+        name: "tmouh/acnh-60fps",
+        licence: "CC BY-NC 4.0",
+        role: "60 FPS SpeedFix patch (off by default)",
+    },
+    ProjectCredit {
+        name: "Mesa Turnip",
+        licence: "MIT",
+        role: "Vulkan driver for Adreno on Android",
+    },
+    ProjectCredit {
+        name: "zig",
+        licence: "MIT",
+        role: "Toolchain the Android app carries for the on-phone Prepare",
+    },
+    ProjectCredit {
+        name: "Ryujinx/Ryubing",
+        licence: "MIT",
+        role: "Shader translator behind the APK's shader tool",
+    },
+    ProjectCredit {
         name: "Rust crates",
         licence: "see licences/rust-crates.txt",
         role: "Libraries linked into the launcher and command line",
@@ -112,8 +132,7 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
 ];
 
 /// Slint attribution notice required by its royalty-free licence (ADR 0003).
-pub const SLINT_NOTICE: &str =
-    "GUI powered by Slint (https://slint.dev). Copyright © SixtyFPS GmbH. Licensed under the Slint Royalty-Free License.";
+pub const SLINT_NOTICE: &str = "GUI powered by Slint (https://slint.dev). Copyright © SixtyFPS GmbH. Licensed under the Slint Royalty-Free License.";
 
 /// Default embedded data for fixes of ours offered upstream.
 pub const DEFAULT_OFFERED_FIXES: &str = include_str!("offered_fixes.txt");
@@ -227,14 +246,16 @@ mod tests {
         // Upstream and copied projects credited
         assert_eq!(vm.upstream().name, "Nycolazs/ACNHRecomp");
         assert_eq!(vm.upstream().licence, "MIT");
-        assert!(vm
-            .credits()
-            .iter()
-            .any(|c| c.name == "iannitram/totk-universal"));
-        assert!(vm
-            .credits()
-            .iter()
-            .any(|c| c.name == "iannitram/save-relay"));
+        assert!(
+            vm.credits()
+                .iter()
+                .any(|c| c.name == "iannitram/totk-universal")
+        );
+        assert!(
+            vm.credits()
+                .iter()
+                .any(|c| c.name == "iannitram/save-relay")
+        );
         assert!(vm.credits().iter().any(|c| c.name == "slint-ui/slint"));
 
         // The shipped file has no entries until real upstream PRs exist.
