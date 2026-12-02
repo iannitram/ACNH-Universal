@@ -17,6 +17,18 @@ fn own_game(os: Os, launcher: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The packed game beside `launcher`, when it can be played: the Mac app's `game` folder,
+/// or Linux/Windows' `<folder>/game` holding `analysis/main.bin`.
+pub fn packed_game(os: Os, launcher: &Path) -> Option<PathBuf> {
+    match os {
+        Os::Mac => own_game(os, launcher).filter(|game| game.is_dir()),
+        Os::Linux | Os::Windows => {
+            own_game(os, launcher).filter(|game| game.join("analysis/main.bin").is_file())
+        }
+        _ => None,
+    }
+}
+
 /// Make the data root's logs folder where needed, then build the player's environment.
 /// `game_root` is the game folder the caller already settled on (the app's local prepare);
 /// `None` lets the launcher's own contained game stand in.
@@ -46,10 +58,12 @@ pub fn player_env(
             dirs.logs().join("nx.log").display().to_string(),
         ));
         if game_root.is_none() {
-            game_root = own_game(Os::Mac, launcher).filter(|game| game.is_dir());
+            game_root = packed_game(Os::Mac, launcher);
         }
-    } else if matches!(os, Os::Linux | Os::Windows) && game_root.is_none() {
-        game_root = own_game(os, launcher).filter(|game| game.join("analysis/main.bin").is_file());
+    } else if matches!(os, Os::Linux | Os::Windows) {
+        if let Some(packed) = packed_game(os, launcher) {
+            game_root = Some(packed);
+        }
     }
     if let Some(game_root) = game_root {
         env.push(("NX_GAME_ROOT".into(), game_root.display().to_string()));

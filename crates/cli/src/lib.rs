@@ -374,7 +374,7 @@ fn build(options: &Options) -> Result<i32> {
     let out = options
         .out
         .clone()
-        .unwrap_or_else(|| default_build_out(&vars));
+        .unwrap_or_else(|| default_build_out(Os::current(), &vars));
     let dirs = AppDirs::new(&vars);
     let request = prepare::local_request(
         &dirs,
@@ -401,8 +401,30 @@ fn build(options: &Options) -> Result<i32> {
 }
 
 /// Where `build` makes its output without `--out`: the data root's `prepared/` folder.
-fn default_build_out(vars: &Vars) -> PathBuf {
-    AppDirs::new(vars).data_root().join("prepared")
+fn default_build_out(os: Os, vars: &Vars) -> PathBuf {
+    AppDirs::for_os(os, vars).data_root().join("prepared")
+}
+
+/// The game folder `play` hands the player: the one `build` made (`default_build_out`), or
+/// the local prepare the app saved, when it holds `analysis/main.bin`. A packed
+/// `<folder>/game` keeps winning, as `player_env`'s order says.
+fn play_game_root(os: Os, vars: &Vars, dirs: &AppDirs, launcher: &Path) -> Option<PathBuf> {
+    if acnh_core::player_env::packed_game(os, launcher).is_some() {
+        return None;
+    }
+    [
+        default_build_out(os, vars),
+        prepare::prepared_folder(os, dirs),
+    ]
+    .into_iter()
+    .find(|folder| folder.join("analysis/main.bin").is_file())
+}
+
+/// The environment `play` starts the player with (`acnh_core::player_env`'s builder).
+pub fn play_env(os: Os, vars: &Vars, launcher: &Path) -> Result<Vec<(String, String)>> {
+    let dirs = AppDirs::for_os(os, vars);
+    let game_root = play_game_root(os, vars, &dirs, launcher);
+    acnh_core::player_env::player_env(os, &dirs, launcher, game_root)
 }
 
 fn play(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
@@ -446,7 +468,7 @@ fn play(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let save_dir = saves::save_dir(&root);
     let backups = saves::backups_dir(&root);
     // The one builder the app uses too (`acnh_core::player_env`).
-    let env = acnh_core::player_env::player_env(os, &dirs, &launcher, None)?;
+    let env = play_env(os, &vars, &launcher)?;
     let guard = Guard {
         inner: relay,
         keep: options.keep,
@@ -1044,8 +1066,11 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        let out = default_build_out(&vars);
-        assert!(out.starts_with(AppDirs::new(&vars).data_root()), "{out:?}");
+        let out = default_build_out(Os::current(), &vars);
+        assert!(
+            out.starts_with(AppDirs::for_os(Os::current(), &vars).data_root()),
+            "{out:?}"
+        );
         assert!(out.ends_with("prepared"));
         assert!(!out.starts_with(env!("CARGO_MANIFEST_DIR")));
     }
