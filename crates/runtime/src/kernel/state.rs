@@ -343,10 +343,18 @@ pub(crate) fn remove_thread(vec: &mut Vec<Arc<KThread>>, target: &Arc<KThread>) 
     vec.retain(|t| t.ptr_id() != id);
 }
 
+/// Blocks `t` until it is woken (true) or `timeout_ns` passes (false; negative waits for ever). The caller
+/// holds `KERNEL_LOCK`, which is released while waiting and taken again before returning.
+///
+/// A timeout counts only if nobody completed the wait meanwhile. A waker holds `KERNEL_LOCK`, so one can run
+/// after the deadline but before this thread has the lock back: it sets `wake` and, for a condition variable,
+/// has already put this thread's tag in the guest mutex word. Reporting a timeout then sends the guest back to
+/// lock a mutex it already owns, and it waits for itself for ever. So `wake` is read again with the lock held
+/// (fedebuonco/nxrt 2142862 found the same race in its kernel).
 pub(crate) fn block_thread(t: &Arc<KThread>, timeout_ns: i64) -> bool {
     DeferredWakeScope::flush();
     let depth = KERNEL_LOCK.unlock_all();
-    let ok = if timeout_ns < 0 {
+    let mut ok = if timeout_ns < 0 {
         let mut d = t.data.lock_or_recover();
         while !d.wake {
             d = t.cv.wait_or_recover(d);
@@ -370,6 +378,9 @@ pub(crate) fn block_thread(t: &Arc<KThread>, timeout_ns: i64) -> bool {
         d.wake
     };
     KERNEL_LOCK.relock_all(depth);
+    if !ok {
+        ok = t.data.lock_or_recover().wake;
+    }
     ok
 }
 

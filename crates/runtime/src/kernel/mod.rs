@@ -502,4 +502,43 @@ mod tests {
         assert_eq!(parsed.a[0].size, 0x100);
         assert_eq!(parsed.data_start, 12);
     }
+
+    /// A wake that lands after the deadline but before the kernel lock is back must not read as a timeout
+    /// (nxrt 2142862): the waker has already handed this thread the guest mutex.
+    #[test]
+    fn timed_wait_woken_after_the_deadline_is_a_wake() {
+        let t = KThread::new(0x1234, 1, 0, 0, 0, 0, 0, 0, 0);
+        t.data.lock().unwrap().wake = false;
+        let guard = KERNEL_LOCK.lock();
+        let waker = {
+            let t = Arc::clone(&t);
+            std::thread::spawn(move || {
+                // Takes the lock once the waiter has let it go inside block_thread, keeps it past the
+                // waiter's 20 ms deadline, then completes the wait.
+                let held = loop {
+                    if let Some(g) = KERNEL_LOCK.try_lock() {
+                        break g;
+                    }
+                    std::thread::yield_now();
+                };
+                std::thread::sleep(Duration::from_millis(100));
+                wake_thread(&t);
+                drop(held);
+            })
+        };
+        let woken = block_thread(&t, 20_000_000);
+        waker.join().unwrap();
+        drop(guard);
+        assert!(
+            woken,
+            "a wake that ran before the lock came back was reported as a timeout"
+        );
+    }
+
+    #[test]
+    fn timed_wait_with_no_waker_still_times_out() {
+        let t = KThread::new(0x1235, 2, 0, 0, 0, 0, 0, 0, 0);
+        let _guard = KERNEL_LOCK.lock();
+        assert!(!block_thread(&t, 10_000_000));
+    }
 }
