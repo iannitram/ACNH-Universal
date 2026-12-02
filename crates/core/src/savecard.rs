@@ -205,14 +205,26 @@ fn parsed_unix(stamp: &str) -> Option<u64> {
     let day = num(8, 10) as u32;
     let hour = num(11, 13);
     let minute = num(14, 16);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
-        return None;
-    }
     let second = if b.len() >= 19 && b[16] == b':' && digits(17, 19) {
         num(17, 19)
     } else {
         0
     };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=12).contains(&month)
+        || !(1..=month_days).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
     let unix = unix_from_civil(year, month, day, hour, minute, second);
     Some(unix.max(0) as u64)
 }

@@ -176,6 +176,14 @@ fn readable_stamp_with_local_offsets() {
         readable_stamp_with("2026-13-45T25:61Z", &|_| 3_600),
         "2026-13-45T25:61Z"
     );
+    for bad in [
+        "2026-02-30T10:00Z",
+        "2026-04-31T10:00Z",
+        "2025-02-29T12:00Z",
+        "2026-12-31T23:59:99Z",
+    ] {
+        assert_eq!(readable_stamp_with(bad, &|_| 3_600), bad);
+    }
     assert_eq!(
         acnh_core::savecard::readable_stamp("2026-13-45T25:61Z"),
         "2026-13-45 25:61 UTC"
