@@ -1,6 +1,7 @@
 //! Performance hints: ADPF, KGSL and the clock keeper (`perf_hint.cpp`).
 
 use super::*;
+use crate::sync::LockExt;
 
 // ---- Performance Hints / ADPF / Clock Keeper (`perf_hint.cpp`) ---------------------------------
 
@@ -41,7 +42,7 @@ pub(super) fn adpf_mu() -> &'static Mutex<AdpfState> {
 
 #[no_mangle]
 pub extern "C" fn acnh_platform_perf_hint_thread(tid: i32) {
-    let mut g = adpf_mu().lock().unwrap();
+    let mut g = adpf_mu().lock_or_recover();
     if g.tids.len() < 8 && !g.tids.contains(&tid) {
         g.tids.push(tid);
         g.dirty = true;
@@ -84,7 +85,7 @@ pub extern "C" fn acnh_platform_perf_hint_frame(ns: i64) {
         fixed
     };
 
-    let mut g = adpf_mu().lock().unwrap();
+    let mut g = adpf_mu().lock_or_recover();
     if g.dirty && !g.tids.is_empty() {
         if g.session != 0 {
             close(g.session as *mut c_void);
