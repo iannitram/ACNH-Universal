@@ -29,7 +29,7 @@ peer: skyline-emu/skyline | no licence file | Android Switch emulator: surfaces,
 peer: FluffyFishGames/ACNHDesignPatternEditor | GPL-3.0 | ACNH design-pattern data, a possible extra to sync (ideas only)
 peer: Norviah/animal-crossing | MIT | JSON database of ACNH items and villagers: Continue-screen metadata
 peer: FEX-Emu/FEX | MIT | x86-64 on ARM64; not needed here (the game code is recompiled to each CPU), kept for the shared Android notes
-peer: K11MCH1/libadrenotools | BSD-2-Clause | loads Turnip on Android
+peer: bylaws/libadrenotools | BSD-2-Clause | loads Turnip on Android (the repo named here first, K11MCH1/libadrenotools, does not exist; this is the canonical one the build pins)
 peer: slint-ui/slint | royalty-free licence (attribution) | the launcher UI
 peer: iannitram/save-relay | MIT | all save sync
 peer: iannitram/totk-universal | MIT | sibling: the same launcher, hubs, fleet, Steam and save-card modules in Rust, copied with credit
@@ -47,3 +47,5 @@ peer: gilrs (crate) | MIT or Apache-2.0 | gamepad input on desktop
 | `crates/runtime/src/kernel.rs` (yield back-off) | fedebuonco/nxrt c41d913 `runtime/yield_backoff.{c,h}` | Unlicense | header comment in kernel.rs (the C++ copy was removed in #327) |
 | crates/core atomic write | iannitram/craft-libs f3327e14ca55e6ff65ab82e629917b38a6590e3a crates/atomic | MIT OR Apache-2.0 | header comment in crates/core/src/platform.rs |
 | `runtime/src/nvn/nvn_zero_copy.cpp` (Mali off by default) | YousefMohsen0/ACNHRecomp dd72002a77e402fcf4877f8ff4bf7ac57a431fbc | MIT | header comment in nvn_zero_copy.cpp |
+| `third_party/patches/libadrenotools/0001-*.patch` | bylaws/libadrenotools pull 27, commit 2b227dd57b39e5ff29112e734ea05458b21161cf (Henrik Rydgard; open, unmerged) | BSD-2-Clause (Billy Laws) | patch header, `third_party/patches/libadrenotools/README.md` and `LICENSE.BSD-2-Clause`, `NOTICE` (#462) |
+| `third_party/patches/libadrenotools/0002-*.patch` | bylaws/liblinkernsbypass pull 6, head 6b3451824a4cc7a2859f3b2306661987d522c5e6 (Henrik Rydgard; open, unmerged) | BSD-2-Clause (Billy Laws) | same (#462) |

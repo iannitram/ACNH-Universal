@@ -219,7 +219,7 @@ Header drift (#402): `acnh_runtime.h` is generated into `OUT_DIR` on every build
 | `games/acnh/` | the per-game C++ the recompiled code links with, `versions.txt` | M1 |
 | `gen/` (made on a hub, never committed) | the recompiled game code | M1, M14 |
 
-The Android Vulkan driver choice lives in `platform_android_wrapper.cpp` (`load_vulkan`, `vulkan_preflight`): `NX_GPU_DRIVER`, else `video.gpu_driver` (auto, turnip, system, custom). On Adreno, auto loads the bundled Turnip through libadrenotools (the system driver on Adreno 8xx); any other GPU, and any failure, uses the device's own `libvulkan.so`. `vulkan_preflight` answers what the GPU lacks and `Home.java` says so before starting the game (#235).
+The Android Vulkan driver choice lives in `platform_android_wrapper.cpp` (`load_vulkan`, `vulkan_preflight`): `NX_GPU_DRIVER`, else `video.gpu_driver` (auto, turnip, system, custom). On Adreno, auto loads the bundled Turnip through libadrenotools (the system driver on Adreno 8xx; libadrenotools is built with two patches from other people's open pull requests, `third_party/patches/libadrenotools/`, applied by `tools/apply_adrenotools_patches.cmake` and checked by `tests/adrenotools_patches_test.sh` (#462): its linker hack no longer runs from a constructor at every launch); any other GPU, and any failure, uses the device's own `libvulkan.so`. `vulkan_preflight` answers what the GPU lacks and `Home.java` says so before starting the game (#235).
 
 ## Faces
 

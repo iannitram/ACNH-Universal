@@ -60,7 +60,9 @@ SOFTWARE.
 - `mbedTLS`: [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls), Apache-2.0 or GPL-2.0-or-later (dual-licensed;
   the Apache-2.0 text is shipped with the Android app); the network stack of the Nextendo Online player.
 - `libadrenotools`: [bylaws/libadrenotools](https://github.com/bylaws/libadrenotools), BSD-2-Clause; loads the
-  Turnip GPU driver on Android.
+  Turnip GPU driver on Android. Built with two open pull requests of other people's applied to it, copied unchanged with
+  their credit: bylaws/libadrenotools pull 27 and bylaws/liblinkernsbypass pull 6 (Henrik Rydgard), in
+  `third_party/patches/libadrenotools/` with the licence text (#462).
 - `MoltenVK`: [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK), Apache-2.0; Vulkan on Metal in the
   iOS player (tools/build_ios.sh).
 - `SDL3`: [libsdl-org/SDL](https://github.com/libsdl-org/SDL), Zlib; window, input and audio of the players.
