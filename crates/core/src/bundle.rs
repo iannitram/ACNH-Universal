@@ -311,6 +311,45 @@ pub fn recover_install(install_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Sets each bundled file's mode by its content: `0o700` when it starts with an ELF
+/// header, a Mach-O header (thin or fat/universal) or `#!`, `0o600` otherwise. Only the
+/// owner's bits are set. A file that is not a regular file (a symlink, say) is skipped.
+#[cfg(unix)]
+fn set_modes(staged: &Path, files: &[BundleFile]) -> Result<()> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn is_executable(header: &[u8; 4]) -> bool {
+        const MAGICS: [&[u8; 4]; 6] = [
+            b"\x7fELF",
+            b"\xfe\xed\xfa\xce",
+            b"\xfe\xed\xfa\xcf",
+            b"\xce\xfa\xed\xfe",
+            b"\xcf\xfa\xed\xfe",
+            b"\xca\xfe\xba\xbe",
+        ];
+        MAGICS.contains(&header) || header.starts_with(b"#!")
+    }
+
+    for file in files {
+        let path = staged.join(&file.path);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            continue;
+        }
+        let mut header = [0u8; 4];
+        let executable =
+            fs::File::open(&path)?.read_exact(&mut header).is_ok() && is_executable(&header);
+        let mode = if executable { 0o700 } else { 0o600 };
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_modes(_staged: &Path, _files: &[BundleFile]) -> Result<()> {
+    Ok(())
+}
+
 /// Installs a checked build: `verify(b, staged)` first (nothing changes if it fails); then
 /// recover an interrupted earlier install (`recover_install`), rename `install_dir` to
 /// `<install_dir>.old`, rename `staged` to `install_dir`, move each `DEVICE_OWNED` entry from
@@ -325,6 +364,7 @@ pub fn recover_install(install_dir: &Path) -> Result<()> {
 /// old install after the swap is not reported, and the next install removes it.
 pub fn install(b: &Bundle, staged: &Path, install_dir: &Path) -> Result<()> {
     verify(b, staged)?;
+    set_modes(staged, &b.files)?;
     recover_install(install_dir)?;
 
     if !install_dir.exists() {
