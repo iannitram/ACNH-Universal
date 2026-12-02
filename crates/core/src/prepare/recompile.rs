@@ -34,23 +34,23 @@ pub fn recomp_hash(_source: &Path) -> Result<String> {
 
 /// `recomp_hash` for a given emitter fingerprint and environment lookup.
 pub fn recomp_hash_with(fingerprint: &str, env: impl Fn(&str) -> Option<String>) -> String {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"rust-emitter:");
-    bytes.extend_from_slice(fingerprint.as_bytes());
-    bytes.extend_from_slice(b"\0");
+    let mut hasher = Sha256::new();
+    hasher.update(b"rust-emitter:");
+    hasher.update(fingerprint.as_bytes());
+    hasher.update(b"\0");
     for name in REGCACHE_SWITCHES {
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(b"=");
+        hasher.update(name.as_bytes());
+        hasher.update(b"=");
         match env(name) {
             Some(value) => {
-                bytes.extend_from_slice(b"1");
-                bytes.extend_from_slice(value.as_bytes());
+                hasher.update(b"1");
+                hasher.update(value.as_bytes());
             }
-            None => bytes.extend_from_slice(b"0"),
+            None => hasher.update(b"0"),
         }
-        bytes.extend_from_slice(b"\0");
+        hasher.update(b"\0");
     }
-    crate::fsutil::sha256_hex(&bytes)
+    format!("{:x}", hasher.finalize())
 }
 
 pub(super) fn default_jobs(requested: u32) -> u32 {

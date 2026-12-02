@@ -200,7 +200,7 @@ fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>)
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => {
-            return Err(hub_error("prepared folder is not a plain directory"));
+            return Err(hub_error("prepared folder is not a plain directory"))
         }
         Ok(_) => {}
     }
@@ -411,6 +411,7 @@ fn pull_verified_to_stage(
     for (i, entry) in manifest.files.iter().enumerate() {
         let path = file_path(stage_dir, &entry.path, true)?;
         let mut output = crate::platform::open_private_new(&path)?;
+        let mut hash = Sha256::new();
         let mut remaining = entry.size;
         let mut index = 0u64;
         while remaining > 0 {
@@ -423,12 +424,12 @@ fn pull_verified_to_stage(
                 return Err(hub_error("prepared chunk has wrong size"));
             }
             output.write_all(&bytes)?;
+            hash.update(&bytes);
             remaining -= len as u64;
             index += 1;
         }
         output.sync_all()?;
-        drop(output);
-        if crate::fsutil::size_and_sha256(&path)?.1 != entry.hash {
+        if format!("{:x}", hash.finalize()) != entry.hash {
             return Err(hub_error("prepared file failed verification"));
         }
     }

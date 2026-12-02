@@ -294,9 +294,7 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
     if !vkh.is_dir() {
         fetch_archive(
             stage,
-            &format!(
-                "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"
-            ),
+            &format!("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"),
             &vkh,
             true,
         )?;
@@ -347,9 +345,7 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
                 })?;
                 fetch_archive(
                     stage,
-                    &format!(
-                        "https://builds.dotnet.microsoft.com/dotnet/Sdk/{DOTNET}/dotnet-sdk-{DOTNET}-{rid}.{ext}"
-                    ),
+                    &format!("https://builds.dotnet.microsoft.com/dotnet/Sdk/{DOTNET}/dotnet-sdk-{DOTNET}-{rid}.{ext}"),
                     &dn,
                     false,
                 )?;
@@ -429,9 +425,7 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
 
 pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &Path) -> Result<()> {
     let stage = Stage::Tools;
-    let base = format!(
-        "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX"
-    );
+    let base = format!("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX");
     let nv = format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{DLSS}");
     let mut files = Vec::new();
     for h in [
@@ -493,9 +487,7 @@ pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &P
     if !llvm.join("bin/clang-cl.exe").exists() {
         fetch_archive(
             stage,
-            &format!(
-                "https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"
-            ),
+            &format!("https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"),
             &llvm,
             true,
         )?;
@@ -504,9 +496,7 @@ pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &P
     if !sdl.join("cmake").is_dir() {
         fetch_archive(
             stage,
-            &format!(
-                "https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"
-            ),
+            &format!("https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"),
             &sdl,
             true,
         )?;
@@ -700,14 +690,14 @@ fn tree_hash(dir: &Path) -> String {
     let mut files = Vec::new();
     walk(dir, dir, &mut files);
     files.sort();
-    let mut bytes = Vec::new();
+    let mut hasher = Sha256::new();
     for relative in files {
-        bytes.extend_from_slice(relative.to_string_lossy().replace('\\', "/").as_bytes());
-        bytes.extend_from_slice(b"\0");
-        bytes.extend_from_slice(&std::fs::read(dir.join(&relative)).unwrap_or_default());
-        bytes.extend_from_slice(b"\0");
+        hasher.update(relative.to_string_lossy().replace('\\', "/").as_bytes());
+        hasher.update(b"\0");
+        hasher.update(std::fs::read(dir.join(&relative)).unwrap_or_default());
+        hasher.update(b"\0");
     }
-    crate::fsutil::sha256_hex(&bytes)
+    format!("{:x}", hasher.finalize())
 }
 
 /// The pins the tools in `<root>/private` should carry now.
@@ -902,20 +892,12 @@ mod download_pin_tests {
     #[test]
     fn every_download_prepare_builds_has_a_recorded_checksum() {
         let mut urls = vec![
-            format!(
-                "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"
-            ),
+            format!("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"),
             format!("https://github.com/ocornut/imgui/archive/refs/tags/v{IMGUI}.tar.gz"),
             format!("https://codeberg.org/Software_arch/Ryubing/archive/{RYUBING}.tar.gz"),
-            format!(
-                "https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"
-            ),
-            format!(
-                "https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"
-            ),
-            format!(
-                "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX/api/include/ffx_api.h"
-            ),
+            format!("https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"),
+            format!("https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"),
+            format!("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX/api/include/ffx_api.h"),
             format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{DLSS}/LICENSE.txt"),
         ];
         for (rid, ext) in [

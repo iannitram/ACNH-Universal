@@ -109,14 +109,14 @@ pub(super) fn tree_key(root: &Path) -> Result<String> {
     let mut files = Vec::new();
     walk(root, root, &mut files)?;
     files.sort();
-    let mut bytes = Vec::new();
+    let mut hasher = Sha256::new();
     for (rel, key) in files {
-        bytes.extend_from_slice(rel.as_bytes());
-        bytes.extend_from_slice(b"\0");
-        bytes.extend_from_slice(key.as_bytes());
-        bytes.extend_from_slice(b"\0");
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(key.as_bytes());
+        hasher.update(b"\0");
     }
-    Ok(crate::fsutil::sha256_hex(&bytes))
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// Runs `work`, which writes `output`, unless `record` shows a finished run from these same
