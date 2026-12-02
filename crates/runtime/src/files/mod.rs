@@ -1123,6 +1123,7 @@ mod tests {
     #[test]
     fn mods_fetch_copies_speedfix_and_writes_marker() {
         let _g = test_guard();
+        let _crate_lock = crate::test_lock::lock();
         reset_state_for_test();
         let tmp = TempDir::new("modfetch");
         TEST_ROOT.with(|cell| *cell.borrow_mut() = tmp.path.clone());
