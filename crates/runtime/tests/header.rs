@@ -23,14 +23,17 @@ fn the_aligned_vector_register_type_is_a_complete_struct() {
 }
 
 /// Drift check (issue #402). The header is generated into `OUT_DIR` on every build and is not
-/// committed, so it cannot be stale against the Rust. What can drift is the C++ side: each
-/// wrapper in `runtime/src/*_wrapper.cpp` hand-declares the `acnh_*` functions it calls. Each
-/// such declaration must match the generated header (same name, return type and parameter types;
-/// parameter names are free). If this fails, a Rust signature changed: update the wrapper's
-/// declaration (or the Rust) so both say the same, then rerun `cargo test -p acnh-runtime --test
-/// header`.
+/// committed, so it cannot be stale against the Rust. What can drift is a C++ file that declares
+/// the `acnh_*` functions by hand instead of including the header. The `*_wrapper.cpp` files
+/// include `<acnh_runtime.h>`, so the C++ compiler checks every call there against the generated
+/// prototypes. The files under `runtime/src` that call `acnh_*` functions without including it
+/// (`appgame_ios.mm`, `hub_android.cpp`, `relay_android.cpp`, which only build for iOS or Android)
+/// keep their own `extern "C"` blocks, and this test holds each such declaration to the header:
+/// same name, return type and parameter types (parameter names are free). If it fails, a Rust
+/// signature changed: update that file's declaration (or the Rust) so both say the same, then
+/// rerun `cargo test -p acnh-runtime --test header`.
 #[test]
-fn the_wrappers_hand_declared_prototypes_match_the_generated_header() {
+fn hand_declared_prototypes_outside_the_wrappers_match_the_generated_header() {
     let header_path = std::path::Path::new(env!("OUT_DIR")).join("include/acnh_runtime.h");
     let header = std::fs::read_to_string(&header_path).unwrap();
     let generated = prototypes(&header);
@@ -40,18 +43,33 @@ fn the_wrappers_hand_declared_prototypes_match_the_generated_header() {
         generated.len()
     );
 
-    let wrappers = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/src");
+    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/src");
     let mut checked = 0;
+    let mut hand_declaring = 0;
     let mut problems = Vec::new();
-    let mut files: Vec<_> = std::fs::read_dir(&wrappers)
+    let mut files: Vec<_> = std::fs::read_dir(&sources)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.to_string_lossy().ends_with("_wrapper.cpp"))
+        .filter(|p| {
+            matches!(
+                p.extension().and_then(|e| e.to_str()),
+                Some("cpp" | "mm" | "h")
+            )
+        })
         .collect();
     files.sort();
     for file in files {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        for (symbol, sig) in prototypes(&std::fs::read_to_string(&file).unwrap()) {
+        let text = std::fs::read_to_string(&file).unwrap();
+        // A file that includes the generated header is compile-checked against it.
+        if text.contains("<acnh_runtime.h>") {
+            continue;
+        }
+        let declared = prototypes(&text);
+        if !declared.is_empty() {
+            hand_declaring += 1;
+        }
+        for (symbol, sig) in declared {
             checked += 1;
             match generated.iter().find(|(s, _)| *s == symbol) {
                 None => problems.push(format!("{name}: {symbol} is not in the generated header")),
@@ -62,10 +80,15 @@ fn the_wrappers_hand_declared_prototypes_match_the_generated_header() {
             }
         }
     }
-    assert!(checked > 100, "only {checked} wrapper prototypes found");
+    // appgame_ios.mm, hub_android.cpp and relay_android.cpp today. A parser that stops finding
+    // them would pass vacuously, so the count is pinned from below.
+    assert!(
+        hand_declaring >= 3 && checked >= 20,
+        "only {checked} hand-declared prototypes in {hand_declaring} files found"
+    );
     assert!(
         problems.is_empty(),
-        "the C++ wrappers drifted from the generated header:\n{}",
+        "hand-declared C++ prototypes drifted from the generated header:\n{}",
         problems.join("\n")
     );
 }

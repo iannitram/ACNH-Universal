@@ -44,6 +44,7 @@ jobs:
           submodules: false
       - run: bash tools/check_pins.sh
       - run: bash tests/check_pins_test.sh
+      - run: bash tests/user_facing_name_test.sh
 
   deny:
     name: Dependencies (cargo deny)
@@ -103,6 +104,11 @@ jobs:
           host=$(rustc -vV | sed -n 's/^host: //p')
           test -n "$(cargo tree --locked -e normal --target "$host" -p acnh-app -i save-relay)"
           test -n "$(cargo tree --locked -e normal --target "$host" -p acnh-cli -i save-relay)"
+      - name: Stage the Dropbox game folder (Linux and Android modes, a size and a hash)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p acnh-cli --bin acnh-universal
+          ACNH_UNIVERSAL_CLI="$PWD/target/debug/acnh-universal" bash tests/stage_dropbox_game_test.sh
       - name: Rust emitter matches Unicorn (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -389,8 +395,12 @@ jobs:
         run: |
           # layout_test links the Rust runtime since the Memory port (#59): build it and hand CMake the archive.
           cargo build --locked -p acnh-runtime --release
+          . tools/build_common.sh
+          inc=$(newest_runtime_header target/release/build)
+          [ -n "$inc" ] || { echo "acnh_runtime.h not found"; exit 1; }
           cmake -B build-layout -G Ninja -DNX_GAME=acnh -DNX_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
-            -DNX_RUNTIME_ARCHIVE="$PWD/target/release/libacnh_runtime.a"
+            -DNX_RUNTIME_ARCHIVE="$PWD/target/release/libacnh_runtime.a" \
+            -DNX_RUNTIME_INCLUDE="$PWD/$(dirname "$inc")"
           cmake --build build-layout --target layout_test desktop_layout_test touch_input_test
           ctest --test-dir build-layout -R 'compact_layout|desktop_layout|touch_input' --output-on-failure
       - name: Player (Mac, arm64, Homebrew SDL3 and MoltenVK path)
@@ -449,7 +459,9 @@ jobs:
       - name: Package the Mac app (fake app, empty decoys)
         run: bash tests/package_mac_test.sh
       - name: Stage the Dropbox game folder (decoys, a write during removal)
-        run: bash tests/stage_dropbox_game_test.sh
+        run: |
+          cargo build --locked -p acnh-cli --bin acnh-universal
+          ACNH_UNIVERSAL_CLI="$PWD/target/debug/acnh-universal" bash tests/stage_dropbox_game_test.sh
       - name: Build-script helpers (newest header, stale lock, Turnip patches)
         run: bash tests/build_common_test.sh
       - name: Package the iOS device stub

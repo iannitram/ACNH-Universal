@@ -10,7 +10,8 @@
 //! acnh-universal steam-add
 //! acnh-universal hub    serve|pair|pull|report
 //! acnh-universal fleet
-//! acnh-universal cloud-upload --os <os> --install <folder> --prepared <folder>
+//! acnh-universal cloud-upload --os <os> --install <folder> --prepared <folder> --build-id <id> --abi <abi>
+//! acnh-universal manifest --out <game folder> --build-id <id> --abi <abi>
 //! acnh-universal help | --help
 //! ```
 //!
@@ -53,11 +54,12 @@ use std::process::Command;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::sync::SyncEnv;
 
-const USAGE: &str = "usage: acnh-universal check|build|play|sync|steam-add|hub|fleet|cloud-upload\n\
+const USAGE: &str = "usage: acnh-universal check|build|play|sync|steam-add|hub|fleet|cloud-upload|manifest\n\
 play [--profile <id>] [--keep relay|here] [--anyway]\n\
 sync setup --server <url> --user <name> [--device <name>] (app password on standard input)\n\
 sync sign-in gdrive|dropbox | sync status | sync off | sync push [--keep relay|here]\n\
-cloud-upload --os linux --install <folder> --prepared <folder>\n\
+cloud-upload --os linux --install <folder> --prepared <folder> --build-id <id> --abi <abi>\n\
+manifest --out <game folder> --build-id <id> --abi <abi> (writes manifest.json: every file's path, size and SHA-256)\n\
 exit codes: play 3 conflict, 4 held, 5 relay unreachable, 6 push conflict after the game ran; the game's own failure is 1\n\
 hub publish --out <builds> --version <game version> [--target <os>] [--install <folder>] [--commit <id>]\n\
 hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] [--prepared <data>] (--pair shows a generated six-digit code)\n\
@@ -85,6 +87,7 @@ struct Options {
     version: Option<String>,
     commit: Option<String>,
     build_id: Option<String>,
+    abi: Option<String>,
     last_sync: Option<String>,
     free: Option<String>,
     keep: Option<Keep>,
@@ -163,8 +166,9 @@ fn parse(args: &[String]) -> std::result::Result<Options, String> {
                 index += 1;
             }
             "--game" | "--target" | "--out" | "--profile" | "--address" | "--name" | "--peer"
-            | "--hub" | "--prepared" | "--version" | "--commit" | "--build-id" | "--last-sync"
-            | "--free" | "--keep" | "--server" | "--user" | "--device" | "--os" | "--install" => {
+            | "--hub" | "--prepared" | "--version" | "--commit" | "--build-id" | "--abi"
+            | "--last-sync" | "--free" | "--keep" | "--server" | "--user" | "--device" | "--os"
+            | "--install" => {
                 let value = match inline {
                     Some(value) => {
                         index += 1;
@@ -205,6 +209,7 @@ fn set_value(options: &mut Options, flag: &str, value: String) -> std::result::R
         "--version" => options.version = Some(value),
         "--commit" => options.commit = Some(value),
         "--build-id" => options.build_id = Some(value),
+        "--abi" => options.abi = Some(value),
         "--last-sync" => options.last_sync = Some(value),
         "--free" => options.free = Some(value),
         "--keep" => {
@@ -296,6 +301,7 @@ pub fn run(args: Vec<String>, cx: &mut Context<'_>) -> i32 {
         "steam-add" => steam_add(&options),
         "hub" => hub_command(&options, cx),
         "fleet" => fleet_command(&options),
+        "manifest" => manifest_command(&options, cx),
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         "cloud-upload" => cloud_upload(&options, cx),
         _ => {
@@ -375,7 +381,7 @@ fn build(options: &Options) -> Result<i32> {
         }
     };
     let delivery = match prepare::delivery_subfolder(target) {
-        Some(subfolder @ ("ios" | "mac")) => {
+        Some(subfolder @ ("ios" | "mac" | "android")) => {
             let launcher =
                 match std::fs::read_to_string(AppDirs::new(&vars).config.join("launcher.ini")) {
                     Ok(text) => acnh_core::config::Config::parse(&text)?,
@@ -401,7 +407,11 @@ fn build(options: &Options) -> Result<i32> {
         delivery,
         install: (target == Os::Mac).then(|| AppDirs::new(&vars).install()),
     };
-    let out = prepare::prepare(&request, &mut |stage| println!("== {}", stage.key()))?;
+    let (out, warnings) =
+        prepare::prepare_with_warnings(&request, &mut |stage| println!("== {}", stage.key()))?;
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
     if matches!(target, Os::Ios | Os::Mac) {
         // The one contained app is the `.ipa` or `.zip` in Dropbox (the Mac's app was
         // assembled in the install folder on the way): nothing to assemble here.
@@ -779,21 +789,28 @@ fn steam_add(_options: &Options) -> Result<i32> {
     if !appimage.as_deref().unwrap_or(&exe).is_file() {
         return Err(Error::Steam("the launcher executable is missing".into()));
     }
-    if steam_running() {
-        return Err(Error::Steam("close Steam first".into()));
+    if steam::steam_running() {
+        return Err(Error::Steam(steam::CLOSE_STEAM.into()));
     }
-    let mut icon = steam::assets_dir()?.join("acnhrecomp.png");
-    if appimage.is_some() {
-        // Steam reads the icon after this AppImage mount has been removed.
-        let dir = AppDirs::new(&vars).data;
-        std::fs::create_dir_all(&dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-        std::io::copy(&mut std::fs::File::open(&icon)?, &mut file)?;
-        icon = dir.join("steam-launcher-icon.png");
-        file.persist(&icon).map_err(|err| err.error)?;
+    // The same artwork the app writes: the game folder's icon when it has one (the folder the
+    // launcher was set up with), else the project's own.
+    let dirs = AppDirs::new(&vars);
+    let game_folder = std::fs::read_to_string(dirs.config.join("launcher.ini"))
+        .ok()
+        .and_then(|text| acnh_core::config::Config::parse(&text).ok())
+        .and_then(|config| config.get("game_folder").map(PathBuf::from));
+    let images = acnh_core::artwork::build(game_folder.as_deref())?;
+    // Steam reads the icon after an AppImage mount has been removed, so it lives in the data folder.
+    std::fs::create_dir_all(&dirs.data)?;
+    let icon = dirs.data.join("steam-icon.png");
+    if let Some((_, bytes)) = images
+        .iter()
+        .find(|(art, _)| *art == acnh_core::artwork::Art::Icon)
+    {
+        acnh_core::platform::atomic_write(&icon, bytes)?;
     }
     let shortcut = steam::launcher_shortcut(&exe, appimage.as_deref(), NAME, &icon);
-    let written = steam::write_shortcut(&userdata, &shortcut, &[], &steam_running)?;
+    let written = steam::write_shortcut(&userdata, &shortcut, &images, &steam::steam_running)?;
     if written.is_empty() {
         return Err(Error::Steam("no Steam user folder found".into()));
     }
@@ -804,27 +821,6 @@ fn steam_add(_options: &Options) -> Result<i32> {
         .join(", ");
     println!("added {NAME} to Steam ({paths})");
     Ok(0)
-}
-
-fn steam_running() -> bool {
-    if cfg!(target_os = "windows") {
-        return Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq steam.exe", "/NH"])
-            .output()
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .to_ascii_lowercase()
-                    .contains("steam.exe")
-            })
-            .unwrap_or(false);
-    }
-    ["steam", "steam_osx", "Steam"].iter().any(|name| {
-        Command::new("pgrep")
-            .args(["-x", name])
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false)
-    })
 }
 
 fn app_dirs() -> Result<AppDirs> {
@@ -1005,6 +1001,27 @@ fn fleet_command(_options: &Options) -> Result<i32> {
     Ok(0)
 }
 
+/// `manifest`: the one writer of a game folder's `manifest.json` (the staging scripts call it).
+fn manifest_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
+    let folder = options
+        .out
+        .as_deref()
+        .ok_or_else(|| Error::Env("--out <game folder> is required".into()))?;
+    let manifest = acnh_core::appgame::Manifest::scan(
+        folder,
+        options.build_id.as_deref().unwrap_or(""),
+        options.abi.as_deref().unwrap_or(""),
+    )?;
+    manifest.write_to(folder)?;
+    let total_bytes: u64 = manifest.files.iter().map(|f| f.size).sum();
+    let _ = writeln!(
+        cx.out,
+        "{} files, {total_bytes} bytes",
+        manifest.files.len()
+    );
+    Ok(0)
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn cloud_upload(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let os = options.os.as_deref().unwrap_or("linux");
@@ -1037,7 +1054,7 @@ fn cloud_upload(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
         os,
         &files,
         options.build_id.as_deref().unwrap_or(""),
-        "",
+        options.abi.as_deref().unwrap_or(""),
         &mut |msg| {
             let _ = writeln!(err, "{msg}");
         },
