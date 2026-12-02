@@ -37,6 +37,8 @@ use acnh_core::config::Config;
 use acnh_core::fleet;
 use acnh_core::gamefolder;
 use acnh_core::hub;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use acnh_core::launch::RelayOff;
 use acnh_core::launch::{self, Game, Keep, Player, Relay, Sync};
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::prepare;
