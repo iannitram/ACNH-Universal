@@ -61,11 +61,32 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// The prefix of the hidden folder a backup is built in before it takes its stamp. It is not
+/// stamp-shaped, so `list` and `prune` never see it.
+const STAGING_PREFIX: &str = ".backup-staging-";
+
 /// Copy every synced file under `save_dir` into `<backups>/<stamp>/` (creating folders as
-/// needed) and return that folder. Files that do not sync are left out. An existing
-/// `<backups>/<stamp>` is `Error::Saves("backup <stamp> exists")` and nothing is written.
-/// A missing `save_dir` is `Error::Saves("no save folder at <save_dir>")`.
+/// needed) and return that folder. Files that do not sync are left out. The copy is built in
+/// `<backups>/.backup-staging-<stamp>`, every copied file is read back and must match its
+/// source (size and SHA-256), and only then is the folder renamed to `<stamp>`: a kill, a full
+/// disk or a bad copy leaves no stamp folder, so a half-written one is never taken for a
+/// backup or counted by `prune`. A staging folder left by an earlier kill is removed first
+/// (one update runs at a time on a device). An existing `<backups>/<stamp>` is
+/// `Error::Saves("backup <stamp> exists")` and nothing is written. A missing `save_dir` is
+/// `Error::Saves("no save folder at <save_dir>")`.
 pub fn backup_saves(save_dir: &Path, backups: &Path, stamp: &str) -> Result<PathBuf> {
+    backup_saves_with(save_dir, backups, stamp, &mut |from, to| {
+        fs::copy(from, to).map(|_| ())
+    })
+}
+
+/// `backup_saves` with the file copy supplied, so a test can make one fail.
+pub(crate) fn backup_saves_with(
+    save_dir: &Path,
+    backups: &Path,
+    stamp: &str,
+    copy: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<PathBuf> {
     if !save_dir.is_dir() {
         return Err(Error::Saves(format!(
             "no save folder at {}",
@@ -76,7 +97,23 @@ pub fn backup_saves(save_dir: &Path, backups: &Path, stamp: &str) -> Result<Path
     if dest.exists() {
         return Err(Error::Saves(format!("backup {stamp} exists")));
     }
-    fs::create_dir_all(&dest)?;
+    remove_stale_staging(backups)?;
+    let staging = backups.join(format!("{STAGING_PREFIX}{stamp}"));
+    fs::create_dir_all(&staging)?;
+    let built = stage_copy(save_dir, &staging, copy)
+        .and_then(|()| fs::rename(&staging, &dest).map_err(Error::from));
+    if built.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    built.map(|()| dest)
+}
+
+/// Copy the synced files of `save_dir` into `staging` and check each copy against its source.
+fn stage_copy(
+    save_dir: &Path,
+    staging: &Path,
+    copy: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
     let mut files = Vec::new();
     collect_files(save_dir, &mut files)?;
     for file in files {
@@ -86,15 +123,40 @@ pub fn backup_saves(save_dir: &Path, backups: &Path, stamp: &str) -> Result<Path
         let Some(rel_str) = path_to_forward_slash(rel) else {
             continue;
         };
-        if crate::saves::is_synced(&rel_str) {
-            let target = dest.join(rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(&file, &target)?;
+        if !crate::saves::is_synced(&rel_str) {
+            continue;
+        }
+        let target = staging.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        copy(&file, &target)?;
+        if crate::fsutil::size_and_sha256(&file)? != crate::fsutil::size_and_sha256(&target)? {
+            return Err(Error::Saves(format!(
+                "the backup of {rel_str} does not match the save (the save changed or the copy is bad)"
+            )));
         }
     }
-    Ok(dest)
+    Ok(())
+}
+
+/// Remove the staging folders an earlier, killed backup left in `backups`.
+fn remove_stale_staging(backups: &Path) -> Result<()> {
+    let Ok(entries) = fs::read_dir(backups) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(STAGING_PREFIX)
+            && entry.path().is_dir()
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// True for a name shaped like a stamp: `YYYYmmdd-HHMMSS` (8 digits, '-', 6 digits). The
@@ -171,4 +233,78 @@ pub fn prune(backups: &Path, keep: usize) -> Result<Vec<String>> {
         removed.push(name.clone());
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("acnh-backup-unit-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn put(root: &Path, rel: &str, body: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    #[test]
+    fn a_failed_copy_publishes_no_stamp_folder_and_keeps_older_backups() {
+        let d = scratch("fail");
+        let (saves, backups) = (d.join("device_save"), d.join("backups"));
+        put(&saves, "main.dat", "m");
+        put(&saves, "mainHeader.dat", "h");
+        put(&backups, "20260101-000000/main.dat", "old");
+        let mut copies = 0;
+        let result = backup_saves_with(&saves, &backups, "20260102-000000", &mut |from, to| {
+            copies += 1;
+            if copies == 2 {
+                return Err(std::io::Error::other("disk full"));
+            }
+            fs::copy(from, to).map(|_| ())
+        });
+        assert!(result.is_err());
+        assert_eq!(list(&backups).unwrap(), ["20260101-000000"]);
+        assert!(!backups.join("20260102-000000").exists());
+        assert!(!backups.join(".backup-staging-20260102-000000").exists());
+        assert_eq!(prune(&backups, 1).unwrap(), Vec::<String>::new());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_does_not_match_its_source_is_refused() {
+        let d = scratch("mismatch");
+        let (saves, backups) = (d.join("device_save"), d.join("backups"));
+        put(&saves, "main.dat", "island");
+        let result = backup_saves_with(&saves, &backups, "20260102-000000", &mut |_, to| {
+            fs::write(to, "isl@nd")
+        });
+        match result {
+            Err(Error::Saves(message)) => assert!(message.contains("main.dat"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(list(&backups).unwrap(), Vec::<String>::new());
+        assert!(!backups.join(".backup-staging-20260102-000000").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_staging_folder_from_a_killed_run_is_removed_and_never_listed() {
+        let d = scratch("stale");
+        let (saves, backups) = (d.join("device_save"), d.join("backups"));
+        put(&saves, "main.dat", "m");
+        put(&backups, ".backup-staging-20251231-000000/main.dat", "half");
+        assert_eq!(list(&backups).unwrap(), Vec::<String>::new());
+        assert_eq!(prune(&backups, 0).unwrap(), Vec::<String>::new());
+        let made = backup_saves(&saves, &backups, "20260102-000000").unwrap();
+        assert_eq!(fs::read_to_string(made.join("main.dat")).unwrap(), "m");
+        assert!(!backups.join(".backup-staging-20251231-000000").exists());
+        assert_eq!(list(&backups).unwrap(), ["20260102-000000"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
 }
