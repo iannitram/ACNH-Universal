@@ -46,6 +46,7 @@ jobs:
       - run: bash tests/check_pins_test.sh
       - run: bash tests/adrenotools_patches_test.sh
       - run: bash tests/user_facing_name_test.sh
+      - run: bash tests/boot_gate_test.sh
 
   deny:
     name: Dependencies (cargo deny)
@@ -203,6 +204,8 @@ jobs:
           cache-bin: false
       - name: Player through cargo, then boot on a fake game library
         run: bash tools/boot_smoke.sh
+      - name: Boot gate on the fake game (the real player path)
+        run: bash tests/boot_gate_test.sh --e2e-only
 
   cpp-windows:
     name: C++ and player (Windows)
