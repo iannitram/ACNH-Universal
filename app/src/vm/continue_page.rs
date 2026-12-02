@@ -11,6 +11,7 @@ use acnh_core::prepare::redact;
 use acnh_core::savecard::{self, SaveCard};
 use acnh_core::{Error, Result};
 
+use crate::local_time::local_offset;
 use crate::vm::Nav;
 
 /// Current phase of save-relay synchronization.
@@ -254,8 +255,7 @@ pub enum PlayEvent {
 /// One save card as the page draws it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardLines {
-    /// "<device>, <date>" (`savecard::side_by_side`); the device alone when the time is not
-    /// known.
+    /// "<device>, <date>" in local time; the device alone when the time is not known.
     pub saved: String,
     /// "<h> h <mm> min played".
     pub played: String,
@@ -310,8 +310,8 @@ fn device_name(card: &SaveCard) -> &str {
     }
 }
 
-fn card_lines(card: &SaveCard, badges: String) -> CardLines {
-    let [saved, played] = savecard::side_by_side(card);
+fn card_lines(card: &SaveCard, badges: String, offset: fn(u64) -> i32) -> CardLines {
+    let [saved, played] = savecard::side_by_side_with(card, &offset);
     CardLines {
         saved: if card.saved_unix == 0 {
             device_name(card).to_string()
@@ -356,6 +356,8 @@ pub struct ContinuePageVm {
     pub home: PathBuf,
     /// The step the relay reported the conflict at.
     conflict_step: SyncStep,
+    /// The local UTC offset at an instant, for card and held times; a test can fix it.
+    offset: fn(u64) -> i32,
     /// A Retry or Sync now is running: its transfer reports go to the page, and the status it
     /// ends with decides the page.
     status_job: bool,
@@ -408,6 +410,7 @@ impl ContinuePageVm {
             auto_resolve: true,
             home: PathBuf::new(),
             conflict_step: SyncStep::Pull,
+            offset: local_offset,
             status_job: false,
             request: None,
             build_request: Request::Build,
@@ -934,7 +937,10 @@ impl ContinuePageVm {
                 "Checking save sync.".to_string()
             }
             _ => match &self.local_card {
-                Some(card) => format!("Last sync: {}", card_lines(card, String::new()).saved),
+                Some(card) => format!(
+                    "Last sync: {}",
+                    card_lines(card, String::new(), self.offset).saved
+                ),
                 None => String::new(),
             },
         }
@@ -1277,7 +1283,7 @@ impl ContinuePageVm {
             ContinueState::Held { device, since } => {
                 format!(
                     "{device} has the island open since {}. Wait, or play anyway.",
-                    acnh_core::savecard::readable_stamp(since)
+                    acnh_core::savecard::readable_stamp_with(since, &self.offset)
                 )
             }
             ContinueState::NoIsland => "A new island starts when the game does.".to_string(),
@@ -1305,8 +1311,16 @@ impl ContinuePageVm {
     pub fn view(&self) -> PageView {
         let chooser = match &self.conflict {
             Some(conflict) if conflict.phase != ConflictPhase::Pending => Some((
-                card_lines(&conflict.this_card, conflict.badges(Side::This)),
-                card_lines(&conflict.relay_card, conflict.badges(Side::Relay)),
+                card_lines(
+                    &conflict.this_card,
+                    conflict.badges(Side::This),
+                    self.offset,
+                ),
+                card_lines(
+                    &conflict.relay_card,
+                    conflict.badges(Side::Relay),
+                    self.offset,
+                ),
             )),
             _ => None,
         };
@@ -1316,7 +1330,7 @@ impl ContinuePageVm {
             card: self
                 .local_card
                 .as_ref()
-                .map(|card| card_lines(card, String::new())),
+                .map(|card| card_lines(card, String::new(), self.offset)),
             message: self.message(),
             button: self.button_text(),
             button_enabled: self.available(FocusTarget::Play),
@@ -1753,6 +1767,7 @@ mod tests {
         let this_card = fake_card(1000, "AMD handheld", 3600, "3.0.2");
         let relay_card = fake_card(2000, "Strix Halo tablet", 7200, "3.0.2");
         let mut vm = ContinuePageVm::new(Some(this_card.clone()), None);
+        vm.offset = |_| 0;
         assert!(vm.handle(Nav::Accept));
         assert_eq!(vm.take_request(), Some(Request::Play));
 
@@ -2090,6 +2105,30 @@ mod tests {
         })));
         assert!(vm.click(FocusTarget::PlayAnyway));
         assert_eq!(vm.take_request(), Some(Request::PlayAnyway));
+    }
+
+    fn plus_one_hour(_: u64) -> i32 {
+        3_600
+    }
+
+    #[test]
+    fn cards_and_the_held_message_show_local_time() {
+        let mut vm = ContinuePageVm::new(
+            Some(fake_card(1_793_620_799, "AMD handheld", 0, "3.0.2")),
+            None,
+        );
+        vm.offset = plus_one_hour;
+        let saved = vm.view().card.expect("a card is shown").saved;
+        assert_eq!(saved, "AMD handheld, 2026-11-02 12:59");
+        assert!(!saved.contains("UTC"));
+
+        vm.on_play_event(PlayEvent::Held {
+            device: "other".into(),
+            since: "2026-11-17T10:00:00Z".into(),
+        });
+        let message = vm.view().message;
+        assert!(message.contains("since 2026-11-17 11:00."));
+        assert!(!message.contains("UTC"));
     }
 
     // 2.06a: no offline play. A waiting push goes first at open, Retry in RelayUnavailable never starts a game, and
