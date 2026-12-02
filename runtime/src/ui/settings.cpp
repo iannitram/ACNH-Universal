@@ -1440,8 +1440,8 @@ void do_import(const std::string& from) {
 double g_backups_listed = -100;  // when the Saves page last read the backups (-100: at once)
 
 // When the island synced, as the player reads it: the time today, the date and time before.
-std::string sync_time(int64_t unix) {
-    const std::tm at = local_tm_from_unix(unix), today = local_tm_from_unix(int64_t(std::time(nullptr)));
+std::string sync_time(int64_t when) {
+    const std::tm at = local_tm_from_unix(when), today = local_tm_from_unix(int64_t(std::time(nullptr)));
     char text[32] = {};
     const bool same_day = at.tm_year == today.tm_year && at.tm_yday == today.tm_yday;
     std::strftime(text, sizeof text, same_day ? "%H:%M" : "%Y-%m-%d %H:%M", &at);
