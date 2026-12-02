@@ -390,6 +390,11 @@ fn build(options: &Options) -> Result<i32> {
         eprintln!("warning: {warning}");
     }
     println!("built {} for {}", out.display(), target.key());
+    if target == Os::Mac {
+        println!(
+            "The first open of the new app can take a few minutes with no window while macOS checks it; later opens are quick."
+        );
+    }
     // The bare player becomes a self-contained one in the install folder (on the Mac, the
     // one contained app, already in Dropbox), as the launcher's own build does.
     let launcher = prepare::read_settings(&dirs.config.join("launcher.ini"))?;
@@ -841,10 +846,20 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                 .out
                 .as_deref()
                 .ok_or_else(|| Error::Hub("--out is required".into()))?;
-            let listener = TcpListener::bind(addr)?;
+            let mut listeners = vec![TcpListener::bind(addr)?];
+            // Also serve the owner's tailnet at the same port when this device has one.
+            let tailnet = hub::pick_listen_addresses(None, hub::local_tailnet_address())
+                .into_iter()
+                .next()
+                .filter(|tailnet| *tailnet != addr.ip());
+            if let Some(tailnet) = tailnet {
+                if let Ok(listener) = TcpListener::bind((tailnet, addr.port())) {
+                    listeners.push(listener);
+                }
+            }
             let host = hub::HubHost::start(
                 dirs,
-                listener,
+                listeners,
                 hub::HostConfig {
                     name: name.to_owned(),
                     role,
@@ -854,6 +869,9 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                     announce: true,
                 },
             )?;
+            for address in host.addresses() {
+                println!("Hub listening on {address}");
+            }
             println!(
                 "Hub listening; pairing {}",
                 if options.pair { "armed" } else { "off" }
@@ -903,7 +921,15 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
                 println!("Build installed");
                 if options.with_prepared {
                     // The player is in place; the prepared game goes beside it.
-                    hub::pull_hub_prepared_desktop(addr, &dirs, name, peer, target, u64::MAX)?;
+                    hub::pull_hub_prepared_desktop(
+                        addr,
+                        &dirs,
+                        name,
+                        peer,
+                        target,
+                        u64::MAX,
+                        &|| false,
+                    )?;
                     println!("Prepared data installed");
                 }
             }

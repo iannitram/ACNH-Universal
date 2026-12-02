@@ -127,11 +127,23 @@ if [ -n "$mods" ]; then
     ACNH_ALLOW_BUNDLED_MODS=1 bash "$root/tools/check_release_files.sh" >/dev/null || die "the package's file list fails tools/check_release_files.sh"
 fi
 
+# The identity: ACNH_SIGN_IDENTITY when set and not empty, else the owner's certificate when
+# the login keychain lists it (quoted, full name), else ad hoc (-). Same rule as assemble.rs.
+identity=${ACNH_SIGN_IDENTITY:-}
+if [ -z "$identity" ]; then
+  if security find-identity -p codesigning 2>/dev/null | grep -qF '"ACNH Universal Signing"'; then
+    identity='ACNH Universal Signing'
+  else
+    identity=-
+  fi
+fi
+if [ "$identity" = - ]; then echo "signing with: ad hoc" >&2; else echo "signing with: $identity" >&2; fi
+
 # Sign each binary first, then the bundle, so the signature seals the game files too.
 while IFS= read -r -d '' f; do
-  if file -b "$f" | grep -q 'Mach-O'; then codesign --force -s - "$f" >/dev/null 2>&1; fi
+  if file -b "$f" | grep -q 'Mach-O'; then codesign --force -s "$identity" "$f" >/dev/null 2>&1; fi
 done < <(find "$bundle" -path "$bundle/Contents/Resources/game" -prune -o -type f -print0)
-codesign --force -s - "$bundle" >/dev/null 2>&1
+codesign --force -s "$identity" "$bundle" >/dev/null 2>&1
 codesign --verify --deep --strict "$bundle" || die "the signature does not verify"
 
 # `ditto -c -k` unpacks a 4 GB file correctly but writes its size modulo 4 GiB into the zip's

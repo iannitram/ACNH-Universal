@@ -1,6 +1,7 @@
 // Kernel objects shared by kernel.cpp and ipc.cpp.
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <vector>
@@ -42,12 +43,12 @@ struct KThread : KObject {
 };
 
 struct EventState {
-    bool signaled = false;
+    std::atomic<bool> signaled{false};
 };
 
 struct KEvent : KObject {
     std::shared_ptr<EventState> state;
-    bool signaled() const override { return state->signaled; }
+    bool signaled() const override { return state->signaled.load(); }
 };
 
 struct KSharedMemory : KObject {

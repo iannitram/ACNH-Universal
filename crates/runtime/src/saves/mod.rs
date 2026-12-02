@@ -398,6 +398,7 @@ mod tests {
     #[test]
     fn users_create_find_and_preselected_blob() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         let tmp = TempRoot::new("users");
         std::env::set_var("NX_USER_NAME", "Tester");
         set_test_host(&tmp.str());

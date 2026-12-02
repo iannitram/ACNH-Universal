@@ -1130,8 +1130,10 @@ void page_video() {
               w);
     });
     row("video.framerate", PER_DEVICE("video.framerate.desc"), [&](float w) {
-        // No choice yet: 30, as config.cpp applies.
-        choice("video.frame_rate", config_get("video.frame_rate", "30"),
+        // No choice yet: 60 with SpeedFix on, else 30, as config_apply applies.
+        const std::string speedfix = config_get("mods.speedfix", "0");
+        const bool speedfix_on = speedfix == "1" || speedfix == "on" || speedfix == "true";
+        choice("video.frame_rate", config_get("video.frame_rate", speedfix_on ? "60" : "30"),
                {{"30", console("video.framerate.30")}, {"60", tr("video.framerate.60")}}, w, [&](const std::string& v) {
                    store("video.frame_rate", v);
                    if (v == "60") store("mods.speedfix", "1");
@@ -1440,8 +1442,8 @@ void do_import(const std::string& from) {
 double g_backups_listed = -100;  // when the Saves page last read the backups (-100: at once)
 
 // When the island synced, as the player reads it: the time today, the date and time before.
-std::string sync_time(int64_t unix) {
-    const std::tm at = local_tm_from_unix(unix), today = local_tm_from_unix(int64_t(std::time(nullptr)));
+std::string sync_time(int64_t when) {
+    const std::tm at = local_tm_from_unix(when), today = local_tm_from_unix(int64_t(std::time(nullptr)));
     char text[32] = {};
     const bool same_day = at.tm_year == today.tm_year && at.tm_yday == today.tm_yday;
     std::strftime(text, sizeof text, same_day ? "%H:%M" : "%Y-%m-%d %H:%M", &at);

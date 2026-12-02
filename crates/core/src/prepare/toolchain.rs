@@ -159,6 +159,14 @@ pub fn toolchain_with(os: Os, path: impl AsRef<OsStr>, homebrew: &[PathBuf]) -> 
             true,
         ));
     }
+    if os == Os::Linux && find_tool(&dirs, os, "patch").is_none() {
+        missing.push(missing_piece(
+            "patch",
+            "the shader tool's build applies its patches with it.",
+            install_command(os, "patch"),
+            false,
+        ));
+    }
 
     if os == Os::Mac {
         if !has_xcode(&dirs) {
@@ -380,6 +388,7 @@ pub(super) fn install_command(os: Os, piece: &str) -> &'static str {
             "zstd" => "sudo apt install zstd  # SteamOS: sudo pacman -S zstd",
             "tar" => "sudo apt install tar  # SteamOS: sudo pacman -S tar",
             "patchelf" => "sudo apt install patchelf  # SteamOS: sudo pacman -S patchelf",
+            "patch" => "sudo apt install patch  # SteamOS: sudo pacman -S patch",
             _ => "install it with your package manager",
         }
     }
