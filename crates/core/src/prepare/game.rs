@@ -36,7 +36,6 @@ pub fn install_mod_archive(
     name: &str,
     zpath: &Path,
     romfs: &Path,
-    python: &str,
 ) -> Result<Vec<String>> {
     let dst = mods_root.join(name);
     if crate::platform::is_dir_link(&dst) {
@@ -73,7 +72,7 @@ pub fn install_mod_archive(
         return Err(err.into());
     }
     let out = mods_root.parent().unwrap_or(mods_root);
-    crate::msg::finish_pending(romfs, out, python).map_err(|e| stage_err(Stage::Game, e))
+    crate::msg::finish_pending(romfs, out).map_err(|e| stage_err(Stage::Game, e))
 }
 
 /// Installs or removes opted-in fan mods (`ptbr`) and explicit `--mod <name>=<zip>` archives.
@@ -85,7 +84,6 @@ pub fn install_mods(
     root: &Path,
     ptbr_enabled: bool,
     mods: &[(&str, &Path)],
-    python: &str,
 ) -> Result<Vec<String>> {
     let mods_root = out.join("mods");
     if crate::platform::is_dir_link(&mods_root) {
@@ -142,9 +140,7 @@ pub fn install_mods(
     }
     let mut warnings = Vec::new();
     for (name, zpath) in to_install {
-        warnings.extend(install_mod_archive(
-            &mods_root, &name, &zpath, romfs, python,
-        )?);
+        warnings.extend(install_mod_archive(&mods_root, &name, &zpath, romfs)?);
     }
     Ok(warnings)
 }
@@ -279,7 +275,6 @@ pub fn rust_game(req: &Request, root: &Path) -> Result<Vec<String>> {
         root,
         req.fan_mods.ptbr,
         &[],
-        script_python(req.target),
     )
 }
 
