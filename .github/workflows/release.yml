@@ -200,6 +200,7 @@ jobs:
         run: |
           KC="$RUNNER_TEMP/signing.keychain-db"
           if [ -e "$KC" ]; then security delete-keychain "$KC" || true; fi
+          rm -f "$RUNNER_TEMP/acnh-signing.p12"
 
   publish:
     name: Draft release
