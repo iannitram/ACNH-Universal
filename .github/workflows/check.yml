@@ -157,6 +157,10 @@ jobs:
         run: bash tests/package_source_test.sh
       - name: Build version comes from the workspace manifest
         run: bash tests/build_version_test.sh
+      - name: Release tag matches the workspace version
+        run: bash tests/release_tag_test.sh
+      - name: Release tag probe (tag and wiring cases not in the locked test)
+        run: bash tests/release_tag_probe_test.sh
       - name: Upstream behind report
         run: bash tests/upstream_behind_test.sh
       - name: No predefined macro names as identifiers (#531)
