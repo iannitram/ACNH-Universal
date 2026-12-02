@@ -82,7 +82,7 @@ fn eof(o: usize) -> Error {
     Error::Build(format!("containers: read past the end at {o:#x}"))
 }
 
-fn bytes_at<'a>(d: &'a [u8], o: usize, n: usize) -> Result<&'a [u8]> {
+fn bytes_at(d: &[u8], o: usize, n: usize) -> Result<&[u8]> {
     o.checked_add(n)
         .and_then(|end| d.get(o..end))
         .ok_or_else(|| eof(o))
@@ -111,7 +111,7 @@ fn u64(d: &[u8], o: usize) -> Result<u64> {
 }
 
 /// The Python slice `d[o:o+n]`: clamped at the end, empty when `o` is past it.
-fn clamped<'a>(d: &'a [u8], o: usize, n: usize) -> &'a [u8] {
+fn clamped(d: &[u8], o: usize, n: usize) -> &[u8] {
     if o >= d.len() {
         return &[];
     }
@@ -166,8 +166,13 @@ fn resdic(d: &[u8], base: usize, off: usize) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// One `_RLT` section: `(position, size, first, count)`.
+type RltSection = (u32, u32, u32, u32);
+/// `_RLT` sections and the positions of its pointers.
+type Rlt = (Vec<RltSection>, Vec<usize>);
+
 /// nn::util RelocationTable (`_RLT`): sections and the positions of its pointers.
-fn rlt(d: &[u8], base: usize, off: usize) -> Result<(Vec<(u32, u32, u32, u32)>, Vec<usize>)> {
+fn rlt(d: &[u8], base: usize, off: usize) -> Result<Rlt> {
     let o = base + off;
     if !has_at(d, o, b"_RLT") {
         return Err(Error::Build(format!("containers: no _RLT at {o:#x}")));
@@ -247,7 +252,7 @@ fn check_stage(st: &Stage, d: &[u8]) -> Result<Vec<String>> {
     let mut bad = Vec::new();
     let code_end = st.code_off.checked_add(st.code_size);
     let ctrl_end = st.ctrl_off.checked_add(st.ctrl_size);
-    if code_end.map_or(true, |end| end > d.len()) || ctrl_end.map_or(true, |end| end > d.len()) {
+    if code_end.is_none_or(|end| end > d.len()) || ctrl_end.is_none_or(|end| end > d.len()) {
         return Ok(vec!["out of file".to_string()]);
     }
     let magic = u32(d, st.code_off)?;
