@@ -537,7 +537,6 @@ fn validate_manifest_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Transport for fetching the game manifest and resumable file byte ranges.
 /// The build ids this app accepts in a downloaded game's manifest: those of every supported
 /// game [`Version`](crate::version::Version), from the one list (`version::ALL`).
 pub fn supported_build_ids() -> Vec<&'static str> {
@@ -551,6 +550,7 @@ pub fn supported_build_ids() -> Vec<&'static str> {
 /// for this source tree, taken at build time by the build script (a test keeps them equal).
 pub const EXPECTED_NX_GAME_ABI: &str = env!("ACNH_NX_GAME_ABI");
 
+/// Transport for fetching the game manifest and resumable file byte ranges.
 pub trait DownloadTransport {
     /// Fetch the raw `manifest.json` bytes.
     fn fetch_manifest(&mut self) -> Result<Vec<u8>>;

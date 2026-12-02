@@ -248,7 +248,15 @@ fn download_full_installs_game_read_only() {
     let dest = private.join(GAME_DIR);
     let mut transport = FakeTransport::from_files(BUILD_ID, ABI, decoy_entries());
 
-    let out = download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut transport).unwrap();
+    let out = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap();
     assert_eq!(out, dest);
     assert!(!private.join(PARTIAL_DIR).exists());
     assert!(dest.join("manifest.json").is_file());
@@ -270,7 +278,15 @@ fn download_resumes_after_partial_failure() {
     let mut transport = FakeTransport::from_files(BUILD_ID, ABI, entries.clone());
     transport.fail_after_on = Some(("romfs.pak".to_owned(), 300));
 
-    let err = download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut transport).unwrap_err();
+    let err = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("simulated network drop"));
     assert!(!dest.exists(), "game/ must not exist after partial failure");
     assert!(private.join(PARTIAL_DIR).is_dir());
@@ -279,7 +295,15 @@ fn download_resumes_after_partial_failure() {
     // Second run: should skip completed files and request romfs.pak starting at offset 300.
     transport.range_calls.clear();
     transport.bytes_sent = 0;
-    download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut transport).unwrap();
+    download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap();
 
     assert!(dest.is_dir());
     assert!(!private.join(PARTIAL_DIR).exists());
@@ -348,7 +372,15 @@ fn download_refuses_mismatched_build_id_or_abi() {
     assert!(wrong_build.range_calls.is_empty());
 
     let mut wrong_abi = FakeTransport::from_files(BUILD_ID, "deadbeef0000", decoy_entries());
-    let err2 = download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut wrong_abi).unwrap_err();
+    let err2 = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut wrong_abi,
+    )
+    .unwrap_err();
     let msg2 = err2.to_string();
     assert!(msg2.contains(ABI), "should name expected ABI: {msg2}");
     assert!(
@@ -653,7 +685,15 @@ fn a_watched_download_reports_progress_to_the_manifest_total() {
         FakeTransport::from_files(BUILD_ID, ABI, decoy_entries()),
         &mut watch,
     );
-    download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut transport).unwrap();
+    download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap();
     assert!(seen.iter().all(|(done, all)| *all == total && done <= all));
     assert_eq!(seen.last(), Some(&(total, total)));
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
@@ -669,7 +709,15 @@ fn a_cancelled_download_stops_and_keeps_partial_files_for_a_resume() {
         FakeTransport::from_files(BUILD_ID, ABI, decoy_entries()),
         &mut watch,
     );
-    let err = download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut transport).unwrap_err();
+    let err = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("download cancelled"), "{err}");
     assert!(!dest.exists());
     assert!(private.join(PARTIAL_DIR).is_dir());
@@ -826,7 +874,8 @@ fn remote_download_uses_bounded_ranges_and_never_reads_a_whole_payload() {
     let tmp = TempDir::new().unwrap();
     let private = tmp.path().join("private");
     let dest = private.join(GAME_DIR);
-    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", &[BUILD_ID], ABI).unwrap();
+    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", &[BUILD_ID], ABI)
+        .unwrap();
 
     let fetches = source.fetches();
     assert!(
@@ -863,7 +912,8 @@ fn remote_download_resumes_a_partial_payload_from_its_length() {
     fs::write(partial.join("romfs.pak"), &payload[..prefix]).unwrap();
 
     let dest = private.join(GAME_DIR);
-    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", &[BUILD_ID], ABI).unwrap();
+    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", &[BUILD_ID], ABI)
+        .unwrap();
 
     let fetches = source.fetches();
     assert_eq!(fetches.len(), 1, "{fetches:?}");
