@@ -25,6 +25,7 @@ pub mod glyphs;
 #[cfg(feature = "hub")]
 pub mod hub;
 pub mod launch;
+pub mod maxwell;
 pub mod msg;
 pub mod nso;
 pub mod nso2bin;
