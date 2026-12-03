@@ -289,7 +289,10 @@ if(NX_TESTS AND NOT ANDROID)
         if(NX_RUNTIME_ARCHIVE)
             add_executable(memguard_test tests/memguard_test.cpp runtime/src/memory_wrapper.cpp)
             target_include_directories(memguard_test PRIVATE runtime/include runtime/src "${NX_RUNTIME_INCLUDE}")
-            target_link_libraries(memguard_test PRIVATE "${NX_RUNTIME_ARCHIVE}" psapi userenv ntdll ws2_32 bcrypt synchronization advapi32 dbghelp)  # what Rust std links on windows-msvc
+            # What Rust std links on windows-msvc, plus what the runtime's platform/windows.rs calls: dxgi (CreateDXGIFactory1,
+            # wait_vblank) and winmm (timeBeginPeriod, tune_process).
+            target_link_libraries(memguard_test PRIVATE "${NX_RUNTIME_ARCHIVE}" psapi userenv ntdll ws2_32 bcrypt synchronization advapi32 dbghelp
+                                  dxgi winmm)
         else()
             add_executable(memguard_test tests/memguard_test.cpp)
             target_link_libraries(memguard_test PRIVATE psapi)
