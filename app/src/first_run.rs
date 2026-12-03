@@ -611,10 +611,10 @@ fn cloud_download_and_sync(
         &dirs.data.join("game"),
         crate::fleet_report::free_bytes(dirs),
         os_slug(Os::current()),
-        // The app embeds no build id or game ABI to compare against yet (#339, ruling #321);
-        // empty skips those two checks, and the manifest is still validated and every file hashed.
-        "",
-        "",
+        // What this app accepts, never the manifest's own: the supported versions' build ids and
+        // the runtime ABI this app was built with (#339).
+        &acnh_core::appgame::supported_build_ids(),
+        acnh_core::appgame::EXPECTED_NX_GAME_ABI,
         &mut watch,
     )?;
     // From here the install runs to its end: a cancel now is told so (as the Build does).

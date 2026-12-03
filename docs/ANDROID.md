@@ -82,9 +82,9 @@ tools/push_android.sh                # the game folder to the phone (~10 GB)
 
 `tools/build_android.sh --no-game` builds only the app, without any game set up on the computer (what a release
 carries). The tools the app prepares the game with are made once into `private/android-tools/`: zig for
-aarch64-linux (`tools/fetch_zig.py aarch64-linux <dir> --android`, trimmed to what the phone's own platform uses:
+aarch64-linux (`acnh-universal dev fetch-zig aarch64-linux <dir> --android`, trimmed to what the phone's own platform uses:
 `lib/arm64-v8a/libzig.so` and `assets/zig-lib.zip`, which the app unpacks once per version) and the shader tool
-(`tools/build_shader_tool.py linux-bionic-arm64`: `libspirv_harness.so`), which needs the .NET 10 SDK on Linux; the
+(`acnh-universal dev shader-tool linux-bionic-arm64`: `libspirv_harness.so`), which needs the .NET 10 SDK on Linux; the
 script stops and says so when it is missing (or put a `spirv_harness` built elsewhere into
 `private/android-tools/shaders/`).
 

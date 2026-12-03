@@ -67,11 +67,18 @@ impl Emitter<'_> {
                 let (bits, lanes) = self.vinfo(i.op(0)?)?;
                 let (d, a, b) = self.vector_registers(i)?;
                 let cmp = if i.mnemonic == "facge" { ">=" } else { ">" };
-                format!("{{ nx::V128 S = c.v[{a}], T = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {lanes}; k++) r.u{bits}[k] = std::fabs(S.f{bits}[k]) {cmp} std::fabs(T.f{bits}[k]) ? uint{bits}_t(~0ull) : 0; c.v[{d}] = r; }}")
+                format!(
+                    "{{ nx::V128 S = c.v[{a}], T = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {lanes}; k++) r.u{bits}[k] = std::fabs(S.f{bits}[k]) {cmp} std::fabs(T.f{bits}[k]) ? uint{bits}_t(~0ull) : 0; c.v[{d}] = r; }}"
+                )
             }
             "sqrdmulh" => {
                 let (bits, _) = self.vinfo(i.op(0)?)?;
-                let expr = format!("(int64_t(a) * int64_t(b) == (int64_t(1) << {})) ? int{bits}_t(~0ull >> {}) : nx::sat<int{bits}_t>((int64_t(a) * int64_t(b) * 2 + (int64_t(1) << {})) >> {bits})", 2 * bits - 2, 65 - bits, bits - 1);
+                let expr = format!(
+                    "(int64_t(a) * int64_t(b) == (int64_t(1) << {})) ? int{bits}_t(~0ull >> {}) : nx::sat<int{bits}_t>((int64_t(a) * int64_t(b) * 2 + (int64_t(1) << {})) >> {bits})",
+                    2 * bits - 2,
+                    65 - bits,
+                    bits - 1
+                );
                 self.v_bin(i, &expr, "s", false)?
             }
             "shsub" | "uhsub" => self.v_bin(
@@ -83,7 +90,9 @@ impl Emitter<'_> {
             "srshl" => {
                 let (bits, _) = self.vinfo(i.op(0)?)?;
                 let sh = format!("int8_t(S1.u{bits}[k])");
-                let expr = format!("{sh} >= 0 ? ({sh} >= {bits} ? 0 : int64_t(uint64_t(int64_t(a)) << {sh})) : (-{sh} >= {bits} ? 0 : (int64_t(a) >> -{sh}) + ((int64_t(a) >> (-{sh} - 1)) & 1))");
+                let expr = format!(
+                    "{sh} >= 0 ? ({sh} >= {bits} ? 0 : int64_t(uint64_t(int64_t(a)) << {sh})) : (-{sh} >= {bits} ? 0 : (int64_t(a) >> -{sh}) + ((int64_t(a) >> (-{sh} - 1)) & 1))"
+                );
                 self.v_bin(i, &expr, "s", false)?
             }
             "uabdl" | "uabdl2" | "sabdl" | "sabdl2" => self.widen(
@@ -137,7 +146,9 @@ impl Emitter<'_> {
                     format!("c.v[{d}] = nx::clmul64(c.v[{a}].u64[{lane}], c.v[{b}].u64[{lane}]);")
                 } else {
                     let base = if upper { 8 } else { 0 };
-                    format!("{{ nx::V128 A_ = c.v[{a}], B_ = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < 8; k++) {{ uint16_t x_ = A_.u8[{base} + k], p_ = 0; uint8_t y_ = B_.u8[{base} + k]; for (int j = 0; j < 8; j++) if (y_ >> j & 1) p_ ^= uint16_t(x_ << j); r.u16[k] = p_; }} c.v[{d}] = r; }}")
+                    format!(
+                        "{{ nx::V128 A_ = c.v[{a}], B_ = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < 8; k++) {{ uint16_t x_ = A_.u8[{base} + k], p_ = 0; uint8_t y_ = B_.u8[{base} + k]; for (int j = 0; j < 8; j++) if (y_ >> j & 1) p_ ^= uint16_t(x_ << j); r.u16[k] = p_; }} c.v[{d}] = r; }}"
+                    )
                 }
             }
             "tbx" => self.table_extension(i)?,
@@ -185,21 +196,29 @@ impl Emitter<'_> {
                 if bits == 32 {
                     let lo_write = first.write("uint32_t(e_)")?;
                     let hi_write = hi.write("uint32_t(e_ >> 32)")?;
-                    format!("{{ uint64_t e_ = uint64_t(uint32_t({src})) | uint64_t(uint32_t({second})) << 32; uint64_t n_ = uint64_t(uint32_t({target_lo})) | uint64_t(uint32_t({target_hi})) << 32; __atomic_compare_exchange_n(reinterpret_cast<uint64_t*>({address}), &e_, n_, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); {lo_write} {hi_write} }}")
+                    format!(
+                        "{{ uint64_t e_ = uint64_t(uint32_t({src})) | uint64_t(uint32_t({second})) << 32; uint64_t n_ = uint64_t(uint32_t({target_lo})) | uint64_t(uint32_t({target_hi})) << 32; __atomic_compare_exchange_n(reinterpret_cast<uint64_t*>({address}), &e_, n_, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); {lo_write} {hi_write} }}"
+                    )
                 } else {
                     let lo_write = first.write("uint64_t(e_)")?;
                     let hi_write = hi.write("uint64_t(e_ >> 64)")?;
-                    format!("{{ unsigned __int128 e_ = (unsigned __int128){second} << 64 | {src}; unsigned __int128 n_ = (unsigned __int128){target_hi} << 64 | {target_lo}; __atomic_compare_exchange_n(reinterpret_cast<unsigned __int128*>({address}), &e_, n_, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); {lo_write} {hi_write} }}")
+                    format!(
+                        "{{ unsigned __int128 e_ = (unsigned __int128){second} << 64 | {src}; unsigned __int128 n_ = (unsigned __int128){target_hi} << 64 | {target_lo}; __atomic_compare_exchange_n(reinterpret_cast<unsigned __int128*>({address}), &e_, n_, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); {lo_write} {hi_write} }}"
+                    )
                 }
             }
             "cas" => {
                 let dst = self.read(i, 1)?;
                 let write = first.write("e_")?;
-                format!("{{ {t} e_ = {t}({src}); __atomic_compare_exchange_n(reinterpret_cast<{t}*>({address}), &e_, {t}({dst}), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); {write} }}")
+                format!(
+                    "{{ {t} e_ = {t}({src}); __atomic_compare_exchange_n(reinterpret_cast<{t}*>({address}), &e_, {t}({dst}), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); {write} }}"
+                )
             }
             "swp" => {
                 let write = self.reg_at(i, 1)?.write("o_")?;
-                format!("{{ {t} o_ = __atomic_exchange_n(reinterpret_cast<{t}*>({address}), {t}({src}), __ATOMIC_SEQ_CST); {write} }}")
+                format!(
+                    "{{ {t} o_ = __atomic_exchange_n(reinterpret_cast<{t}*>({address}), {t}({src}), __ATOMIC_SEQ_CST); {write} }}"
+                )
             }
             base => {
                 let compute = match &base[2..] {
@@ -218,7 +237,9 @@ impl Emitter<'_> {
                 } else {
                     "(void)o_;".to_owned()
                 };
-                format!("{{ using T_ = {t}; T_* p_ = reinterpret_cast<T_*>({address}); T_ v_ = T_({src}); T_ o_ = {compute}; {write} }}")
+                format!(
+                    "{{ using T_ = {t}; T_* p_ = reinterpret_cast<T_*>({address}); T_ v_ = T_({src}); T_ o_ = {compute}; {write} }}"
+                )
             }
         };
         Ok(Some(statement))
@@ -244,7 +265,9 @@ impl Emitter<'_> {
         } else {
             ""
         };
-        Ok(format!("{{ nx::V128 S = c.v[{a}]; nx::V128 r = c.v[{d}]; for (int k = 0; k < {lanes}; k++) r.{kind}{bits}[k] = {ty}{bits}_t({ty}64_t(r.{kind}{bits}[k]) + {ty}64_t(S.{kind}{sbits}[2 * k]) + S.{kind}{sbits}[2 * k + 1]);{high} c.v[{d}] = r; }}"))
+        Ok(format!(
+            "{{ nx::V128 S = c.v[{a}]; nx::V128 r = c.v[{d}]; for (int k = 0; k < {lanes}; k++) r.{kind}{bits}[k] = {ty}{bits}_t({ty}64_t(r.{kind}{bits}[k]) + {ty}64_t(S.{kind}{sbits}[2 * k]) + S.{kind}{sbits}[2 * k + 1]);{high} c.v[{d}] = r; }}"
+        ))
     }
 
     fn pairwise(&self, i: &Instruction<'_>, expression: &str, kind: &str) -> Result<String> {
@@ -274,7 +297,11 @@ impl Emitter<'_> {
                 ],
             )
         };
-        Ok(format!("{{ nx::V128 A_ = c.v[{a}], B_ = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {half}; k++) {{ r.{kind}{bits}[k] = {}; r.{kind}{bits}[k + {half}] = {}; }} c.v[{d}] = r; }}", expr('A'), expr('B')))
+        Ok(format!(
+            "{{ nx::V128 A_ = c.v[{a}], B_ = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {half}; k++) {{ r.{kind}{bits}[k] = {}; r.{kind}{bits}[k + {half}] = {}; }} c.v[{d}] = r; }}",
+            expr('A'),
+            expr('B')
+        ))
     }
 
     fn reduce_extension(&self, i: &Instruction<'_>) -> Result<String> {
@@ -282,7 +309,9 @@ impl Emitter<'_> {
         let (bits, lanes) = self.vinfo(i.op(1)?)?;
         if i.mnemonic == "saddlv" {
             let wide = bits * 2;
-            return Ok(format!("{{ int64_t s_ = 0; for (int k = 0; k < {lanes}; k++) s_ += c.v[{a}].s{bits}[k]; nx::V128 r = nx::vzero(); r.s{wide}[0] = int{wide}_t(s_); c.v[{d}] = r; }}"));
+            return Ok(format!(
+                "{{ int64_t s_ = 0; for (int k = 0; k < {lanes}; k++) s_ += c.v[{a}].s{bits}[k]; nx::V128 r = nx::vzero(); r.s{wide}[0] = int{wide}_t(s_); c.v[{d}] = r; }}"
+            ));
         }
         let (ty, kind) = if i.mnemonic == "sminv" {
             ("int", "s")
@@ -290,7 +319,9 @@ impl Emitter<'_> {
             ("uint", "u")
         };
         let source = format!("c.v[{a}].{kind}{bits}");
-        Ok(format!("{{ {ty}{bits}_t s_ = {source}[0]; for (int k = 1; k < {lanes}; k++) s_ = {source}[k] < s_ ? {source}[k] : s_; nx::V128 r = nx::vzero(); r.{kind}{bits}[0] = s_; c.v[{d}] = r; }}"))
+        Ok(format!(
+            "{{ {ty}{bits}_t s_ = {source}[0]; for (int k = 1; k < {lanes}; k++) s_ = {source}[k] < s_ ? {source}[k] : s_; nx::V128 r = nx::vzero(); r.{kind}{bits}[0] = s_; c.v[{d}] = r; }}"
+        ))
     }
 
     fn saturating_shift(&self, i: &Instruction<'_>) -> Result<String> {
@@ -310,7 +341,12 @@ impl Emitter<'_> {
             } else if shift == 0 {
                 ("u", "a".to_owned())
             } else {
-                ("u", format!("(uint64_t(a) >> ({bits} - {shift})) ? {max} : uint{bits}_t(uint64_t(a) << {shift})"))
+                (
+                    "u",
+                    format!(
+                        "(uint64_t(a) >> ({bits} - {shift})) ? {max} : uint{bits}_t(uint64_t(a) << {shift})"
+                    ),
+                )
             };
             return self.v_un(i, &expr, kind, kind, false);
         }
@@ -320,14 +356,18 @@ impl Emitter<'_> {
                 "nx::sat128<int{bits}_t>((__int128)int64_t(a) << ({sh} > {bits} ? {bits} : {sh}))"
             );
             let right = if rounding {
-                format!("int{bits}_t(-{sh} > {bits} ? 0 : (((__int128)int64_t(a) + ((__int128)1 << (-{sh} - 1))) >> -{sh}))")
+                format!(
+                    "int{bits}_t(-{sh} > {bits} ? 0 : (((__int128)int64_t(a) + ((__int128)1 << (-{sh} - 1))) >> -{sh}))"
+                )
             } else {
                 let last = bits - 1;
                 format!("int{bits}_t(int64_t(a) >> (-{sh} > {last} ? {last} : -{sh}))")
             };
             self.v_bin(i, &format!("(({sh}) >= 0 ? {left} : {right})"), "s", false)
         } else {
-            let expr = format!("{sh} >= 0 ? ({sh} >= {bits} ? (a ? {max} : 0) : ((unsigned __int128)a << {sh}) > {max} ? {max} : uint{bits}_t(uint64_t(a) << {sh})) : (-{sh} >= {bits} ? 0 : uint64_t(a) >> -{sh})");
+            let expr = format!(
+                "{sh} >= 0 ? ({sh} >= {bits} ? (a ? {max} : 0) : ((unsigned __int128)a << {sh}) > {max} ? {max} : uint{bits}_t(uint64_t(a) << {sh})) : (-{sh} >= {bits} ? 0 : uint64_t(a) >> -{sh})"
+            );
             self.v_bin(i, &expr, "u", false)
         }
     }
@@ -354,17 +394,27 @@ impl Emitter<'_> {
             .collect::<Result<Vec<_>>>()?
             .join(" ");
         let clear = if lanes == 16 { "" } else { " r.u64[1] = 0;" };
-        Ok(format!("{{ uint8_t t_[64]; {copied} nx::V128 I_ = c.v[{index}]; nx::V128 r = c.v[{d}]; for (int k = 0; k < {lanes}; k++) if (I_.u8[k] < {}) r.u8[k] = t_[I_.u8[k]];{clear} c.v[{d}] = r; }}", 16 * (last - 1)))
+        Ok(format!(
+            "{{ uint8_t t_[64]; {copied} nx::V128 I_ = c.v[{index}]; nx::V128 r = c.v[{d}]; for (int k = 0; k < {lanes}; k++) if (I_.u8[k] < {}) r.u8[k] = t_[I_.u8[k]];{clear} c.v[{d}] = r; }}",
+            16 * (last - 1)
+        ))
     }
 
     fn crypto(&self, i: &Instruction<'_>) -> Result<String> {
         let (d, a) = (self.reg_at(i, 0)?.index()?, self.reg_at(i, 1)?.index()?);
         let name = i.mnemonic;
         let expression = match name {
-            "sha1h" => return Ok(format!("{{ nx::V128 r = nx::vzero(); r.u32[0] = nx::sha1h(c.v[{a}].u32[0]); c.v[{d}] = r; }}")),
+            "sha1h" => {
+                return Ok(format!(
+                    "{{ nx::V128 r = nx::vzero(); r.u32[0] = nx::sha1h(c.v[{a}].u32[0]); c.v[{d}] = r; }}"
+                ));
+            }
             "aesmc" | "aesimc" => format!("c.v[{a}]"),
             "aese" | "aesd" | "sha1su1" | "sha256su0" => format!("c.v[{d}], c.v[{a}]"),
-            "sha1c" | "sha1p" | "sha1m" => format!("c.v[{d}], c.v[{a}].u32[0], c.v[{}]", self.reg_at(i, 2)?.index()?),
+            "sha1c" | "sha1p" | "sha1m" => format!(
+                "c.v[{d}], c.v[{a}].u32[0], c.v[{}]",
+                self.reg_at(i, 2)?.index()?
+            ),
             _ => format!("c.v[{d}], c.v[{a}], c.v[{}]", self.reg_at(i, 2)?.index()?),
         };
         Ok(format!("c.v[{d}] = nx::{name}({expression});"))

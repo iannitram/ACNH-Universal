@@ -84,6 +84,7 @@ extern "C" NX_GAME_EXPORT void nx_game_set_variant(bool on, uint64_t lo, uint64_
 
 #include "kernel.h"
 #include "platform.h"
+#include "saves.h"
 
 #ifdef NX_GAME_DYNAMIC
 namespace nx::plat {
@@ -183,6 +184,11 @@ void host_game_set_variant(bool on, uint64_t lo, uint64_t hi) {
 
 void host_after_init() {
     game::after_init();
+    // Before the game makes an empty folder in its place, and starts a new island there.
+    if (std::string why; !saves::recover(&why)) {
+        // fatal(): logs a FATAL line too, which is all Android shows (its show_fatal does nothing), then exits 1.
+        fatal("%s", ("The island in play isn't in its folder, so the game doesn't start.\n\n" + why).c_str());
+    }
     save_unlink::run_if_requested();
     discord_presence_start();
     nextendo::load_account();

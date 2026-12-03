@@ -879,7 +879,7 @@ fn parse_sample_pair(d: &Rc<Vec<u8>>, base: usize, size: usize, path: &str) -> R
 }
 
 /// Recognise what is at `base` and return a Container (with children), or None.
-fn open_blob(
+pub fn open_blob(
     d: &Rc<Vec<u8>>,
     base: usize,
     size: usize,

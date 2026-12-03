@@ -13,7 +13,9 @@ fn read(r: Reg) -> Result<String> {
 pub(super) fn write(r: Reg, expr: &str) -> Result<String> {
     let n = r.index()?;
     if r.bits == 16 {
-        return Ok(format!("{{ uint16_t h_ = nx::f32_to_f16(float({expr})); nx::V128 t_ = nx::vzero(); t_.u16[0] = h_; c.v[{n}] = t_; }}"));
+        return Ok(format!(
+            "{{ uint16_t h_ = nx::f32_to_f16(float({expr})); nx::V128 t_ = nx::vzero(); t_.u16[0] = h_; c.v[{n}] = t_; }}"
+        ));
     }
     let ty = match r.bits {
         32 => "float",
@@ -217,7 +219,10 @@ impl Emitter<'_> {
                         if i.op(0)?.vas != Arm64Vas::ARM64_VAS_INVALID {
                             let (bits, lanes) = self.vinfo(i.op(0)?)?;
                             let field = if bits == 32 { "f32" } else { "f64" };
-                            format!("{{ nx::V128 r = nx::vzero(); for (int k = 0; k < {lanes}; k++) r.{field}[k] = {v:?}; c.v[{}] = r; }}",d.index()?)
+                            format!(
+                                "{{ nx::V128 r = nx::vzero(); for (int k = 0; k < {lanes}; k++) r.{field}[k] = {v:?}; c.v[{}] = r; }}",
+                                d.index()?
+                            )
                         } else {
                             write(d, &format!("{v:?}"))?
                         }
@@ -232,9 +237,21 @@ impl Emitter<'_> {
                         } else if d.gp {
                             d.write(format!("c.v[{}].u{}[0]", n.index()?, d.bits))?
                         } else if n.gp {
-                            format!("{{ nx::V128 t_ = nx::vzero(); t_.u{}[0] = uint{}_t({}); c.v[{}] = t_; }}", d.bits, d.bits, n.read()?, d.index()?)
+                            format!(
+                                "{{ nx::V128 t_ = nx::vzero(); t_.u{}[0] = uint{}_t({}); c.v[{}] = t_; }}",
+                                d.bits,
+                                d.bits,
+                                n.read()?,
+                                d.index()?
+                            )
                         } else {
-                            format!("{{ nx::V128 t_ = nx::vzero(); t_.u{}[0] = c.v[{}].u{}[0]; c.v[{}] = t_; }}", d.bits, n.index()?, d.bits, d.index()?)
+                            format!(
+                                "{{ nx::V128 t_ = nx::vzero(); t_.u{}[0] = c.v[{}].u{}[0]; c.v[{}] = t_; }}",
+                                d.bits,
+                                n.index()?,
+                                d.bits,
+                                d.index()?
+                            )
                         }
                     }
                     _ => return Err(unsupported("fmov form")),

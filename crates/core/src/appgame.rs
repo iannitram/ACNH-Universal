@@ -348,7 +348,7 @@ impl Manifest {
                 "the manifest does not parse back to itself".into(),
             ));
         }
-        self.validate("", "")?;
+        self.validate(&[], "")?;
         for file in &self.files {
             let len = fs::metadata(root.join(&file.path))
                 .map_err(|e| Error::Build(format!("{}: {e}", file.path)))?
@@ -479,12 +479,19 @@ impl Manifest {
         })
     }
 
-    /// Validate that the manifest matches the expected `build_id` and `NX_GAME_ABI`,
-    /// and that every file entry has a safe relative path and valid SHA-256 hex digest.
-    pub fn validate(&self, expected_build_id: &str, expected_abi: &str) -> Result<()> {
-        if !expected_build_id.is_empty() && self.build_id != expected_build_id {
+    /// Validate that the manifest's `build_id` is one of `expected_build_ids` (compared without
+    /// regard to case; an empty set skips the check) and that its `NX_GAME_ABI` is `expected_abi`
+    /// (empty skips it), and that every file entry has a safe relative path and valid SHA-256
+    /// hex digest.
+    pub fn validate(&self, expected_build_ids: &[&str], expected_abi: &str) -> Result<()> {
+        if !expected_build_ids.is_empty()
+            && !expected_build_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&self.build_id))
+        {
             return Err(Error::Unsupported(format!(
-                "game build id mismatch: expected {expected_build_id}, got {}",
+                "game build id mismatch: expected one of {}, got {}",
+                expected_build_ids.join(", "),
                 self.build_id
             )));
         }
@@ -530,13 +537,33 @@ fn validate_manifest_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// The build ids this app accepts in a downloaded game's manifest: those of every supported
+/// game [`Version`](crate::version::Version), from the one list (`version::ALL`).
+pub fn supported_build_ids() -> Vec<&'static str> {
+    crate::version::ALL
+        .into_iter()
+        .map(crate::version::Version::build_id)
+        .collect()
+}
+
+/// The `NX_GAME_ABI` this app was built with: the value `prepare::deliver::nx_game_abi` gives
+/// for this source tree, taken at build time by the build script (a test keeps them equal).
+pub const EXPECTED_NX_GAME_ABI: &str = env!("ACNH_NX_GAME_ABI");
+
 /// Transport for fetching the game manifest and resumable file byte ranges.
 pub trait DownloadTransport {
     /// Fetch the raw `manifest.json` bytes.
     fn fetch_manifest(&mut self) -> Result<Vec<u8>>;
-    /// Fetch bytes for `path` starting at `offset` (HTTP `Range: bytes=<offset>-`),
-    /// writing them into `out` and returning the number of bytes written.
-    fn fetch_range(&mut self, path: &str, offset: u64, out: &mut dyn Write) -> Result<u64>;
+    /// Fetch bytes for `path` starting at `offset`, writing them into `out` and returning the
+    /// number of bytes written. `total` is the file's size from the manifest, so a transport
+    /// can bound each request and check the answer against it.
+    fn fetch_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        total: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64>;
 }
 
 /// A [`DownloadTransport`] that reports the bytes fetched so far and can stop the download.
@@ -601,7 +628,13 @@ impl<T: DownloadTransport> DownloadTransport for Watched<'_, T> {
         Ok(bytes)
     }
 
-    fn fetch_range(&mut self, path: &str, offset: u64, out: &mut dyn Write) -> Result<u64> {
+    fn fetch_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        total: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64> {
         let mut counting = CountingWriter {
             out,
             total: self.total,
@@ -609,7 +642,7 @@ impl<T: DownloadTransport> DownloadTransport for Watched<'_, T> {
             watch: &mut *self.watch,
             cancelled: false,
         };
-        let result = self.inner.fetch_range(path, offset, &mut counting);
+        let result = self.inner.fetch_range(path, offset, total, &mut counting);
         if counting.cancelled {
             return Err(Error::Io("download cancelled".into()));
         }
@@ -624,7 +657,7 @@ pub fn download(
     private_dir: &Path,
     dest: &Path,
     free_bytes: u64,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
     transport: &mut dyn DownloadTransport,
 ) -> Result<PathBuf> {
@@ -632,7 +665,7 @@ pub fn download(
 
     let manifest_bytes = transport.fetch_manifest()?;
     let manifest = Manifest::from_json(&manifest_bytes)?;
-    manifest.validate(expected_build_id, expected_abi)?;
+    manifest.validate(expected_build_ids, expected_abi)?;
 
     let partial = private_dir.join(PARTIAL_DIR);
     let mut needed_bytes: u64 = 0;
@@ -721,7 +754,7 @@ fn download_one(
                     .create(true)
                     .append(true)
                     .open(&dst_file)?;
-                let written = transport.fetch_range(&item.path, have, &mut file)?;
+                let written = transport.fetch_range(&item.path, have, item.size, &mut file)?;
                 file.flush()?;
                 let new_len = fs::metadata(&dst_file)?.len();
                 if written == 0 && new_len <= have {

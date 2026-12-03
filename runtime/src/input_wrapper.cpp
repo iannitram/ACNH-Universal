@@ -14,6 +14,10 @@
 
 #include <acnh_runtime.h>
 
+namespace nx::nvn {
+float uw_factor();  // nvn_ultrawide.cpp: the picture's aspect over 16:9
+}
+
 static_assert(sizeof(nx::plat::PadState) == sizeof(AcnhPadState) && alignof(nx::plat::PadState) == alignof(AcnhPadState));
 static_assert(sizeof(nx::plat::TouchButton) == sizeof(AcnhTouchButton) &&
               alignof(nx::plat::TouchButton) == alignof(AcnhTouchButton));
@@ -73,6 +77,7 @@ void host_rumble(float low_freq, float high_freq, uint32_t duration_ms) {
 uint64_t host_monotonic_ns() { return plat::monotonic_ns(); }
 size_t host_game_id(char* out, size_t cap) { return copy_str(game::kInfo.id ? game::kInfo.id : "", out, cap); }
 uint32_t host_touch_y_bias() { return game::kInfo.touch_y_bias; }
+float host_uw_factor() { return nvn::uw_factor(); }
 
 std::once_flag g_host_once;
 
@@ -91,6 +96,7 @@ void ensure_host() {
         host.monotonic_ns = host_monotonic_ns;
         host.game_id = host_game_id;
         host.touch_y_bias = host_touch_y_bias;
+        host.uw_factor = host_uw_factor;
         acnh_input_set_host(&host);
     });
 }
