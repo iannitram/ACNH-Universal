@@ -1,8 +1,8 @@
 // nx_prepare_io on synthetic inputs only (no game data): NSOs built here (LZ4 literal runs and a match, right and
 // wrong SHA-256, the real 3.0.3 build id from games/acnh/versions.txt), fake main.npdm, RomFS trees, the layouts the
-// emulators write; and the packs, compared byte for byte with tools/pack_romfs.py's and tools/pack_spirv.py's and read
-// back as runtime/src/hle_fs.cpp and nvn_shaders.cpp read them. Exit 0 when all pass.
-// usage: prepare_io_test <source dir> [python]
+// emulators write; and the packs, checked byte for byte against the expected layout and read back as
+// runtime/src/hle_fs.cpp and nvn_shaders.cpp read them. Exit 0 when all pass.
+// usage: prepare_io_test <source dir>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -34,21 +34,7 @@ static int g_failed = 0, g_checks = 0;
     } while (0)
 
 static fs::path g_tmp;
-static std::string g_src, g_python;
-
-#ifdef _WIN32
-static const char* kNull = "NUL";
-#else
-static const char* kNull = "/dev/null";
-#endif
-
-// A command line run by the shell; cmd.exe wants the whole of a line that starts with a quote quoted once more.
-static int sh(std::string cmd) {
-#ifdef _WIN32
-    cmd = "\"" + cmd + "\"";
-#endif
-    return std::system(cmd.c_str());
-}
+static std::string g_src;
 
 static std::string s(const fs::path& p) { return p.string(); }
 
@@ -118,19 +104,6 @@ static void test_nso() {
     nn[0] = 'X';
     CHECK(nso_to_flat(nn, img).error == NsoError::NotNso);
     CHECK(nso_to_flat(Bytes(nso.begin(), nso.begin() + 0x80), img).error == NsoError::NotNso);
-
-    // tools/nso2bin.py writes the same image (retired in #34; run only if present).
-    if (!g_python.empty() && fs::exists(fs::path(g_src) / "tools" / "nso2bin.py") &&
-        sh("\"" + g_python + "\" -c \"import lz4.block\" 2>" + kNull) == 0) {
-        const fs::path in = g_tmp / "nso2bin" / "main", outp = g_tmp / "nso2bin" / "main.bin";
-        write_file(in, nso);
-        CHECK(sh("\"" + g_python + "\" \"" + g_src + "/tools/nso2bin.py\" \"" + s(in) + "\" \"" + s(outp) + "\" >" + kNull) == 0);
-        Bytes mine;
-        CHECK(nso_to_flat(nso, mine).ok() && read_all(outp) == mine);
-        std::printf("  nso2bin.py: same image (%zu bytes)\n", mine.size());
-    } else {
-        std::printf("  SKIP nso2bin.py comparison (no python or no lz4 module)\n");
-    }
 }
 
 static void test_good_and_versions() {
@@ -310,7 +283,7 @@ static void test_containers() {
     std::string perr;
     CHECK(romfs_pak_layout(s(d / "romfs"), pl, perr, {}, true) && pl.files.size() == files + 1);
     for (const RomfsPakEntry& e : pl.files) CHECK(e.path.find(".nca") == std::string::npos);
-    CHECK(romfs_pak_layout(s(d / "romfs"), pl, perr) && pl.files.size() == files + 3);  // pack_romfs.py's: everything
+    CHECK(romfs_pak_layout(s(d / "romfs"), pl, perr) && pl.files.size() == files + 3);  // everything the pack holds
     CHECK(is_game_package("A.NSP") && is_game_package("b.xcz") && !is_game_package("nsp") && !is_game_package("x.bin"));
     fs::remove(d / "romfs" / "Model" / "deep" / "x.nca");
     fs::remove(d / "romfs" / "Model" / "deep" / "kept.bin");
@@ -598,13 +571,6 @@ static void test_dlc() {
 
 // ---- the packs ----------------------------------------------------------------------------------------------------
 
-static bool run_python(const std::vector<std::string>& args, const fs::path& stdout_to = {}) {
-    std::string cmd = "\"" + g_python + "\" -I";
-    for (const std::string& a : args) cmd += " \"" + a + "\"";
-    if (!stdout_to.empty()) cmd += " >\"" + s(stdout_to) + "\"";
-    return sh(cmd) == 0;
-}
-
 // romfs.pak read back as hle_fs.cpp's pak() reads it: path -> (offset, size).
 static bool read_romfs_pak(const fs::path& p, std::map<std::string, std::pair<int64_t, int64_t>>& files) {
     FILE* f = std::fopen(s(p).c_str(), "rb");
@@ -680,21 +646,6 @@ static void test_romfs_pak() {
     CHECK(write_romfs_pak(s(g_tmp / "emptytree"), s(g_tmp / "empty.pak")).ok);
     CHECK(fs::file_size(g_tmp / "empty.pak") == 12);
 
-    // tools/pack_romfs.py: the same bytes, the same --size (retired in #34; run only if present).
-    if (!g_python.empty() && fs::exists(fs::path(g_src) / "tools" / "pack_romfs.py")) {
-        const fs::path theirs = g_tmp / "romfs_py.pak", size_out = g_tmp / "romfs_py.size";
-        CHECK(run_python({g_src + "/tools/pack_romfs.py", s(t), s(theirs)}));
-        CHECK(read_all(theirs) == pak);
-        CHECK(run_python({g_src + "/tools/pack_romfs.py", s(t), "--size"}, size_out));
-        const Bytes sz = read_all(size_out);
-        CHECK(std::stoull(std::string(sz.begin(), sz.end())) == l.size);
-        CHECK(run_python({g_src + "/tools/pack_romfs.py", s(g_tmp / "emptytree"), s(g_tmp / "empty_py.pak")}));
-        CHECK(read_all(g_tmp / "empty.pak") == read_all(g_tmp / "empty_py.pak"));
-        std::printf("  pack_romfs.py: same %zu bytes\n", pak.size());
-    } else {
-        std::printf("  SKIP pack_romfs.py comparison (no python or script retired)\n");
-    }
-
     // Cancelled before it starts, and half way through a big file (the first progress call, at 16 MiB): nothing
     // left, an older pack kept as it was.
     std::atomic<bool> cancel{true};
@@ -763,27 +714,14 @@ static void test_spirv_pak() {
     }
     CHECK(got.size() == 5 && got["results.tsv"] == want["results.tsv"] && got["0123456789abcdef"] == want["0123456789abcdef.spv"]);
     CHECK(got["dead"].empty() && got["Beef"] == want["Beef.spv"] && got["00ff"] == want["00ff.spv"]);
-
-    if (!g_python.empty() && fs::exists(fs::path(g_src) / "tools" / "pack_spirv.py")) {
-        fs::remove(t / "results.tsv");
-        CHECK(run_python({g_src + "/tools/pack_spirv.py", s(t), s(g_tmp / "spirv_nores_py.pak")}, g_tmp / "py.out"));
-        CHECK(read_all(g_tmp / "spirv_nores_py.pak") == read_all(mine));
-        write_file(t / "results.tsv", want["results.tsv"]);
-        CHECK(run_python({g_src + "/tools/pack_spirv.py", s(t), s(g_tmp / "spirv_py.pak")}, g_tmp / "py.out"));
-        CHECK(read_all(g_tmp / "spirv_py.pak") == pak);
-        std::printf("  pack_spirv.py: same %zu bytes\n", pak.size());
-    } else {
-        std::printf("  SKIP pack_spirv.py comparison (no python or script retired)\n");
-    }
 }
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::printf("usage: prepare_io_test <source dir> [python]\n");
+        std::printf("usage: prepare_io_test <source dir>\n");
         return 2;
     }
     g_src = argv[1];
-    g_python = argc > 2 ? argv[2] : "";
     g_tmp = fs::absolute("prepare_io_test.tmp");
     fs::remove_all(g_tmp);
     fs::create_directories(g_tmp);
