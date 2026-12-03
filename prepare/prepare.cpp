@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -376,6 +377,12 @@ private:
         push(LogLine{job().st.stage, s});
     }
 
+    // One run's log, beside nx.log: nx-20261202-210604-1234.log (#599).
+    static bool is_run_log(const std::string& n) {
+        static const std::regex re(R"(nx(_play)?-\d{8}-\d{6}-\d+\.log)");
+        return std::regex_match(n, re);
+    }
+
     // Whether a folder holds only what the game keeps for the player, none of which the preparation touches: the
     // settings changed or the saves put back before the game was prepared (RecompLauncher does both).
     static bool only_the_players(const fs::path& folder) {
@@ -386,7 +393,7 @@ private:
             const std::string n = str(it->path().filename());
             const fs::file_status st = it->symlink_status(e2);
             const bool file = n == "config.ini" || n == "users.txt" || n == "nx.log" || n == "nx.log.prev" ||
-                              n == "nx_play.log" || n == "nx_play.log.prev" ||
+                              n == "nx_play.log" || n == "nx_play.log.prev" || is_run_log(n) ||
                               n == ".DS_Store" || n == "desktop.ini";  // what Finder and Explorer leave in a folder
             if (e2 || !(n == "user" ? fs::is_directory(st) : file && fs::is_regular_file(st))) return false;
         }

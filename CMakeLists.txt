@@ -152,6 +152,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(pad_choice_test tests/pad_choice_test.cpp)
     target_include_directories(pad_choice_test PRIVATE runtime/src)
     add_test(NAME pad_choice COMMAND pad_choice_test)
+    add_executable(budget_test tests/budget_test.cpp)
+    target_include_directories(budget_test PRIVATE games/acnh)
+    add_test(NAME budget COMMAND budget_test)
     add_executable(test_virtual_pad_test tests/test_virtual_pad_test.cpp runtime/src/test_virtual_pad.cpp)
     target_compile_definitions(test_virtual_pad_test PRIVATE NX_TEST_VIRTUAL_PAD_STANDALONE)
     target_include_directories(test_virtual_pad_test PRIVATE runtime/src)
@@ -646,7 +649,7 @@ elseif(IOS)
         message(FATAL_ERROR "MoltenVK not found at ${NX_IOS_MOLTENVK}: run tools/build_ios.sh <sdk>")
     endif()
     # save-relay in the player (issue #172): the Rust runtime library, built by tools/build_ios.sh
-    # (cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
+    # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
     # acnh_relay_after_game (platform_mac.cpp calls them); the generic block below links it.
     if(NOT NX_RUNTIME_ARCHIVE)
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE is not set: run tools/build_ios.sh <sdk> (it builds libacnh_runtime.a)")

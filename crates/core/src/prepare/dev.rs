@@ -1,5 +1,5 @@
-//! The hidden `acnh-universal dev` commands: the build tools the scripts used to run from
-//! Python, in Rust (SPEC.md M13). The CLI layer only parses the arguments; the work is here.
+//! The hidden `acnh-universal dev` commands: the build tools the old developer scripts used to
+//! run, in Rust (SPEC.md M13). The CLI layer only parses the arguments; the work is here.
 
 use super::*;
 use crate::archive;
@@ -360,7 +360,7 @@ fn copy_dotnet_notices(
     Ok(())
 }
 
-/// Read a UTF-8 file, dropping the byte-order mark Python's `utf-8-sig` drops.
+/// Read a UTF-8 file, dropping the leading byte-order mark that `utf-8-sig` decoding strips.
 fn read_utf8_bom(path: &Path) -> Result<String> {
     let text = std::fs::read_to_string(path)?;
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
@@ -466,7 +466,7 @@ fn fetch_ryubing(root: &Path, notes: &mut dyn FnMut(DevNote)) -> Result<()> {
 }
 
 /// The licence notices of the Rust crates linked into `packages` for `target`, in `out`: the
-/// `dev rust-licenses` command, byte-identical to the old Python tool.
+/// `dev rust-licenses` command, byte-identical to the old script's output.
 pub fn dev_rust_licenses(out: &Path, target: &str, packages: &[String]) -> Result<()> {
     let roots = if packages.is_empty() {
         DEFAULT_PACKAGES
@@ -784,13 +784,13 @@ fn without_angle(text: &str) -> String {
     out
 }
 
-/// Text as Python's `open(..., encoding="utf-8")` reads it: universal newlines.
+/// Text read as UTF-8 with universal newlines: CRLF and CR read as LF.
 fn read_text(path: &Path) -> Result<String> {
     let text = std::fs::read_to_string(path)?;
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-/// Text as Python's `open(..., "w", encoding="utf-8")` writes it, but LF on every OS:
+/// Text written as UTF-8, but writes LF on every OS:
 /// release files are LF everywhere, so no platform newline is ever substituted.
 fn write_text(path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text)?;
