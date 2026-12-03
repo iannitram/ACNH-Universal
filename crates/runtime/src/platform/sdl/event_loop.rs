@@ -1,8 +1,8 @@
 //! `sdl_start` and the main thread's event loop, the Vulkan surface hand-off and (on Apple) the
 //! Metal layer MoltenVK draws through.
 //!
-//! Input and audio stay C++: the loop calls the host's `sample_input` and its settings-screen
-//! `ui_event` around each event. The other platform hosts keep their OS glue.
+//! Input is [`super::pads`], sampled each turn; audio stays C++ and the loop calls the host's
+//! settings-screen `ui_event` around each event. The other platform hosts keep their OS glue.
 
 use std::ffi::{c_char, c_void};
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
