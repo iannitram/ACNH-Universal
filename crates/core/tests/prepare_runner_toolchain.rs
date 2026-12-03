@@ -256,6 +256,7 @@ fn a_missing_speedfix_patch_warns_and_builds_without_it() {
     assert!(args.is_empty());
     let warning = warning.expect("SpeedFix on without a patch says so");
     assert!(warning.contains("no speedfix_main.pchtxt"), "{warning}");
+    assert!(warning.contains("exefs/"), "{warning}");
     assert!(warning.contains("30 fps"), "{warning}");
     let _ = std::fs::remove_dir_all(&dir);
 }

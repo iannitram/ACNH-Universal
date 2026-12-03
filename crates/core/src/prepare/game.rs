@@ -213,7 +213,7 @@ pub fn speedfix_args(
             Vec::new(),
             Some(
                 "SpeedFix is on but no speedfix_main.pchtxt was found (game folder, \
-                 private/mods_cache): building without it, the game will run at 30 fps"
+                 exefs/, private/mods_cache): building without it, the game will run at 30 fps"
                     .to_owned(),
             ),
         ),
