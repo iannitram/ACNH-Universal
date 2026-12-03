@@ -8,6 +8,7 @@
 //! `runtime/src/platform_win_host.cpp`, behind the `acnh_platform_host_*` functions called here.
 
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::io::Write;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -58,6 +59,18 @@ fn log(line: &str) {
     if let Ok(c) = CString::new(line.replace('\0', " ")) {
         // SAFETY: `c` is a NUL-terminated string and the host only reads it.
         unsafe { acnh_platform_host_log(c.as_ptr()) };
+    }
+}
+
+// Runs an entry point's body so a panic cannot leave it (the function cannot unwind, #682): the panic
+// goes to stderr (where `nx::log` writes) and the entry point returns `fallback`.
+fn guarded<T>(what: &str, fallback: T, f: impl FnOnce() -> T) -> T {
+    match windows::catch_panic(f) {
+        Ok(v) => v,
+        Err(msg) => {
+            let _ = writeln!(std::io::stderr(), "panic in {what}: {msg}");
+            fallback
+        }
     }
 }
 
@@ -177,6 +190,13 @@ fn arm_watch() {
 // NX_WATCH=<hex address>: hardware write watchpoint (DR0, 8 bytes) on the game's thread; each write
 // (up to 30) logs the host module/offset and the guest context.
 unsafe extern "system" fn watch_handler(e: *mut EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: `e` is the kernel's pointer, passed on unchanged.
+    guarded("watch_handler", EXCEPTION_CONTINUE_SEARCH, || unsafe {
+        watch_handler_body(e)
+    })
+}
+
+unsafe fn watch_handler_body(e: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: the kernel passes a live EXCEPTION_POINTERS for this exception.
     let r = unsafe { (*e).ExceptionRecord };
     if r.is_null() {
@@ -212,6 +232,13 @@ unsafe extern "system" fn watch_handler(e: *mut EXCEPTION_POINTERS) -> i32 {
 // NX_THROW_TRACE=1: log the host call stack of every C++ throw that is not a guest longjmp (first
 // chance).
 unsafe extern "system" fn throw_tracer(e: *mut EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: `e` is the kernel's pointer, passed on unchanged.
+    guarded("throw_tracer", EXCEPTION_CONTINUE_SEARCH, || unsafe {
+        throw_tracer_body(e)
+    })
+}
+
+unsafe fn throw_tracer_body(e: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: the kernel passes a live EXCEPTION_POINTERS for this exception.
     let r = unsafe { (*e).ExceptionRecord };
     if r.is_null() {
@@ -235,6 +262,13 @@ unsafe extern "system" fn throw_tracer(e: *mut EXCEPTION_POINTERS) -> i32 {
 }
 
 unsafe extern "system" fn crash_handler(e: *const EXCEPTION_POINTERS) -> i32 {
+    // SAFETY: `e` is the kernel's pointer, passed on unchanged.
+    guarded("crash_handler", EXCEPTION_EXECUTE_HANDLER, || unsafe {
+        crash_handler_body(e)
+    })
+}
+
+unsafe fn crash_handler_body(e: *const EXCEPTION_POINTERS) -> i32 {
     // SAFETY: the kernel passes a live EXCEPTION_POINTERS for this fault.
     let (r, ctx) = unsafe { ((*e).ExceptionRecord, (*e).ContextRecord) };
     // SAFETY: `r` is the live exception record for this fault.
@@ -270,7 +304,13 @@ fn game_thread() {
 }
 
 extern "C" fn run_game(_arg: *mut c_void) {
-    game_thread();
+    // A panic on the game thread ends the process, as a fatal does: it cannot unwind out of here.
+    if !guarded("game_thread", false, || {
+        game_thread();
+        true
+    }) {
+        windows::acnh_platform_exit_process(1);
+    }
     // SAFETY: after `nx::boot` returns the process ends from this thread, as the C++ lambda did.
     windows::acnh_platform_exit_process(0);
 }
@@ -280,6 +320,10 @@ extern "C" fn run_game(_arg: *mut c_void) {
 /// cbindgen:ignore
 #[no_mangle]
 pub extern "C" fn main() -> c_int {
+    guarded("main", 1, player_main)
+}
+
+fn player_main() -> c_int {
     // SAFETY: config.ini -> NX_* defaults; the host only reads its own config.
     unsafe { acnh_platform_host_config_apply() };
     // SAFETY: reads the report mode set by the config.

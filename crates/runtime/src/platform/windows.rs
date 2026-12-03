@@ -113,6 +113,18 @@ pub fn throw_stack_line(offsets: &[u64]) -> String {
     s
 }
 
+/// Runs `f`, turning a panic into its message. The player's entry points (`main`, the crash and
+/// watch handlers, the game thread) are `extern "C"` or `extern "system"`: a panic that left one
+/// would abort the process with "panic in a function that cannot unwind" (#682).
+pub fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
+        p.downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic with no message".to_string())
+    })
+}
+
 // ---- bindings ----------------------------------------------------------------------------------
 
 #[cfg(windows)]
@@ -894,6 +906,20 @@ mod tests {
         assert_eq!(data_root_value(Some("/srv/data"), "default"), "/srv/data");
         assert_eq!(data_root_value(None, "default"), "default");
         assert_eq!(data_root_value(Some(""), "default"), "");
+    }
+
+    #[test]
+    fn a_panic_is_caught_with_its_message() {
+        assert_eq!(catch_panic(|| 5), Ok(5));
+        let r = std::panic::catch_unwind(|| {
+            // The default hook would print to the test's stderr; the message is what matters.
+            catch_panic(|| -> i32 { panic!("boom {}", 1) })
+        });
+        assert_eq!(r.unwrap(), Err("boom 1".to_string()));
+        assert_eq!(
+            catch_panic(|| -> i32 { panic!("plain") }),
+            Err("plain".to_string())
+        );
     }
 
     #[test]
