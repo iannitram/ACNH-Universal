@@ -497,6 +497,8 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
             if odd && host.generation() != v.generation {
                 odd = false;
                 possible = true;
+                // Upstream looks again on the backoff when the look after a display change finds nothing.
+                lost = true;
                 v.generation = host.generation();
                 next_measure = host.now();
                 backoff = FIRST_WAIT;
@@ -551,6 +553,7 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
                 }
             }
         } else if host.generation() != v.generation {
+            lost = true;
             v.generation = host.generation();
             next_measure = now;
             backoff = FIRST_WAIT;
@@ -705,6 +708,8 @@ mod vsync_loop_tests {
         stop_vblanks_at: u64,
         vblanks_back_at: u64,
         gen_change_at: u64,
+        /// The display's rate from `gen_change_at` on (`hz` before).
+        hz_after: i32,
         signals: Cell<u64>,
         first_signal: Cell<u64>,
         measure_delay: u64,
@@ -726,6 +731,7 @@ mod vsync_loop_tests {
                 stop_vblanks_at: u64::MAX,
                 vblanks_back_at: u64::MAX,
                 gen_change_at: u64::MAX,
+                hz_after: hz,
                 signals: Cell::new(0),
                 first_signal: Cell::new(0),
                 measure_delay,
@@ -739,14 +745,22 @@ mod vsync_loop_tests {
             }
         }
 
+        fn hz_now(&self) -> i32 {
+            if self.now.get() >= self.gen_change_at {
+                self.hz_after
+            } else {
+                self.hz
+            }
+        }
+
         fn period(&self) -> u64 {
-            1_000_000_000 / self.hz as u64
+            1_000_000_000 / self.hz_now() as u64
         }
 
         /// No vblanks right now: none at all, or the display's outage.
         fn dark(&self) -> bool {
             let now = self.now.get();
-            self.hz <= 0 || (now >= self.stop_vblanks_at && now < self.vblanks_back_at)
+            self.hz_now() <= 0 || (now >= self.stop_vblanks_at && now < self.vblanks_back_at)
         }
     }
 
@@ -811,7 +825,7 @@ mod vsync_loop_tests {
             if self.dark() {
                 return MeasurePoll::NoVblanks;
             }
-            let period = 1e9 / self.hz as f64;
+            let period = 1e9 / self.hz_now() as f64;
             MeasurePoll::Found(Vblanks {
                 vblank: self.now.get().max(1),
                 period,
@@ -923,5 +937,28 @@ mod vsync_loop_tests {
         run_vsync_loop(&mut f, true);
         assert_eq!(f.measures.get(), 2, "the start, then once after the change");
         assert_eq!(f.per_tick.get(), 0);
+    }
+
+    #[test]
+    fn a_display_change_that_finds_no_vblanks_keeps_looking() {
+        // 75 Hz (odd, adopted), then at 1 s the window is on a display that is dark until 2.5 s, then 180 Hz. The look
+        // at 1 s finds nothing; the next, on the 2 s backoff, at 3 s finds 180 Hz and the ticks resume.
+        let mut f = Fake::new(75, 6 * SECOND, 0);
+        f.gen_change_at = SECOND;
+        f.hz_after = 180;
+        f.stop_vblanks_at = SECOND;
+        f.vblanks_back_at = SECOND * 5 / 2;
+        run_vsync_loop(&mut f, true);
+        assert_eq!(
+            f.measures.get(),
+            3,
+            "the start, the look at the change, the backoff"
+        );
+        assert_eq!(f.per_tick_seen.get(), 3, "the ticks resumed");
+        assert!(
+            f.last_ticks_at.get() > 2 * SECOND,
+            "ticks again from {} ns, after the backoff",
+            f.last_ticks_at.get()
+        );
     }
 }
