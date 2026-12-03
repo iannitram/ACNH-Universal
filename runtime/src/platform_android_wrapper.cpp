@@ -1797,31 +1797,45 @@ static void game_mode_sync(android_app* app) {
     if (!app || !app->activity || android_get_device_api_level() < 31) return;
     JNIEnv* env = nullptr;
     if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
-    jobject act = app->activity->clazz;
-    jclass actc = env->GetObjectClass(act);
-    jobject gm = env->CallObjectMethod(act, env->GetMethodID(actc, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;"),
-                                       env->NewStringUTF("game"));
-    if (env->ExceptionCheck() || !gm) {
+    // android_main is a long-lived attached native thread: references otherwise survive every resume.
+    if (env->PushLocalFrame(16) != JNI_OK) {
         env->ExceptionClear();
         return;
     }
-    jclass gmc = env->GetObjectClass(gm);
-    jint mode = env->CallIntMethod(gm, env->GetMethodID(gmc, "getGameMode", "()I"));
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        mode = 0;
-    }
-    acnh_platform_set_game_mode(mode);
-    if (android_get_device_api_level() >= 33) {
+    [&] {
+        jobject act = app->activity->clazz;
+        jclass actc = env->GetObjectClass(act);
+        if (!actc || env->ExceptionCheck()) return;
+        jmethodID service = env->GetMethodID(actc, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+        if (!service || env->ExceptionCheck()) return;
+        jstring name = env->NewStringUTF("game");
+        if (!name || env->ExceptionCheck()) return;
+        jobject gm = env->CallObjectMethod(act, service, name);
+        if (env->ExceptionCheck() || !gm) return;
+        jclass gmc = env->GetObjectClass(gm);
+        if (!gmc || env->ExceptionCheck()) return;
+        jmethodID get_mode = env->GetMethodID(gmc, "getGameMode", "()I");
+        if (!get_mode || env->ExceptionCheck()) return;
+        jint mode = env->CallIntMethod(gm, get_mode);
+        if (env->ExceptionCheck()) return;
+        acnh_platform_set_game_mode(mode);
+        if (android_get_device_api_level() < 33) return;
         jclass gsc = env->FindClass("android/app/GameState");
-        if (gsc && !env->ExceptionCheck()) {
-            jint uninterruptible = env->GetStaticIntField(gsc, env->GetStaticFieldID(gsc, "MODE_GAMEPLAY_UNINTERRUPTIBLE", "I"));
-            jobject state = env->NewObject(gsc, env->GetMethodID(gsc, "<init>", "(ZI)V"), JNI_FALSE, uninterruptible);
-            if (state && !env->ExceptionCheck())
-                env->CallVoidMethod(gm, env->GetMethodID(gmc, "setGameState", "(Landroid/app/GameState;)V"), state);
-        }
-        if (env->ExceptionCheck()) env->ExceptionClear();
-    }
+        if (!gsc || env->ExceptionCheck()) return;
+        jfieldID field = env->GetStaticFieldID(gsc, "MODE_GAMEPLAY_UNINTERRUPTIBLE", "I");
+        if (!field || env->ExceptionCheck()) return;
+        jint uninterruptible = env->GetStaticIntField(gsc, field);
+        if (env->ExceptionCheck()) return;
+        jmethodID ctor = env->GetMethodID(gsc, "<init>", "(ZI)V");
+        if (!ctor || env->ExceptionCheck()) return;
+        jobject state = env->NewObject(gsc, ctor, JNI_FALSE, uninterruptible);
+        if (!state || env->ExceptionCheck()) return;
+        jmethodID set_state = env->GetMethodID(gmc, "setGameState", "(Landroid/app/GameState;)V");
+        if (!set_state || env->ExceptionCheck()) return;
+        env->CallVoidMethod(gm, set_state, state);
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
 }
 
 // The window's frame rate (API 30+): SurfaceFlinger and the OEM's frame pacer learn the game's cadence (30 or 60)

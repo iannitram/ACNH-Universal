@@ -114,8 +114,9 @@ void place(int role, pid_t tid = 0) {
     CPU_ZERO(&set);
     for (size_t k = 0; k < c.cluster.size(); k++)
         if (c.cluster[k] > 0) CPU_SET(int(k), &set);
-    static uint64_t failed = 0;
-    if (failed++ % 100 == 0)
+    static std::atomic<uint64_t> failures{0};
+    const uint64_t failed = failures.fetch_add(1, std::memory_order_relaxed) + 1;
+    if ((failed - 1) % 100 == 0)
         log("threads: sched_setaffinity to role %d's cores failed %llu times: all big cores instead", role,
             (unsigned long long)failed);
     sched_setaffinity(tid, sizeof set, &set);

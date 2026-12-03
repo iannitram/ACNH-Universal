@@ -141,11 +141,13 @@ const AdpfApi& adpf_api() {
 struct AdpfConfigApi {
     using Create = void* (*)();
     using Release = void (*)(void*);
-    using SetTids = int (*)(void*, const int32_t*, size_t);
-    using SetTarget = int (*)(void*, int64_t);
-    using SetBool = int (*)(void*, bool);
+    using SetTids = void (*)(void*, const int32_t*, size_t);
+    using SetTarget = void (*)(void*, int64_t);
+    using SetBool = void (*)(void*, bool);
     using SetSurfaces = void (*)(void*, ANativeWindow**, size_t, void**, size_t);
     using CreateUsing = int (*)(void*, void*, void**);
+    using MaxThreads = int (*)(void*);
+    MaxThreads max_threads = nullptr;
     Create create = nullptr;
     Release release = nullptr;
     SetTids tids = nullptr;
@@ -172,15 +174,17 @@ static const AdpfConfigApi& adpf_config_api() {
             reinterpret_cast<AdpfConfigApi::SetBool>(dlsym(lib, "ASessionCreationConfig_setPreferPowerEfficiency"));
         x.surfaces = reinterpret_cast<AdpfConfigApi::SetSurfaces>(dlsym(lib, "ASessionCreationConfig_setNativeSurfaces"));
         x.create_using = reinterpret_cast<AdpfConfigApi::CreateUsing>(dlsym(lib, "APerformanceHint_createSessionUsingConfig"));
-        x.ok = x.create && x.release && x.tids && x.target && x.pipeline && x.create_using;
+        x.max_threads = reinterpret_cast<AdpfConfigApi::MaxThreads>(
+            dlsym(lib, "APerformanceHint_getMaxGraphicsPipelineThreadsCount"));
+        x.ok = x.max_threads && x.create && x.release && x.tids && x.target && x.pipeline && x.create_using;
         return x;
     }();
     return a;
 }
 
-// API 34+: the session's threads replaced in place. A graphics pipeline session takes at most kPipelineMax.
-static bool g_pipeline_session = false;
-constexpr size_t kPipelineMax = 5;  // MaxGraphicsPipelineThreadsCount on the devices seen
+// All session callbacks run under Rust's adpf_mu (including create and set_threads).
+// Zero means a plain session; otherwise the device's graphics pipeline thread limit.
+static size_t g_pipeline_max = 0;
 
 int32_t host_adpf_set_threads(void* s, const int32_t* tids, size_t count) {
     using SetThreads = int (*)(void*, const int32_t*, size_t);
@@ -189,7 +193,7 @@ int32_t host_adpf_set_threads(void* s, const int32_t* tids, size_t count) {
         return lib ? reinterpret_cast<SetThreads>(dlsym(lib, "APerformanceHint_setThreads")) : nullptr;
     }();
     if (!fn || !s) return -1;
-    return fn(s, tids, g_pipeline_session ? std::min(count, kPipelineMax) : count);
+    return fn(s, tids, g_pipeline_max ? std::min(count, g_pipeline_max) : count);
 }
 
 void* host_adpf_create(const int32_t* tids, size_t count, int64_t target_ns) {
@@ -198,12 +202,14 @@ void* host_adpf_create(const int32_t* tids, size_t count, int64_t target_ns) {
     void* mgr = a.get_manager();
     if (!mgr) return nullptr;
     const AdpfConfigApi& c = adpf_config_api();
-    if (c.ok) {
+    const int max_threads = c.ok ? c.max_threads(mgr) : 0;
+    if (max_threads > 0) {
+        const size_t limit = size_t(max_threads);
         void* cfg = c.create();
         void* session = nullptr;
         int r = -1;
         if (cfg) {
-            c.tids(cfg, tids, std::min(count, kPipelineMax));
+            c.tids(cfg, tids, std::min(count, limit));
             c.target(cfg, target_ns);
             c.pipeline(cfg, true);
             if (c.efficiency) c.efficiency(cfg, false);
@@ -216,13 +222,15 @@ void* host_adpf_create(const int32_t* tids, size_t count, int64_t target_ns) {
         if (said != outcome) {
             said = outcome;
             nx::log("adpf: graphics pipeline session (%zu of %zu threads, window %s): %s (%d)",
-                    std::min(count, kPipelineMax), count, android_window() ? "bound" : "none",
+                    std::min(count, limit), count, android_window() ? "bound" : "none",
                     outcome ? "made" : "refused, a plain session instead", r);
         }
-        g_pipeline_session = outcome;
+        // EBUSY still returns a live session: close it before falling back.
+        if (!outcome && session) a.close(session);
+        g_pipeline_max = outcome ? limit : 0;
         if (outcome) return session;
     }
-    g_pipeline_session = false;
+    g_pipeline_max = 0;
     return a.create(mgr, tids, count, target_ns);
 }
 
