@@ -5,7 +5,15 @@ use super::*;
 /// The folders, and the top-level files, the player is built from. `crates/` holds the
 /// runtime crate and everything it depends on in the workspace; `prepare/` holds the C++
 /// player and the game library's build; `third_party/` holds the libraries they link.
-const PLAYER_DIRS: [&str; 5] = ["runtime", "crates", "games", "prepare", "third_party"];
+/// `assets/` holds the Windows player's icon, resource script and manifest.
+const PLAYER_DIRS: [&str; 6] = [
+    "runtime",
+    "crates",
+    "games",
+    "prepare",
+    "third_party",
+    "assets",
+];
 const PLAYER_FILES: [&str; 3] = ["CMakeLists.txt", "Cargo.toml", "Cargo.lock"];
 
 /// A build folder or a private folder: no input of the player, and slow to walk.
@@ -86,6 +94,9 @@ fn collect_player_files(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)
             }
             collect_player_files(&entry.path(), root, out)?;
         } else if file_type.is_file() {
+            if name == ".DS_Store" {
+                continue; // Finder rewrites it: no input, and it would rebuild the player
+            }
             push_player_file(&entry.path(), root, out)?;
         }
     }
@@ -363,7 +374,36 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
 
 #[cfg(test)]
 mod player_hash_tests {
-    use super::{player_hash_with, Os};
+    use super::{player_hash, player_hash_with, Os};
+
+    #[test]
+    fn the_player_hash_walks_the_inputs_and_skips_outputs_and_finder_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (path, text) in [
+            ("crates/a/src/lib.rs", "one"),
+            ("CMakeLists.txt", "cmake"),
+            ("assets/app.rc", "rc"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let base = player_hash(root, Os::Linux).unwrap();
+        for noise in [
+            "crates/a/target/x.o",
+            "crates/a/build-x/y",
+            "private/z",
+            "crates/.DS_Store",
+        ] {
+            let file = root.join(noise);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "noise").unwrap();
+        }
+        assert_eq!(base, player_hash(root, Os::Linux).unwrap());
+        std::fs::write(root.join("assets/app.rc"), "changed").unwrap();
+        assert_ne!(base, player_hash(root, Os::Linux).unwrap());
+    }
 
     fn files() -> Vec<(String, Vec<u8>)> {
         vec![
