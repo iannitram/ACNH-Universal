@@ -116,6 +116,7 @@ pub struct AcnhInputHost {
     pub monotonic_ns: Option<extern "C" fn() -> u64>,
     pub game_id: Option<extern "C" fn(out: *mut c_char, cap: usize) -> usize>,
     pub touch_y_bias: Option<extern "C" fn() -> u32>,
+    pub uw_factor: Option<extern "C" fn() -> f32>,
 }
 
 // SAFETY: `AcnhInputHost` only holds plain function pointers.
@@ -214,6 +215,10 @@ pub(crate) fn host_touch_y_bias() -> u32 {
     host_copy().touch_y_bias.map(|f| f()).unwrap_or(0)
 }
 
+pub(crate) fn host_uw_factor() -> f32 {
+    host_copy().uw_factor.map(|f| f()).unwrap_or(1.0)
+}
+
 pub(crate) fn now_ms() -> i64 {
     let start = MONO_START.get_or_init(Instant::now);
     start.elapsed().as_millis() as i64
@@ -259,14 +264,9 @@ pub(crate) fn parse_c_u64(s: &str) -> u64 {
     s[..digits_end].parse().unwrap_or(0)
 }
 
-pub(crate) fn parse_two_u32_x(s: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_two_i32_x(s: &str) -> Option<(i32, i32)> {
     let (a, b) = s.split_once('x')?;
-    let x_end = a.find(|c: char| !c.is_ascii_digit()).unwrap_or(a.len());
-    let y_end = b.find(|c: char| !c.is_ascii_digit()).unwrap_or(b.len());
-    if x_end == 0 || y_end == 0 {
-        return None;
-    }
-    Some((a[..x_end].parse().ok()?, b[..y_end].parse().ok()?))
+    Some((parse_c_int(a)?, parse_c_int(b)?))
 }
 
 pub(crate) unsafe fn write_u32(ptr: *mut u8, off: usize, val: u32) {
@@ -840,5 +840,104 @@ mod tests {
 
         TEST_FRAME.store(54, Ordering::Relaxed);
         assert!(!acnh_input_keyboard_typing());
+    }
+
+    #[test]
+    fn to_touch_and_ultrawide_mouse() {
+        assert_eq!(to_touch(0.25, 1280.0, 1.0), 320);
+        assert_eq!(to_touch(0.5, 1280.0, 1.5), 640);
+        assert_eq!(to_touch(0.75, 1280.0, 1.5), 1120);
+        assert_eq!(to_touch(0.0, 1280.0, 1.5), -320);
+
+        let _g = TEST_LOCK.lock_or_recover();
+        extern "C" fn uw_150() -> f32 {
+            1.5
+        }
+        let host = AcnhInputHost {
+            frame: Some(test_frame),
+            game_id: Some(test_game_id),
+            uw_factor: Some(uw_150),
+            ..Default::default()
+        };
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_input_set_host(&host as *const AcnhInputHost) };
+        acnh_input_set_picture_box(0.0, 0.0, 1.0, 1.0);
+        TEST_FRAME.store(200, Ordering::Relaxed);
+        acnh_input_set_mouse_touch(true, 0.75, 0.5);
+        let (mut x, mut y) = (0i32, 0i32);
+        // SAFETY: test-only: live locals.
+        assert!(unsafe { acnh_input_touch_held(&mut x, &mut y) });
+        assert_eq!((x, y), (1120, 360));
+
+        // Left side outside the 16:9 UI on an ultrawide picture maps to negative touch x.
+        TEST_FRAME.store(201, Ordering::Relaxed);
+        acnh_input_set_mouse_touch(true, 0.0, 0.5);
+        // SAFETY: test-only: live locals.
+        assert!(unsafe { acnh_input_touch_held(&mut x, &mut y) });
+        assert_eq!((x, y), (-320, 360));
+        acnh_input_set_mouse_touch(false, 0.0, 0.5);
+        TEST_FRAME.store(202, Ordering::Relaxed);
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe { acnh_input_touch_held(&mut x, &mut y) });
+        let (mut tx, mut ty, mut tf) = (0, 0, 0);
+        // SAFETY: test-only: live locals.
+        let _ = unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) };
+    }
+
+    #[test]
+    fn ultrawide_bar_tap_stays_negative() {
+        let _g = TEST_LOCK.lock_or_recover();
+        extern "C" fn uw_150() -> f32 {
+            1.5
+        }
+        let host = AcnhInputHost {
+            frame: Some(test_frame),
+            game_id: Some(test_game_id),
+            uw_factor: Some(uw_150),
+            ..Default::default()
+        };
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_input_set_host(&host as *const AcnhInputHost) };
+        acnh_input_set_picture_box(0.0, 0.0, 1.0, 1.0);
+        acnh_input_fingers_clear();
+
+        // A click on the black bar left of the 16:9 UI: x = -320, as touch_held reports it.
+        TEST_FRAME.store(300, Ordering::Relaxed);
+        acnh_input_set_mouse_touch(true, 0.0, 0.5);
+        let (mut x, mut y) = (0i32, 0i32);
+        // SAFETY: test-only: live locals.
+        assert!(unsafe { acnh_input_touch_held(&mut x, &mut y) });
+        assert_eq!((x, y), (-320, 360));
+
+        TEST_FRAME.store(301, Ordering::Relaxed);
+        acnh_input_set_mouse_touch(false, 0.0, 0.5);
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe { acnh_input_touch_held(&mut x, &mut y) });
+
+        // The tap ends with the sample that sees the release; the game reads it as int32, so it stays -320.
+        let (mut tx, mut ty, mut tf) = (0u32, 0u32, 0u64);
+        // SAFETY: test-only: live locals.
+        assert!(unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) });
+        assert_eq!((tx as i32, ty as i32, tf), (-320, 360, 301));
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) });
+    }
+
+    #[test]
+    fn moves_touches_up_finds_a_sub_before_the_ret() {
+        const NOP: u32 = 0xD503_201F;
+        const RET: u32 = 0xD65F_03C0;
+        const SUB_W0_W0_15: u32 = 0x5100_0000 | (15 << 10); // sub w0, w0, #15
+                                                            // guiTouchManager's caller: moves the touch up, then returns.
+        let subtracts: [u32; 3] = [NOP, SUB_W0_W0_15, RET];
+        // The bulletin board's handwriting: returns before any sub.
+        let handwriting: [u32; 3] = [NOP, RET, SUB_W0_W0_15];
+        let a = subtracts.as_ptr() as u64;
+        let b = handwriting.as_ptr() as u64;
+        assert!(api::touches_up_before_ret(a, a + 12, 15));
+        assert!(!api::touches_up_before_ret(b, b + 12, 15));
+        // A different amount, or none: not this caller.
+        assert!(!api::touches_up_before_ret(a, a + 12, 16));
+        assert!(!api::touches_up_before_ret(a, a + 12, 0));
     }
 }

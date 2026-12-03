@@ -18,6 +18,7 @@ use crate::kernel::AcnhCpu;
 mod dispatch;
 mod modules;
 
+pub(crate) use dispatch::module_at_internal;
 use dispatch::*;
 use modules::*;
 
