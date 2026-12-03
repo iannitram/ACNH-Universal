@@ -467,6 +467,11 @@ std::string load_game(const std::string& folder) {
     ensure_host();
     std::string lib;
     acnh_files_game_library_path(folder.c_str(), nx::game::kInfo.id, string_cb, &lib);
+    // x86-64: one built for a newer CPU than this (a folder prepared on another computer) would stop at its first such
+    // instruction: refused from its cpu.txt and rev.txt before it is loaded (level_rule.rs)
+    std::string cpu;
+    acnh_files_library_level_problem(lib.c_str(), string_cb, &cpu);
+    if (!cpu.empty()) return cpu;
 #ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, 0, lib.c_str(), -1, nullptr, 0);
     std::wstring w(size_t(n), L'\0');

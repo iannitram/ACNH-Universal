@@ -2,23 +2,8 @@
 
 use super::*;
 use crate::sync::LockExt;
-use std::path::Path;
-
-// The same rule as the preparation and the launcher: `crates/core/src/prepare/level_rule.rs`,
-// included here so the runtime needs no dependency on the core crate for one pure function.
-#[path = "../../../core/src/prepare/level_rule.rs"]
-mod level;
 
 // ---- Module loading & linking ------------------------------------------------------------------
-
-/// The `cpu:` explanation when the game folder above `data_dir` was built for a newer x86-64
-/// CPU than this one (upstream's `game_folder.cpp` check, `bb18f27`): `None` when it may run
-/// here. Reads only `cpu.txt`: no library is needed to refuse one that cannot run.
-fn level_problem_at(data_dir: &str, host: u8) -> Option<String> {
-    Path::new(data_dir)
-        .parent()
-        .and_then(|game_root| level::level_problem(game_root, host))
-}
 
 pub(super) fn put_env(name: &str, value: &str) {
     // SAFETY: Single-threaded during boot before game threads spawn.
@@ -32,13 +17,6 @@ pub(super) fn find_symbol_internal(name: &str) -> u64 {
 }
 
 pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &str, dynamic: bool) {
-    // The game folder's code for a newer CPU than this one (prepared on another computer)
-    // would stop at its first such instruction: refuse it before a module is loaded.
-    if dynamic {
-        if let Some(why) = level_problem_at(data_dir, level::host_level()) {
-            fatal_msg(&why);
-        }
-    }
     let mut variant_on = std::env::var("NX_SPEEDFIX").as_deref() == Ok("1");
     let has_main_variant = variants().lock_or_recover().contains_key("main");
     if variant_on && !has_main_variant {
@@ -458,31 +436,4 @@ pub(super) extern "C" fn hle_process_return(_: *mut AcnhCpu) {
         cb(0);
     }
     std::process::exit(0);
-}
-
-#[cfg(test)]
-mod level_tests {
-    use super::level;
-    use super::level_problem_at;
-
-    /// A folder built for a newer CPU is refused from `cpu.txt` alone (the library need not
-    /// be there to know it would not run), with upstream's wording; at its own level it is
-    /// not refused.
-    #[test]
-    fn a_build_for_a_newer_cpu_is_refused_before_a_module_is_loaded() {
-        let temp = tempfile::tempdir().unwrap();
-        let analysis = temp.path().join("analysis");
-        std::fs::create_dir_all(&analysis).unwrap();
-        std::fs::write(temp.path().join("cpu.txt"), "x86-64-v3\n").unwrap();
-        let data_dir = analysis.to_str().unwrap();
-
-        let why = level_problem_at(data_dir, level::V2).expect("a v3 build on a v2 CPU");
-        assert!(why.starts_with("cpu: the library is built for x86-64-v3, this processor lacks "));
-        assert!(!analysis.join("libacnh_game.so").exists());
-        assert!(level_problem_at(data_dir, level::V3).is_none());
-
-        std::fs::write(temp.path().join("cpu.txt"), "x86-64-v2\n").unwrap();
-        assert!(level_problem_at(data_dir, level::V3).is_none());
-        assert!(level_problem_at(data_dir, level::V2).is_none());
-    }
 }

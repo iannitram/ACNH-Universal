@@ -97,7 +97,13 @@ impl BuildActions {
         if !prepared.join("analysis/main.bin").is_file() && !prepared.join("cpu.txt").is_file() {
             return None;
         }
+        // A CPU below x86-64-v2 runs no build: preparing again here would not help it, and the
+        // player's own CPU check says so (`a150deb`).
+        if host < acnh_core::prepare::V2 {
+            return None;
+        }
         acnh_core::prepare::level_problem(&prepared, host)
+            .map(|why| format!("{}\n\n{why}", acnh_core::prepare::PREPARE_AGAIN))
     }
 
     pub fn installed(&self, player: &Path) -> bool {
@@ -428,12 +434,24 @@ mod tests {
         let why = actions
             .prepared_level_problem_for(acnh_core::prepare::V2)
             .expect("a v3 folder on a v2 CPU");
-        assert!(why.starts_with("cpu: the library is built for x86-64-v3"));
+        assert!(why
+            .starts_with("This game folder's code was built on a computer with a newer processor"));
+        assert!(why.contains("Prepare again"));
+        assert!(why.contains("cpu: the library is built for x86-64-v3"));
+        // Below x86-64-v2 nothing is built that runs: no note to prepare again.
+        assert!(actions
+            .prepared_level_problem_for(acnh_core::prepare::V1)
+            .is_none());
         assert!(actions
             .prepared_level_problem_for(acnh_core::prepare::V3)
             .is_none());
 
-        std::fs::write(prepared.join("cpu.txt"), "x86-64-v2\n").unwrap();
+        acnh_core::prepare::write_prepared_level(
+            &prepared,
+            acnh_core::prepare::V2,
+            acnh_core::prepare::REVISION,
+        )
+        .unwrap();
         assert!(actions
             .prepared_level_problem_for(acnh_core::prepare::V3)
             .is_none());

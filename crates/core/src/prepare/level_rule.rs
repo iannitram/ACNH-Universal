@@ -5,6 +5,10 @@
 //! `runtime/src/library_level.h` and `runtime/src/x86_level.h` (`5e42bb6`, `bb18f27`,
 //! `a5993f9`, `a150deb`; MIT).
 
+// Each crate that includes this file uses a part of it (the player no detection test seam, an
+// ARM host no feature table): no warning for the rest, on any OS.
+#![allow(dead_code)]
+
 use std::path::Path;
 
 /// Not an x86-64 CPU (ARM: the levels do not apply).
@@ -40,12 +44,25 @@ pub fn level_name(level: u8) -> &'static str {
     }
 }
 
-/// The level a folder's `cpu.txt` names; a folder without one is x86-64-v3 (every build
-/// before the levels).
+/// Whether `text` (the contents of `rev.txt`) is `<revision> x86-64-v2`, the revision digits
+/// only, one space, the level, one trailing newline (`a5993f9`).
+pub fn rev_says_v2(text: &str) -> bool {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let digits = text.find(|c: char| !c.is_ascii_digit());
+    matches!(digits, Some(n) if n > 0 && &text[n..] == " x86-64-v2")
+}
+
+/// The level a folder's files name: x86-64-v2 only where `cpu.txt` and `rev.txt` both say it
+/// (`a5993f9`: an older ACNH Universal builds x86-64-v3 over a v2 library and leaves `cpu.txt`,
+/// but writes `rev.txt` with the revision alone); a folder without them is x86-64-v3 (every
+/// build before the levels).
 pub fn read_level(folder: &Path) -> u8 {
-    match std::fs::read_to_string(folder.join("cpu.txt")) {
-        Ok(text) => library_level(&text),
-        Err(_) => V3,
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+    if library_level(&read("cpu.txt")) == V2 && rev_says_v2(&read("rev.txt")) {
+        V2
+    } else {
+        V3
     }
 }
 

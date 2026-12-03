@@ -10,8 +10,8 @@ mod rule;
 
 pub use rule::*;
 
-/// The revision written to `rev.txt` beside a build (upstream `a5993f9`'s revision).
-pub const REVISION: u32 = 4;
+/// The revision written to `rev.txt` beside a build (upstream's `kRevision`, `gamelib.cpp`).
+pub const REVISION: u32 = 5;
 
 /// The message the launcher's home page shows for a folder built on a newer CPU.
 pub const PREPARE_AGAIN: &str = "This game folder's code was built on a computer with a newer processor than this one. Open the ACNH Universal launcher and choose Prepare again on its home page: the game's code is built again for this computer, the rest is kept.";
@@ -81,6 +81,24 @@ mod tests {
     }
 
     #[test]
+    fn v2_needs_rev_txt_to_say_it_too() {
+        assert!(rev_says_v2("5 x86-64-v2\n"));
+        assert!(rev_says_v2("12 x86-64-v2"));
+        assert!(!rev_says_v2("5\n"));
+        assert!(!rev_says_v2(" x86-64-v2\n"));
+        assert!(!rev_says_v2("5 x86-64-v3\n"));
+        assert!(!rev_says_v2("5 x86-64-v2 \n"));
+        // An older build over a v2 library: cpu.txt stays, rev.txt has the revision alone.
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("cpu.txt"), "x86-64-v2\n").unwrap();
+        assert_eq!(read_level(temp.path()), V3);
+        std::fs::write(temp.path().join("rev.txt"), "4\n").unwrap();
+        assert_eq!(read_level(temp.path()), V3);
+        std::fs::write(temp.path().join("rev.txt"), "5 x86-64-v2\n").unwrap();
+        assert_eq!(read_level(temp.path()), V2);
+    }
+
+    #[test]
     fn a_newer_build_is_refused_with_the_upstream_wording() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("cpu.txt"), "x86-64-v3\n").unwrap();
@@ -88,7 +106,7 @@ mod tests {
         assert!(why.starts_with("cpu: the library is built for x86-64-v3, this processor lacks "));
         assert!(level_problem(temp.path(), V3).is_none());
 
-        std::fs::write(temp.path().join("cpu.txt"), "x86-64-v2\n").unwrap();
+        write_prepared_level(temp.path(), V2, REVISION).unwrap();
         assert!(level_problem(temp.path(), V3).is_none());
         assert!(level_problem(temp.path(), V2).is_none());
         assert!(level_problem(temp.path(), NOT_X86).is_none());
@@ -105,25 +123,25 @@ mod tests {
     #[test]
     fn preparing_writes_the_level_and_the_revision_beside_it() {
         let temp = tempfile::tempdir().unwrap();
-        write_prepared_level(temp.path(), V2, 4).unwrap();
+        write_prepared_level(temp.path(), V2, 5).unwrap();
         assert_eq!(
             std::fs::read_to_string(temp.path().join("cpu.txt")).unwrap(),
             "x86-64-v2\n"
         );
         assert_eq!(
             std::fs::read_to_string(temp.path().join("rev.txt")).unwrap(),
-            "4 x86-64-v2\n"
+            "5 x86-64-v2\n"
         );
         assert!(prepared_matches(temp.path(), V2));
 
-        write_prepared_level(temp.path(), V3, 4).unwrap();
+        write_prepared_level(temp.path(), V3, 5).unwrap();
         assert_eq!(
             std::fs::read_to_string(temp.path().join("cpu.txt")).unwrap(),
             "x86-64-v3\n"
         );
         assert_eq!(
             std::fs::read_to_string(temp.path().join("rev.txt")).unwrap(),
-            "4\n"
+            "5\n"
         );
         assert!(prepared_matches(temp.path(), V3));
     }

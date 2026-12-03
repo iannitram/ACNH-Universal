@@ -499,7 +499,7 @@ mod tests {
 
         assert!(!build_stage_complete(&req, level::V2));
 
-        std::fs::write(req.out.join("cpu.txt"), "x86-64-v2\n").unwrap();
+        level::write_prepared_level(&req.out, level::V2, level::REVISION).unwrap();
         assert!(build_stage_complete(&req, level::V2));
         assert!(!build_stage_complete(&req, level::V3));
 
