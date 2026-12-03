@@ -661,6 +661,23 @@ void hostnet_Close(CPU& c) {
     ret(c, 0);
 }
 
+#if defined(__APPLE__) && defined(SO_REUSEPORT)
+// macOS shares a port only when both sockets have SO_REUSEPORT (SetSockOpt mirrors SO_REUSEADDR into it), so one with
+// only SO_REUSEADDR and one with only SO_REUSEPORT would share where Linux refuses them: refused here instead.
+static bool mixed_reuse_conflict(const Host& h, const sockaddr_in& in) {
+    if (h.type != kSockDgram || h.reuse_addr == h.reuse_port) return false;
+    std::lock_guard lk(g_mu);
+    return std::ranges::any_of(g_socks, [&](const std::shared_ptr<Host>& o) {
+        if (!o || o.get() == &h || o->type != kSockDgram || o->closed || o->reuse_addr == o->reuse_port ||
+            o->reuse_addr == h.reuse_addr)
+            return false;
+        const sockaddr_in me = local_name(o->s);
+        const bool same_addr = !me.sin_addr.s_addr || !in.sin_addr.s_addr || me.sin_addr.s_addr == in.sin_addr.s_addr;
+        return me.sin_port == in.sin_port && same_addr;
+    });
+}
+#endif
+
 void hostnet_Bind(CPU& c) {
     const Call h(int(c.x[0]));
     if (!h) return ret(c, fail(kEBADF));
@@ -671,6 +688,9 @@ void hostnet_Bind(CPU& c) {
         h->udp->kept = true;
         return ret(c, 0);
     }
+#if defined(__APPLE__) && defined(SO_REUSEPORT)
+    if (in.sin_port && mixed_reuse_conflict(*h, in)) return ret(c, fail(kEADDRINUSE));
+#endif
     if (h->closed) return ret(c, fail(kEBADF));
     if (bind(h->s, reinterpret_cast<sockaddr*>(&in), sizeof in) != 0) return ret(c, call_fail(*h));
     ret(c, 0);
