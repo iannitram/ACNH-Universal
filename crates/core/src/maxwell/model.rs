@@ -17,6 +17,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread;
 
 use super::exefs::manifest_hashes;
 
@@ -190,8 +193,40 @@ fn archives(models: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Extract the model-only blocks from `models` under `root/model`.
-pub fn extract_in(repo: &Path, models: &Path, root: &Path) -> Result<Outcome> {
+/// What [`scan`] returns for one archive.
+type Scanned = (Vec<Found>, Option<String>);
+
+/// [`scan`] over `files` on up to `jobs` threads, the results in the order of `files`.
+fn scan_all(files: &[PathBuf], known: &HashSet<String>, jobs: usize) -> Vec<Scanned> {
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Scanned>>> = files.iter().map(|_| Mutex::new(None)).collect();
+    thread::scope(|scope| {
+        for _ in 0..jobs.clamp(1, files.len().max(1)) {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = files.get(index) else {
+                    break;
+                };
+                let scanned = scan(path, known);
+                *slots[index]
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(scanned);
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(|| (Vec::new(), Some("scan did not finish".to_owned())))
+        })
+        .collect()
+}
+
+/// Extract the model-only blocks from `models` under `root/model`, scanning archives on up to
+/// `jobs` threads (the Python's `--jobs` pool); the manifest keeps the sorted archive order.
+pub fn extract_in(repo: &Path, models: &Path, root: &Path, jobs: usize) -> Result<Outcome> {
     let out = root.join(GROUP);
     if !containers::output_allowed(repo, &out) {
         return Err(Error::Build(format!(
@@ -211,8 +246,12 @@ pub fn extract_in(repo: &Path, models: &Path, root: &Path) -> Result<Outcome> {
     let mut written: HashSet<String> = HashSet::new();
     let mut rows = 0;
     let mut failed = 0;
-    for (n, path) in files.iter().enumerate() {
-        let (stages, error) = scan(path, &known);
+    // Batches keep only a few archives' blocks in memory at once.
+    let batch = jobs.max(1) * 16;
+    let scanned = files
+        .chunks(batch)
+        .flat_map(|chunk| scan_all(chunk, &known, jobs));
+    for (n, (path, (stages, error))) in files.iter().zip(scanned).enumerate() {
         if error.is_some() {
             failed += 1;
         }

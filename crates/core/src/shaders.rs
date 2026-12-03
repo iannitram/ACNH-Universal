@@ -204,7 +204,12 @@ pub fn extract_with(
     }
 
     let model_log = out.join("model.log");
-    match model::extract_in(&tools.root, &romfs.join("Model"), out) {
+    match model::extract_in(
+        &tools.root,
+        &romfs.join("Model"),
+        out,
+        workers(jobs, usize::MAX / 2),
+    ) {
         Ok(outcome) => write_notes(&model_log, &outcome.notes)?,
         Err(error) => {
             let _ = fs::write(&model_log, format!("{error}\n"));

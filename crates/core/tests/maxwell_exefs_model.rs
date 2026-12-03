@@ -390,8 +390,8 @@ fn model_matches_the_recorded_python_output_and_skips_the_known_block() {
     fs::create_dir_all(&known).unwrap();
     fs::write(known.join("manifest.tsv"), known_manifest(&[&hashes[2]])).unwrap();
 
-    let outcome =
-        model::extract_in(&repo, &models, &root).unwrap_or_else(|error| panic!("model: {error}"));
+    let outcome = model::extract_in(&repo, &models, &root, 2)
+        .unwrap_or_else(|error| panic!("model: {error}"));
     compare_dirs(&root.join("model"), &fixture_dir().join("model"));
     assert_eq!(
         outcome.rows, 2,
@@ -404,6 +404,31 @@ fn model_matches_the_recorded_python_output_and_skips_the_known_block() {
             .exists(),
         "the block known from another group was written anyway"
     );
+}
+
+#[test]
+fn model_output_does_not_depend_on_the_number_of_threads() {
+    let (archives, _) = model_archives();
+    let scratch = tempfile::tempdir().unwrap();
+    let repo = scratch.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let models = scratch.path().join("Model");
+    fs::create_dir_all(&models).unwrap();
+    // More archives than one batch, the same two files under different names.
+    for n in 0..70 {
+        let (_, data) = &archives[n % 2];
+        fs::write(models.join(format!("m{n:02}.Nin_NX_NVN.zs")), data).unwrap();
+    }
+    let run = |name: &str, jobs: usize| {
+        let root = repo.join("private").join(name);
+        let outcome = model::extract_in(&repo, &models, &root, jobs).unwrap();
+        (fs::read(root.join("model/manifest.tsv")).unwrap(), outcome)
+    };
+    let (one, first) = run("one", 1);
+    let (many, second) = run("many", 4);
+    assert_eq!(one, many, "manifest.tsv depends on the thread count");
+    assert_eq!(first.rows, second.rows);
+    assert_eq!(first.notes.len(), second.notes.len());
 }
 
 #[test]
