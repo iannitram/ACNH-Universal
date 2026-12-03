@@ -1,0 +1,3 @@
+id	stage	code_off	code_size	ctrl_off	ctrl_size	program_start	program_bytes	const_off	const_size	code_sha1_16	code_file	ctrl_file
+bnsh_two_stages.fixture/v00000/vertex	vertex	0x1c0	0x200	0x5c0	0x710	0x30	0x20	0x100	0x10	77b2602fbd71b286	code_77b2602fbd71b286.bin	ctrl_7a75fc9b5cb63d71.bin
+bnsh_two_stages.fixture/v00000/pixel	pixel	0x3c0	0x200	0xcd0	0x710	0x30	0x20	0x100	0x10	b8f805d725af4c78	code_b8f805d725af4c78.bin	ctrl_7a75fc9b5cb63d71.bin

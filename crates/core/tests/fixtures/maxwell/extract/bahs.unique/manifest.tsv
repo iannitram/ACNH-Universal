@@ -1,0 +1,3 @@
+id	stage	code_off	code_size	ctrl_off	ctrl_size	program_start	program_bytes	const_off	const_size	code_sha1_16	code_file	ctrl_file
+bahs.fixture/DemoProg/v000/vertex	vertex	0x100	0x200	0x500	0x710	0x30	0x20	0x100	0x10	5414784da261f0d1	code_5414784da261f0d1.bin	ctrl_7a75fc9b5cb63d71.bin
+bahs.fixture/DemoProg/v000/pixel	pixel	0x300	0x200	0xc10	0x710	0x30	0x20	0x100	0x10	426b52c69c0e6c23	code_426b52c69c0e6c23.bin	ctrl_7a75fc9b5cb63d71.bin

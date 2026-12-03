@@ -17,6 +17,18 @@ fn own_game(os: Os, launcher: &Path) -> Option<PathBuf> {
     }
 }
 
+/// The packed game beside `launcher`, when it can be played: the Mac app's `game` folder,
+/// or Linux/Windows' `<folder>/game` holding `analysis/main.bin`.
+pub fn packed_game(os: Os, launcher: &Path) -> Option<PathBuf> {
+    match os {
+        Os::Mac => own_game(os, launcher).filter(|game| game.is_dir()),
+        Os::Linux | Os::Windows => {
+            own_game(os, launcher).filter(|game| game.join("analysis/main.bin").is_file())
+        }
+        _ => None,
+    }
+}
+
 /// Make the data root's logs folder where needed, then build the player's environment.
 /// `game_root` is the game folder the caller already settled on (the app's local prepare);
 /// `None` lets the launcher's own contained game stand in.
@@ -46,10 +58,12 @@ pub fn player_env(
             dirs.logs().join("nx.log").display().to_string(),
         ));
         if game_root.is_none() {
-            game_root = own_game(Os::Mac, launcher).filter(|game| game.is_dir());
+            game_root = packed_game(Os::Mac, launcher);
         }
-    } else if matches!(os, Os::Linux | Os::Windows) && game_root.is_none() {
-        game_root = own_game(os, launcher).filter(|game| game.join("analysis/main.bin").is_file());
+    } else if matches!(os, Os::Linux | Os::Windows) {
+        if let Some(packed) = packed_game(os, launcher) {
+            game_root = Some(packed);
+        }
     }
     if let Some(game_root) = game_root {
         env.push(("NX_GAME_ROOT".into(), game_root.display().to_string()));
@@ -133,6 +147,26 @@ mod tests {
             )
             .unwrap();
             assert_eq!(path(&env, "NX_GAME_ROOT"), Some(chosen.clone()), "{os:?}");
+        }
+    }
+
+    #[test]
+    fn a_packed_game_beside_the_launcher_wins_over_a_caller_game_root_on_linux_and_windows() {
+        for (os, launcher) in [(Os::Linux, "acnh-app"), (Os::Windows, "acnh-app.exe")] {
+            let root = tempfile::tempdir().unwrap();
+            let dirs = AppDirs::for_os(os, &vars(root.path()));
+            let chosen = root.path().join("prepared");
+            std::fs::create_dir_all(chosen.join("analysis")).unwrap();
+            std::fs::write(chosen.join("analysis/main.bin"), b"").unwrap();
+            let packed = root.path().join("Applications/ACNH-Universal");
+            std::fs::create_dir_all(packed.join("game/analysis")).unwrap();
+            std::fs::write(packed.join("game/analysis/main.bin"), b"").unwrap();
+            let env = player_env(os, &dirs, &packed.join(launcher), Some(chosen.clone())).unwrap();
+            assert_eq!(
+                path(&env, "NX_GAME_ROOT"),
+                Some(packed.join("game")),
+                "{os:?}"
+            );
         }
     }
 

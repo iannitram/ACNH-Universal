@@ -11,6 +11,8 @@ use crate::error::{Error, Result};
 use crate::maxwell::yaz0;
 use sha1::{Digest, Sha1};
 use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const STAGES: [&str; 6] = ["vertex", "hull", "domain", "geometry", "pixel", "compute"];
@@ -1066,4 +1068,193 @@ pub fn list(data: &[u8], path: &str) -> Result<String> {
         ));
     }
     Ok(out)
+}
+
+/// `containers.py`'s `safe_name`: runs of characters outside `A-Za-z0-9._-` become one `_`,
+/// and leading and trailing `_` are dropped.
+fn safe_name(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    let mut underscore = false;
+    for ch in id.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
+            if underscore {
+                out.push('_');
+                underscore = false;
+            }
+            out.push(ch);
+        } else {
+            underscore = true;
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+/// The first 16 hex digits of the SHA-1 of `bytes`.
+fn sha1_16(bytes: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    hasher.update(bytes);
+    let hex = format!("{:x}", hasher.finalize());
+    hex[..16].to_string()
+}
+
+/// Strip the `\\?\` verbatim prefix `canonicalize` puts in front of Windows paths, so a path
+/// built from an existing ancestor and a literal folder can be compared with one that exists.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest.to_string());
+    }
+    path
+}
+
+/// `os.path.realpath`: resolve symlinks of the part that exists and keep the rest, so a folder
+/// that is about to be created compares where it will land.
+fn real_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    if let Ok(real) = fs::canonicalize(&absolute) {
+        return strip_verbatim(real);
+    }
+    let mut existing = absolute.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        let Some(parent) = existing.parent() else {
+            return absolute;
+        };
+        if let Some(name) = existing.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(real) = fs::canonicalize(parent) {
+            let mut out = strip_verbatim(real);
+            for name in tail.iter().rev() {
+                if name == "." {
+                    continue;
+                }
+                if name == ".." {
+                    out.pop();
+                } else {
+                    out.push(name);
+                }
+            }
+            return out;
+        }
+        existing = parent;
+    }
+}
+
+/// A path as a comparable key: `/` separators, no trailing separator, case-folded on Windows
+/// (where the filesystem does not distinguish case).
+fn path_key(path: &Path) -> String {
+    let mut text = path.to_string_lossy().replace('\\', "/");
+    while text.len() > 1 && text.ends_with('/') {
+        text.pop();
+    }
+    if cfg!(windows) {
+        text.to_ascii_lowercase()
+    } else {
+        text
+    }
+}
+
+/// Game data may go to `private/` or anywhere outside the repository (an install folder), never
+/// elsewhere in the repository, where it could end up in a commit.
+pub fn output_allowed(repo: &Path, path: &Path) -> bool {
+    let real = path_key(&real_path(path));
+    let root = path_key(&real_path(repo));
+    let private = path_key(&real_path(&repo.join("private")));
+    real.starts_with(&format!("{private}/"))
+        || !(real == root || real.starts_with(&format!("{root}/")))
+}
+
+/// Write every stage's code block and control section, and `manifest.tsv` (one line per stage).
+///
+/// Default: `<id>.code.bin` / `<id>.ctrl.bin` per stage. With `unique`: `code_<hash>.bin` /
+/// `ctrl_<hash>.bin`, each written once (variations share code heavily). The output folder must
+/// be under the repository's `private/` or outside the repository. Returns the number of block
+/// files written (`manifest.tsv` not counted), as `containers.py`'s `extract` does.
+pub fn extract_in(
+    repo: &Path,
+    data: &[u8],
+    path: &str,
+    outdir: &Path,
+    unique: bool,
+) -> Result<usize> {
+    if !output_allowed(repo, outdir) {
+        return Err(Error::Build(format!(
+            "refusing to write game data into the repository outside private/: {}",
+            outdir.display()
+        )));
+    }
+    let bytes = if yaz0::is_yaz0(data) {
+        yaz0::decompress(data).map_err(prefix)?
+    } else {
+        data.to_vec()
+    };
+    let d = Rc::new(bytes);
+    let c = open_blob(&d, 0, d.len(), path, false)?.ok_or_else(|| {
+        Error::Build(format!(
+            "containers: {path}: no shader container recognised"
+        ))
+    })?;
+    write_blocks(&c, outdir, unique)
+}
+
+/// [`extract_in`] with the checkout's repository root.
+pub fn extract(data: &[u8], path: &str, outdir: &Path, unique: bool) -> Result<usize> {
+    extract_in(&crate::prepare::repo_root(), data, path, outdir, unique)
+}
+
+fn write_blocks(c: &Container, outdir: &Path, unique: bool) -> Result<usize> {
+    let real = real_path(outdir);
+    fs::create_dir_all(&real)?;
+    let mut manifest = String::from(
+        "id\tstage\tcode_off\tcode_size\tctrl_off\tctrl_size\tprogram_start\tprogram_bytes\t\
+         const_off\tconst_size\tcode_sha1_16\tcode_file\tctrl_file\n",
+    );
+    let mut written: HashSet<String> = HashSet::new();
+    for stage in all_stages(c) {
+        let source = stage.data.as_slice();
+        let code = clamped(source, stage.code_off, stage.code_size);
+        let ctrl = clamped(source, stage.ctrl_off, stage.ctrl_size);
+        let (code_file, ctrl_file) = if unique {
+            (
+                format!("code_{}.bin", stage.hash),
+                format!("ctrl_{}.bin", sha1_16(ctrl)),
+            )
+        } else {
+            let base = safe_name(&stage.id);
+            (format!("{base}.code.bin"), format!("{base}.ctrl.bin"))
+        };
+        for (name, blob) in [(&code_file, code), (&ctrl_file, ctrl)] {
+            if written.insert(name.clone()) {
+                fs::write(real.join(name), blob)?;
+            }
+        }
+        manifest.push_str(&format!(
+            "{}\t{}\t{:#x}\t{:#x}\t{:#x}\t{:#x}\t{:#x}\t{:#x}\t{:#x}\t{:#x}\t{}\t{}\t{}\n",
+            stage.id,
+            stage.kind,
+            stage.code_off,
+            stage.code_size,
+            stage.ctrl_off,
+            stage.ctrl_size,
+            stage.start,
+            stage.length,
+            stage.const_off,
+            stage.const_size,
+            stage.hash,
+            code_file,
+            ctrl_file
+        ));
+    }
+    fs::write(real.join("manifest.tsv"), manifest)?;
+    Ok(written.len())
 }

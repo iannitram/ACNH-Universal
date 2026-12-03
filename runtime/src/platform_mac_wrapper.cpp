@@ -59,6 +59,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "test_virtual_pad.h"
 #include "touch_input.h"
 #include "touch_layout.h"
 #if TARGET_OS_IPHONE
@@ -1240,6 +1241,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+#if !TARGET_OS_IPHONE
+    test_virtual_pad_start();  // TEST ONLY: NX_TEST_VIRTUAL_PAD, a scripted gamepad (test_virtual_pad.cpp)
+#endif
 
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
 #ifdef NX_GAME_DYNAMIC
@@ -1262,6 +1266,9 @@ int main(int argc, char** argv) {
     for (;;) {
         SDL_Event e;
         SDL_PumpEvents();
+#if !TARGET_OS_IPHONE
+        test_virtual_pad_poll();  // TEST ONLY: runs the scripted gamepad's due steps
+#endif
         while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
             nx::ui::ui_event(e);
             switch (e.type) {

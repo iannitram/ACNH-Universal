@@ -462,3 +462,60 @@ pub(super) fn apply(lines: &[String], options: &CacheOptions) -> Result<Vec<Stri
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{apply, CacheOptions};
+
+    const SPILL: &str = "c.nf = fl_.nf; c.zf = fl_.zf; c.cf = fl_.cf; c.vf = fl_.vf; ";
+    const FILL: &str = "fl_ = {c.nf, c.zf, c.cf, c.vf};";
+
+    fn cached(lines: &[&str]) -> Vec<String> {
+        let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+        apply(&lines, &CacheOptions::default()).expect("cache apply")
+    }
+
+    #[test]
+    fn flags_are_stored_before_a_call_and_reread_after_it() {
+        // An outlined callee may end with a compare (`cmp; ret`) its caller branches on, so the flags live across
+        // the call (upstream ecb13ef).
+        let out = cached(&[
+            "void t(nx::CPU& c) {",
+            "    nx::subs64(c, c.x[19], c.x[0]);",
+            "    t_00000018(c);",
+            "    return;",
+            "}",
+        ]);
+        let call = out
+            .iter()
+            .find(|line| line.contains("t_00000018(c);"))
+            .expect("the call line");
+        let (before, after) = call.split_once("t_00000018(c);").expect("the call");
+        assert!(
+            before.contains(SPILL),
+            "flags are stored before the call: {call}"
+        );
+        assert!(
+            after.contains(FILL),
+            "flags are read again after the call: {call}"
+        );
+    }
+
+    #[test]
+    fn flags_are_stored_before_a_return() {
+        let out = cached(&[
+            "void t(nx::CPU& c) {",
+            "    nx::subs64(c, c.x[19], c.x[0]);",
+            "    return;",
+            "}",
+        ]);
+        let ret = out
+            .iter()
+            .find(|line| line.contains("return;"))
+            .expect("the return line");
+        assert!(
+            ret.contains(&format!("{SPILL}return;")),
+            "flags are stored before the return: {ret}"
+        );
+    }
+}
