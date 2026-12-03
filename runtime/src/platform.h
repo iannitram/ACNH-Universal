@@ -125,6 +125,8 @@ void window_size(uint32_t& w, uint32_t& h);  // client size in pixels
 void screen_size(uint32_t& w, uint32_t& h);  // the display's own size, landscape (Android; the window on PC)
 // The render scale to use when the player sets none: 1 on fast GPUs, less on slower ones (Android).
 float default_render_scale();
+// video.mode's default: "docked" (1080p) or "handheld" (720p). Android picks it by device class (#670); "docked" elsewhere.
+std::string default_video_mode();
 // The Saves page's Sync now (issue #260): save sync inside the game (Save Relay; crates/runtime relay.rs) on Android
 // and iOS. Elsewhere the launcher syncs, and `offered` is false. The codes are relay.rs's SyncReady and SyncNow.
 enum SaveSyncReady { kSyncReady = 0, kSyncOff, kSyncStartedOff, kSyncBusy, kSyncSignedOut, kSyncNotBooted };

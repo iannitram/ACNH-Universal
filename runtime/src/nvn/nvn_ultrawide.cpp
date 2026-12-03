@@ -107,8 +107,9 @@ Scale wanted(uint64_t present) {
     const double native = config_is_handheld() ? 720.0 : 1080.0;
     std::string r = setting("NX_RENDER_HEIGHT", "video.resolution", plat::kDefaultResolution);
     double s = 1.0;
-    if (r == "auto") {  // the rows this GPU keeps at 30 frames a second (plat::default_render_scale of 1080)
-        s = std::round(1080.0 * plat::default_render_scale()) / native;
+    if (r == "auto") {  // the rows this GPU keeps at 30 frames a second (plat::default_render_scale of 1080), never
+        // more than the mode's own (#670: handheld is 720p, docked 1080p; Android's device class picks the mode)
+        s = std::min(std::round(1080.0 * plat::default_render_scale()), native) / native;
     } else if (r == "window") {
         double rows = std::min(double(wh), double(ww) / (k169 * k));  // the picture's rows, fit in the window
         s = rows / (native * std::max(1.0, 1.0 / k));
