@@ -1,6 +1,7 @@
-//! The plain OS calls of the Linux and macOS hosts, moved from `runtime/src/platform_linux_wrapper.cpp`
-//! and `runtime/src/platform_mac_wrapper.cpp`: fixed-address memory, whole-host-page commit/decommit,
-//! pthreads, time, positional reads, the data root, and (on the Mac) the per-thread CPU watch.
+//! The plain OS calls of the Linux and macOS hosts, moved from the former C++ host wrappers
+//! (the shared leftovers now live in `platform_unix_host.cpp`): fixed-address memory,
+//! whole-host-page commit/decommit, pthreads, time, positional reads, the data root, and (on the
+//! Mac) the per-thread CPU watch.
 //!
 //! Android has its own host (`platform_android_wrapper.cpp`) and is not built here. On iOS the C++
 //! keeps `reserve` and `game_root` (their `TARGET_OS_IPHONE` branches); everything else here is the
@@ -572,6 +573,33 @@ pub extern "C" fn acnh_platform_data_root(
     super::copy_str_to_buf(&val, out, cap)
 }
 
+// ---- the Mac's Vulkan loader and ICD lookup (platform/unix_main.rs) -----------------------------
+
+/// For an `SDL_GetBasePath()` base, the Vulkan loader and MoltenVK ICD paths to try. Inside a
+/// bundle whose base ends in `Contents/Resources/`, the loader sits in `Contents/Frameworks/`
+/// when it is there, else `Contents/MacOS/`; the ICD stays in the base. In a plain folder both are
+/// beside the player.
+#[cfg(target_os = "macos")]
+pub fn macos_vulkan_paths(base: &str, loader_exists: impl Fn(&str) -> bool) -> (String, String) {
+    let mut dir = base.to_string();
+    match dir.rfind("/Contents/Resources/") {
+        Some(r) if r + 20 == dir.len() => {
+            let root = dir[..r].to_string();
+            let frameworks = format!("{root}/Contents/Frameworks/");
+            dir = if loader_exists(&format!("{frameworks}libvulkan.1.dylib")) {
+                frameworks
+            } else {
+                format!("{root}/Contents/MacOS/")
+            };
+        }
+        _ => {}
+    }
+    (
+        format!("{dir}libvulkan.1.dylib"),
+        format!("{base}MoltenVK_icd.json"),
+    )
+}
+
 // ---- the Mac's per-thread CPU watch (NX_THREAD_CPU=<seconds>) -----------------------------------
 
 /// Every `NX_THREAD_CPU` seconds, log the threads that used the most CPU over the interval, by name,
@@ -769,6 +797,31 @@ mod tests {
         assert_eq!(atoi("x"), 0);
         assert_eq!(atoi(""), 0);
         assert_eq!(atoi("-3"), -3);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_vulkan_paths_follow_the_bundle_layout() {
+        let base = "/Applications/ACNH.app/Contents/Resources/";
+        let (loader, icd) = macos_vulkan_paths(base, |_| true);
+        assert_eq!(
+            loader,
+            "/Applications/ACNH.app/Contents/Frameworks/libvulkan.1.dylib"
+        );
+        assert_eq!(
+            icd,
+            "/Applications/ACNH.app/Contents/Resources/MoltenVK_icd.json"
+        );
+
+        let (loader, _) = macos_vulkan_paths(base, |_| false);
+        assert_eq!(
+            loader,
+            "/Applications/ACNH.app/Contents/MacOS/libvulkan.1.dylib"
+        );
+
+        let (loader, icd) = macos_vulkan_paths("/opt/acnh/", |_| false);
+        assert_eq!(loader, "/opt/acnh/libvulkan.1.dylib");
+        assert_eq!(icd, "/opt/acnh/MoltenVK_icd.json");
     }
 
     /// Unmaps the test reservation when dropped, even if an assert fails.
