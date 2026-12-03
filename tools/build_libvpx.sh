@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 # libvpx (BSD-3-Clause, WebM Project) cross-built as a static VP8/VP9 decoder for the phone and tablet players, so
 # the game's movies play there (runtime/src/hle_movie.cpp: the opening flight to the island is a VP9 movie). Without
-# it the Android and iOS builds get NX_NO_VPX and the movies are black (issue #253). The desktop builds take the
-# system's libvpx (Linux, macOS) or vcpkg's (Windows, tools/setup_acnh.py) instead.
+# it the Android and iOS builds get NX_NO_VPX and the movies are black (issue #253). The macOS and Windows
+# builds take the system's libvpx or vcpkg's (tools/setup_acnh.py); Linux builds it here when the system has none
+# (#532).
 #
 #   tools/build_libvpx.sh android              -> private/third_party/libvpx-android/{include,lib/libvpx.a}
 #   tools/build_libvpx.sh iphoneos             -> private/third_party/libvpx-ios/iphoneos/{include,lib/libvpx.a}
 #   tools/build_libvpx.sh iphonesimulator      -> private/third_party/libvpx-ios/iphonesimulator/...
+#   tools/build_libvpx.sh linux                -> private/third_party/libvpx-linux/{include,lib/libvpx.a}
 #
-# CMakeLists.txt links whichever is there (NX_VPX_ANDROID, NX_VPX_IOS). Decoder only: no encoders, tools or tests.
-# Needs: git, make, perl; Android: the NDK (ANDROID_SDK_ROOT, as tools/build_android.sh); iOS: Xcode.
+# CMakeLists.txt links whichever is there (NX_VPX_ANDROID, NX_VPX_IOS, NX_VPX_LINUX). Decoder only: no encoders,
+# tools or tests. Needs: git, make, perl; Android: the NDK (ANDROID_SDK_ROOT, as tools/build_android.sh); iOS: Xcode.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-TAG=v1.16.0
+. tools/versions.env
+TAG=$LIBVPX
 target=${1:-}
-case "$target" in android|iphoneos|iphonesimulator) ;; *) sed -n 7,10p "$0"; exit 2 ;; esac
+case "$target" in android|iphoneos|iphonesimulator|linux) ;; *) sed -n 8,13p "$0"; exit 2 ;; esac
 
 # NX_VPX_DIR moves the clone, the builds and the results out of the checkout: Prepare keeps them beside the prepared
 # folder, as its copy of the source is made anew every time. Default: private/third_party.
@@ -55,6 +58,21 @@ if [ "$target" = android ]; then
     export CC=$bin/aarch64-linux-android29-clang CXX=$bin/aarch64-linux-android29-clang++ AR=$bin/llvm-ar
     export AS=$CC LD=$CC STRIP=$bin/llvm-strip NM=$bin/llvm-nm
     extra=()
+elif [ "$target" = linux ]; then
+    out=$work/libvpx-linux
+    case "$(uname -m)" in
+        x86_64 | amd64) vpxtarget=x86_64-linux-gcc ;;
+        aarch64 | arm64) vpxtarget=arm64-linux-gcc ;;
+        *) vpxtarget=generic-gnu ;;
+    esac
+    extra=()
+    # The host player builds with clang (CMakeLists.txt); use it here too when the system has it.
+    if command -v clang >/dev/null 2>&1; then export CC=${CC:-clang} CXX=${CXX:-clang++}; fi
+    # x86's assembly needs yasm or nasm, which a SteamOS hub does not necessarily have: fall back to
+    # libvpx's portable C target rather than fail the prepare.
+    if [ "$vpxtarget" = x86_64-linux-gcc ] && ! command -v yasm >/dev/null 2>&1 && ! command -v nasm >/dev/null 2>&1; then
+        vpxtarget=generic-gnu
+    fi
 else
     sdk=$target
     extra=()

@@ -30,6 +30,7 @@ mod dev;
 mod game;
 mod level;
 mod local;
+mod media;
 mod recompile;
 mod redact;
 mod runner;
