@@ -1,11 +1,15 @@
-//! The Linux and macOS player's `main` and crash handler, moved from the C++ host wrappers.
+//! The Linux, macOS and iOS player's entry point and crash handler, moved from the C++ host
+//! wrappers.
 //!
-//! Only the player build (the `acnh_sdl_host` SDL host, on Linux or macOS) has this module: `cargo
-//! test` links its own `main`, and iOS keeps its C++ `main` in `platform_mac_wrapper.cpp`.
+//! Only the player build (the `acnh_sdl_host` SDL host, on Linux, macOS or iOS) has this module:
+//! `cargo test` links its own `main`. On the iPad SDL's UIKit `main` (`SDL_main.h` in
+//! `platform_unix_host.cpp`) runs the player as `SDL_main`.
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::ffi::CStr;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use std::ffi::CString;
 use std::ffi::{c_char, c_int, c_void};
-#[cfg(target_os = "macos")]
-use std::ffi::{CStr, CString};
 
 use super::sdl;
 use super::unix;
@@ -15,11 +19,20 @@ extern "C" {
     fn acnh_platform_host_report_mode() -> bool;
     fn acnh_platform_host_load_game() -> bool;
     fn acnh_platform_host_after_sdl_start();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn acnh_platform_host_main_thread_named();
     fn acnh_platform_host_start_memory_guard();
     fn acnh_platform_host_game_thread();
     fn acnh_platform_host_crash_dump(sig: c_int, pc: u64, data_addr: u64) -> bool;
+}
+
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn acnh_platform_host_fatal(text: *const c_char) -> !;
+    fn acnh_platform_host_game_root(out: *mut c_char, cap: usize) -> usize;
+    fn nx_appgame_first_start() -> bool;
+    fn nx_appgame_game_matches() -> bool;
+    fn nx_appgame_game_dir() -> *const c_char;
 }
 
 #[cfg(target_os = "macos")]
@@ -27,11 +40,26 @@ extern "C" {
     fn SDL_GetBasePath() -> *const c_char;
 }
 
-/// The player's entry point: in the same order, what the Linux and macOS C++ `main`s did.
+/// Linux and macOS: the process entry point.
 ///
 /// cbindgen:ignore
+#[cfg(not(target_os = "ios"))]
 #[no_mangle]
 pub extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
+    player_main(argc, argv)
+}
+
+/// iOS: SDL's UIKit `main` (`SDL_main.h`) calls this.
+///
+/// cbindgen:ignore
+#[cfg(target_os = "ios")]
+#[no_mangle]
+pub extern "C" fn SDL_main(argc: c_int, argv: *const *const c_char) -> c_int {
+    player_main(argc, argv)
+}
+
+/// The player's entry point: in the same order, what the C++ `main`s did.
+fn player_main(argc: c_int, argv: *const *const c_char) -> c_int {
     // acnh <game folder>: the prepared game folder (else NX_DATA_ROOT, else the setup's data folder)
     if argc > 1 {
         // SAFETY: the C `main` contract gives `argv` `argc` entries, and `argc > 1`.
@@ -43,6 +71,11 @@ pub extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             }
         }
     }
+
+    // SideStore starts the iPad app with no environment and no arguments: the writable data root is
+    // the app's Documents folder, and the log goes with the saves (visible in the Files app).
+    #[cfg(target_os = "ios")]
+    ios_environment();
 
     // SAFETY: config.ini -> NX_* defaults; the host only reads its own config.
     unsafe {
@@ -102,14 +135,24 @@ pub extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
         return 1;
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     unix::acnh_platform_thread_cpu_watch(); // NX_THREAD_CPU
+
+    // The iPad's lifecycle: the watch runs on the main thread and pushes the island when the app
+    // leaves the screen, marks it playing again when it returns, and pushes on termination. Added
+    // before the game's thread starts, as the C++ did.
+    #[cfg(target_os = "ios")]
+    // SAFETY: SDL keeps the filter and its userdata for the process; the watch only reads the
+    // environment and calls the relay.
+    unsafe {
+        sdl::sys::SDL_AddEventWatch(background_watch, std::ptr::null_mut());
+    }
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps the event
     // loop.
     unix::acnh_platform_start_thread(run_game, std::ptr::null_mut(), 64 << 20);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         // SAFETY: names only the calling (main) thread; the string is NUL-terminated.
         unsafe {
@@ -126,11 +169,144 @@ pub extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
 
 /// The game thread's start: boot, then end the process (as the C++ lambdas did).
 extern "C" fn run_game(_arg: *mut c_void) {
-    // SAFETY: the host boots the game and, when boot returns, ends the process from this thread.
-    unsafe {
-        acnh_platform_host_game_thread();
+    #[cfg(target_os = "ios")]
+    {
+        // The iPad's pre-boot steps are Rust (the download check and the relay's pull); the boot
+        // itself stays C++ for its try/catch.
+        ios_open_game();
+        // SAFETY: the host boots the game inside its C++ try/catch.
+        unsafe {
+            acnh_platform_host_game_thread();
+        }
+        // The final push, on the game's thread, before the process ends.
+        if let Ok(root) = std::env::var("NX_DATA_ROOT") {
+            if let Ok(root) = CString::new(root) {
+                crate::relay::ios::acnh_relay_after_game(root.as_ptr());
+            }
+        }
         unix::acnh_platform_exit_process(0);
     }
+    #[cfg(not(target_os = "ios"))]
+    {
+        // SAFETY: the host boots the game and, when boot returns, ends the process from this thread.
+        unsafe {
+            acnh_platform_host_game_thread();
+            unix::acnh_platform_exit_process(0);
+        }
+    }
+}
+
+/// The iPad's `NX_DATA_ROOT` and `NX_LOG`, set before the config is read. `mkdir` is the C one: the
+/// folder must exist for the player's `fopen` log.
+#[cfg(target_os = "ios")]
+fn ios_environment() {
+    let unix::IosEnv {
+        data_root,
+        log,
+        logs_dir,
+    } = unix::ios_environment_plan(
+        std::env::var("NX_DATA_ROOT").ok().as_deref(),
+        std::env::var("NX_LOG").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    );
+    if let Some(root) = data_root {
+        setenv_no_overwrite("NX_DATA_ROOT", &root);
+    }
+    if let Some(dir) = logs_dir {
+        if let Ok(dir) = CString::new(dir) {
+            // SAFETY: `dir` is a NUL-terminated path; 0755 is the mode. A failure (the folder
+            // existing) is left for the log open to report.
+            unsafe {
+                libc::mkdir(dir.as_ptr(), 0o755);
+            }
+        }
+    }
+    if let Some(log) = log {
+        setenv_no_overwrite("NX_LOG", &log);
+    }
+}
+
+/// The iPad's game was missing, or the downloaded game is of another build or runtime than this
+/// app's (the app was updated; `Library/Application Support/game` outlives that): offer the
+/// download, then the relay's pull, before the boot.
+#[cfg(target_os = "ios")]
+fn ios_open_game() {
+    let root = host_game_root();
+    let missing = !std::path::Path::new(&format!("{root}/analysis/main.bin")).is_file();
+    let mismatched = if missing {
+        false
+    } else {
+        // SAFETY: `nx_appgame_game_dir` returns a NUL-terminated path it owns.
+        let downloaded = unsafe { CStr::from_ptr(nx_appgame_game_dir()) }.to_string_lossy();
+        // SAFETY: plain calls; the download state is the app's own.
+        root == downloaded && !unsafe { nx_appgame_game_matches() }
+    };
+    if missing || mismatched {
+        // SAFETY: `nx_appgame_first_start` blocks until the game is installed or the person said
+        // Not now.
+        let installed = unsafe { nx_appgame_first_start() };
+        // Not now, or the download failed: say so in plain words here, before the save-sync prompts
+        // and the loader's developer message (it names a tool). The next launch offers again.
+        if !installed {
+            let message = if mismatched {
+                c"the downloaded game is for another version of this app: open the app again to download the matching one"
+            } else {
+                c"the game is not downloaded yet: open the app again to download it"
+            };
+            // SAFETY: a fixed NUL-terminated message; the host's fatal ends the process.
+            unsafe {
+                acnh_platform_host_fatal(message.as_ptr());
+            }
+        }
+    }
+    // On this thread, so the main thread keeps the run loop the prompts need. Returns when the
+    // game may boot.
+    if let Ok(root) = std::env::var("NX_DATA_ROOT") {
+        if let Ok(root) = CString::new(root) {
+            crate::relay::ios::acnh_relay_before_game(root.as_ptr());
+        }
+    }
+}
+
+/// The iPad's `game_root()`, from the shared C++ (`choose_game_root`, with the downloaded game).
+#[cfg(target_os = "ios")]
+fn host_game_root() -> String {
+    let mut buf = vec![0u8; 512];
+    // SAFETY: the host writes at most `cap` bytes and returns the full length.
+    let n = unsafe { acnh_platform_host_game_root(buf.as_mut_ptr().cast(), buf.len()) };
+    if n >= buf.len() {
+        buf.resize(n + 1, 0);
+        // SAFETY: as above, with the buffer now large enough.
+        let n = unsafe { acnh_platform_host_game_root(buf.as_mut_ptr().cast(), buf.len()) };
+        let n = n.min(buf.len().saturating_sub(1));
+        return String::from_utf8_lossy(&buf[..n]).into_owned();
+    }
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+/// The iPad's lifecycle watch (`SDL_AddEventWatch`): push on the background, mark playing again on
+/// the return, push on termination. Runs on the main thread, which keeps its run loop.
+#[cfg(target_os = "ios")]
+extern "C" fn background_watch(_userdata: *mut c_void, event: *mut sdl::sys::SdlEvent) -> bool {
+    // SAFETY: SDL passes a valid event to an event watch.
+    let kind = unsafe { (*event).type_ };
+    if let Ok(root) = std::env::var("NX_DATA_ROOT") {
+        if let Ok(root) = CString::new(root) {
+            match kind {
+                sdl::sys::SDL_EVENT_DID_ENTER_BACKGROUND => {
+                    crate::relay::ios::acnh_relay_background(root.as_ptr())
+                }
+                sdl::sys::SDL_EVENT_WILL_ENTER_FOREGROUND => {
+                    crate::relay::ios::acnh_relay_foreground(root.as_ptr())
+                }
+                sdl::sys::SDL_EVENT_TERMINATING => {
+                    crate::relay::ios::acnh_relay_terminate(root.as_ptr())
+                }
+                _ => {}
+            }
+        }
+    }
+    true
 }
 
 /// The Mac's MoltenVK settings and the release package's Vulkan loader and ICD lookup, before SDL loads them.
@@ -175,7 +351,7 @@ fn file_readable(path: &str) -> bool {
     unsafe { libc::access(path.as_ptr(), libc::R_OK) == 0 }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn setenv_no_overwrite(key: &str, value: &str) {
     let (Ok(key), Ok(value)) = (CString::new(key), CString::new(value)) else {
         return;
@@ -218,7 +394,7 @@ unsafe fn signal_pc(uc: *mut c_void) -> u64 {
     uc.uc_mcontext.pc
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64"))]
 unsafe fn signal_pc(uc: *mut c_void) -> u64 {
     // SAFETY: the kernel passes a Darwin ucontext_t; `uc_mcontext` points at its mcontext.
     let uc = unsafe { &*uc.cast::<MacUContext>() };
@@ -238,7 +414,7 @@ unsafe fn signal_pc(uc: *mut c_void) -> u64 {
 
 // Darwin's ucontext_t/mcontext_t: libc 0.2.191 does not expose them for Apple, so the fields the
 // handler reads are declared here with their C layout.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(dead_code)]
 #[repr(C)]
 struct MacUContext {
@@ -250,7 +426,7 @@ struct MacUContext {
     uc_mcontext: *mut MacMContext,
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64"))]
 #[allow(dead_code)]
 #[repr(C)]
 struct MacMContext {
@@ -258,7 +434,7 @@ struct MacMContext {
     ss: MacArmThreadState,
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(any(target_os = "macos", target_os = "ios"), target_arch = "aarch64"))]
 #[allow(dead_code)]
 #[repr(C)]
 struct MacArmThreadState {

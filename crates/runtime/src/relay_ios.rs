@@ -387,10 +387,7 @@ impl Prompt for UiPrompt {
                 "{device} has had this island open since {since}. Playing anyway can make two different islands."
             ),
             fields: Vec::new(),
-            buttons: vec![
-                ("Check again".into(), false),
-                ("Play anyway".into(), false),
-            ],
+            buttons: vec![("Check again".into(), false), ("Play anyway".into(), false)],
         });
         if tapped == 1 {
             HeldAnswer::PlayAnyway
@@ -488,37 +485,50 @@ impl BackgroundTask {
 
 // ---- the C exports ---------------------------------------------------------------------------
 
-extern "C" {
-    /// `runtime/src/platform_mac.cpp`: one line into the player's log (`nx::log`).
-    fn nx_relay_log(line: *const c_char);
-}
-
+/// One line into the player's log (the same `nx::log` the C++ used).
 fn log(line: &str) {
-    if let Ok(line) = CString::new(line.replace('\0', " ")) {
-        // SAFETY: a NUL-terminated string that lives for the call.
-        unsafe { nx_relay_log(line.as_ptr()) };
+    crate::ffi::host_log(line);
+}
+
+/// The old C hook: the download's Objective-C++ and the relay both log through it.
+///
+/// # Safety
+/// `line` is null or NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nx_relay_log(line: *const c_char) {
+    if line.is_null() {
+        return;
     }
+    // SAFETY: the caller passes a NUL-terminated string, which lives for the call.
+    let line = unsafe { CStr::from_ptr(line) }.to_string_lossy();
+    log(&line);
 }
 
-extern "C" {
-    /// `runtime/src/platform_mac.cpp`: `relay.ask` is `0` in the player's settings.
-    fn nx_relay_ask_off() -> bool;
-    /// `runtime/src/platform_mac.cpp`: `config_set("relay.ask", "0")` and `config_save()`.
-    fn nx_relay_remember_not_now() -> bool;
-}
-
-/// `relay.ask` through the player's settings: the C++ side is the only writer of `config.ini`.
+/// `relay.ask` lives in the player's own settings: this side is the only writer of `config.ini`
+/// (`config_save` rewrites the file from the entries it loaded, so a key written behind its back
+/// would be lost at the next save). The crate's Rust `config` is that writer.
 struct PlayerSettings;
 
 impl Settings for PlayerSettings {
     fn ask_off(&self) -> bool {
-        // SAFETY: plain calls into the player, no pointers.
-        unsafe { nx_relay_ask_off() }
+        nx_relay_ask_off()
     }
     fn remember_not_now(&self) -> bool {
-        // SAFETY: as above.
-        unsafe { nx_relay_remember_not_now() }
+        nx_relay_remember_not_now()
     }
+}
+
+/// The relay's old C hook (still exported for symmetry with Android): `relay.ask` is `0`.
+#[no_mangle]
+pub extern "C" fn nx_relay_ask_off() -> bool {
+    crate::config::config_get("relay.ask", "") == "0"
+}
+
+/// The relay's old C hook: `config_set("relay.ask", "0")` and `config_save()`.
+#[no_mangle]
+pub extern "C" fn nx_relay_remember_not_now() -> bool {
+    crate::config::config_set("relay.ask", "0");
+    crate::config::config_save()
 }
 
 /// True once `before_game` has returned: the push waits for it.
@@ -732,4 +742,100 @@ pub unsafe extern "C" fn acnh_relay_sync_status(
         cap,
     };
     out.write(code, SYNC_NOW.poll(), SYNCED.load(Ordering::SeqCst), label);
+}
+
+/// The player's data root in the environment, ready for a C call.
+fn env_root() -> Option<CString> {
+    std::env::var("NX_DATA_ROOT")
+        .ok()
+        .and_then(|root| CString::new(root).ok())
+}
+
+/// The Saves page's status (platform.h `SaveSync`), from the relay and the player's settings.
+fn save_sync_status() -> crate::platform::AcnhSaveSync {
+    use crate::platform::{save_sync_status_from, SAVE_SYNC_OFF};
+    let Some(root) = env_root() else {
+        return save_sync_status_from(false, SAVE_SYNC_OFF, 0, 0, "", false);
+    };
+    let mut ready = SAVE_SYNC_OFF;
+    let mut outcome = 0;
+    let mut last = 0u64;
+    let mut service = [0 as c_char; 64];
+    // SAFETY: the root is NUL-terminated; every out-pointer is a valid stack variable and the
+    // service buffer holds 64 bytes, which the callee NUL-terminates.
+    unsafe {
+        acnh_relay_sync_status(
+            root.as_ptr(),
+            &mut ready,
+            &mut outcome,
+            &mut last,
+            service.as_mut_ptr(),
+            service.len(),
+        );
+    }
+    // SAFETY: the callee NUL-terminates the buffer.
+    let service = unsafe { CStr::from_ptr(service.as_ptr()) }.to_string_lossy();
+    save_sync_status_from(true, ready, outcome, last, &service, nx_relay_ask_off())
+}
+
+/// `nx::plat::save_sync_status`, for the shared C++ host: its `SaveSync` has a `std::string`, so
+/// the fields come out separately and the C++ builds the string.
+///
+/// # Safety
+/// Each pointer is null or valid for a write; `service` holds `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn acnh_platform_save_sync_status(
+    offered: *mut bool,
+    ready: *mut c_int,
+    outcome: *mut c_int,
+    last: *mut i64,
+    service: *mut c_char,
+    cap: usize,
+    can_set_up: *mut bool,
+) {
+    let status = save_sync_status();
+    // SAFETY: each out-pointer is null or valid, and `service` holds `cap` bytes.
+    unsafe {
+        if !offered.is_null() {
+            *offered = status.offered;
+        }
+        if !ready.is_null() {
+            *ready = status.ready;
+        }
+        if !outcome.is_null() {
+            *outcome = status.outcome;
+        }
+        if !last.is_null() {
+            *last = status.last_unix;
+        }
+        if !can_set_up.is_null() {
+            *can_set_up = status.can_set_up;
+        }
+        if !service.is_null() && cap > 0 {
+            let n = status
+                .service
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(status.service.len())
+                .min(cap - 1);
+            std::ptr::copy_nonoverlapping(status.service.as_ptr(), service, n);
+            *service.add(n) = 0;
+        }
+    }
+}
+
+/// `nx::plat::save_sync_now`: the Saves page's Sync now, on a worker; false when it did not start.
+#[no_mangle]
+pub extern "C" fn acnh_platform_save_sync_now() -> bool {
+    let Some(root) = env_root() else {
+        return false;
+    };
+    acnh_relay_sync_now(root.as_ptr())
+}
+
+/// `nx::plat::save_sync_set_up`: forget Not now (`relay.ask = 0`), so the next start asks again.
+#[no_mangle]
+pub extern "C" fn acnh_platform_save_sync_set_up() -> bool {
+    crate::config::config_set("relay.ask", "");
+    crate::config::config_save()
 }

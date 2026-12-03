@@ -3,7 +3,7 @@
 //!
 //! Ported from `sample_gamepads`, `sample_input`, `controller_name`/`controller_kind`, `rumble`,
 //! `read_pad` and `read_player_pad` in the former host wrappers; the C++ hooks now live in
-//! `platform_unix_host.cpp` (and `platform_mac_wrapper.cpp` for iOS). The settings screen's and the
+//! `platform_unix_host.cpp` (shared by Linux, macOS and iOS). The settings screen's and the
 //! iPad's tail of the sample stays in C++ (`acnh_platform_host_input_tail`), as does Windows' own
 //! input.
 
