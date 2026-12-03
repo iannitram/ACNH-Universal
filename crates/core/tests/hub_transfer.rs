@@ -701,7 +701,8 @@ fn loopback_tcp_streams_a_64_mib_build_with_bounded_buffers() {
     assert_eq!(format!("{:x}", hash.finalize()), expected.files[1].sha256);
 }
 
-// A Linux build: an ELF player and an ELF library, plus a plain text file.
+// A Linux build: an ELF player and an ELF library, plus a plain text file. Unix only, like its test.
+#[cfg(unix)]
 fn publish_linux_player(folders: &Folders, name: &str) -> Bundle {
     let root = folders.path("builds").join(name);
     fs::create_dir_all(&root).unwrap();
