@@ -2,8 +2,8 @@
 
 use crate::error::Error;
 use std::fmt;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,10 @@ pub const PORT: u16 = 53710;
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(300);
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+#[cfg(not(test))]
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const MAX_REQUEST_LINE: u64 = 4096;
 
 const PAGE: &str = "<!DOCTYPE html><html><body><p>You can close this page and go back to ACNH Universal.</p></body></html>";
@@ -80,13 +83,10 @@ impl Loopback {
     }
 
     pub(crate) fn bind_port(port: u16) -> Result<Self, LoopbackError> {
-        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|err| {
-            if err.kind() == io::ErrorKind::AddrInUse {
-                LoopbackError::PortInUse(port)
-            } else {
-                LoopbackError::Io(err)
-            }
-        })?;
+        // Any bind failure is reported as a busy port, as both faces did before: Windows answers
+        // a port held exclusively by another program with "access denied", not "in use".
+        let listener =
+            TcpListener::bind(("127.0.0.1", port)).map_err(|_| LoopbackError::PortInUse(port))?;
         listener.set_nonblocking(true).map_err(LoopbackError::Io)?;
         let bound_port = listener.local_addr().map_err(LoopbackError::Io)?.port();
         Ok(Self {
@@ -116,14 +116,9 @@ impl Loopback {
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-                    let mut line = String::new();
-                    if BufReader::new((&stream).take(MAX_REQUEST_LINE))
-                        .read_line(&mut line)
-                        .is_err()
-                    {
+                    let Some(line) = read_request_line(&mut stream) else {
                         continue;
-                    }
+                    };
                     let target = parse_request_target(&line).unwrap_or("");
                     let answered = is_redirect_target(target);
                     if answered {
@@ -151,10 +146,38 @@ impl Loopback {
                     }
                     thread::sleep(POLL_INTERVAL);
                 }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    thread::sleep(POLL_INTERVAL);
+                }
                 Err(err) => return Err(LoopbackError::Io(err)),
             }
         }
     }
+}
+
+/// Read the request line, giving the client `READ_TIMEOUT` in all, so a client that sends
+/// nothing or trickles bytes cannot hold the listener.
+fn read_request_line(stream: &mut TcpStream) -> Option<String> {
+    let deadline = Instant::now() + READ_TIMEOUT;
+    let mut data = Vec::new();
+    let mut chunk = [0_u8; 512];
+    while !data.contains(&b'\n') && (data.len() as u64) < MAX_REQUEST_LINE {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => data.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let end = data.iter().position(|&b| b == b'\n').unwrap_or(data.len());
+    String::from_utf8(data[..end].to_vec()).ok()
 }
 
 /// Build the full loopback redirect URL for a request target returned by [`Loopback::wait`].
@@ -174,7 +197,6 @@ fn is_redirect_target(target: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpStream;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -276,5 +298,19 @@ mod tests {
             .unwrap_err();
         trigger.join().unwrap();
         assert!(matches!(err, LoopbackError::Cancelled), "{err:?}");
+    }
+
+    #[test]
+    fn silent_client_does_not_block_a_later_redirect() {
+        let listener = Loopback::bind_port(0).unwrap();
+        let port = listener.port();
+        let _idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let client = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            send_request(port, "/?code=late");
+        });
+        let target = listener.wait(Duration::from_secs(10), &|| false).unwrap();
+        client.join().unwrap();
+        assert_eq!(target, "/?code=late");
     }
 }
