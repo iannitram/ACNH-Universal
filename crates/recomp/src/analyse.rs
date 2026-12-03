@@ -3,6 +3,7 @@
 
 use crate::decode::{decode, Insn};
 use crate::ehframe::{self, Fde};
+use crate::jumptables;
 use crate::load::{
     self, Error, Module, R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE,
 };
@@ -67,8 +68,13 @@ pub struct Analysis {
     pub plt_local: BTreeMap<u64, String>,
     /// `br` address -> sorted targets.
     pub jump_tables: BTreeMap<u64, Vec<u64>>,
+    /// `br` address -> sorted targets a table may have besides, when its address is not known. Only those in the
+    /// function being emitted count; none becomes an entry.
+    pub jump_windows: BTreeMap<u64, Vec<u64>>,
     pub names: BTreeMap<u64, String>,
     pub unresolved_br: Vec<u64>,
+    /// `br` address -> what is not known of its jump table, for the report; it may go elsewhere than its targets.
+    pub jump_notes: BTreeMap<u64, String>,
 }
 
 impl Analysis {
@@ -76,6 +82,22 @@ impl Analysis {
         let i = self.functions.partition_point(|f| f.start <= addr);
         let f = self.functions.get(i.checked_sub(1)?)?;
         (addr < f.end).then_some(f)
+    }
+
+    /// The addresses `f`'s `br` at `a` is known to go to, sorted: its table's, and its window's that `f` holds.
+    pub fn br_targets(&self, f: &Function, a: u64) -> Vec<u64> {
+        let mut out = self.jump_tables.get(&a).cloned().unwrap_or_default();
+        if let Some(window) = self.jump_windows.get(&a) {
+            out.extend(
+                window
+                    .iter()
+                    .copied()
+                    .filter(|&t| f.start <= t && t < f.end),
+            );
+            out.sort_unstable();
+            out.dedup();
+        }
+        out
     }
 }
 
@@ -190,15 +212,81 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
         entries.len()
     ));
 
-    // Fixpoint: build ranges, resolve jump tables, promote out-of-range branch targets to entries.
-    let mut converged = false;
+    // The targets the reaching-definitions search finds that the old one does not, with the paths they open, until
+    // there is no other.
     // A table depends only on the function's bounds and the (fixed) image, so a function that
     // keeps its bounds across passes keeps its tables instead of resolving them again.
     let mut resolved: HashMap<(u64, u64, u64), Option<Vec<u64>>> = HashMap::new();
+    let mut extra: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let words: Vec<u32> = (0..tn / 4).map(|i| m.u32(t0 + 4 * i)).collect();
+    loop {
+        fixpoint(
+            m,
+            &insns,
+            &mut an,
+            &mut entries,
+            &fdes,
+            &fde_bounds,
+            &extra,
+            &mut resolved,
+            log,
+        )?;
+        loop {
+            let more = more_targets(m, &insns, &mut an, &mut extra, &words, t0);
+            if more == 0 {
+                break;
+            }
+            log(&format!(
+                "  jump tables: +{more} targets, {} with an unknown address",
+                an.jump_notes.len()
+            ));
+        }
+        if outside(&an, &insns, &entries).is_empty() {
+            break;
+        }
+    }
+
+    an.unresolved_br = insns
+        .items()
+        .filter(|(a, i)| {
+            matches!(i, Insn::Br(_))
+                && !an.jump_tables.contains_key(a)
+                && !an.jump_windows.contains_key(a)
+                && !in_plt(&an, *a)
+        })
+        .map(|(a, _)| a)
+        .collect();
+    for &a in &an.unresolved_br {
+        if let Some(f) = an.function_at(a) {
+            if jumptables::looks_like_table(a, f.start, &words, t0) {
+                an.jump_notes
+                    .insert(a, "looks like a jump table, but is not resolved".into());
+            }
+        }
+    }
+    Ok(an)
+}
+
+/// The functions and their jump tables (`an.functions`, `an.jump_tables`), from and into `entries`.
+/// `extra`: `br` -> targets its table has too.
+#[allow(clippy::too_many_arguments)]
+fn fixpoint(
+    m: &Module,
+    insns: &Insns,
+    an: &mut Analysis,
+    entries: &mut BTreeSet<u64>,
+    fdes: &[Fde],
+    fde_bounds: &BTreeMap<u64, u64>,
+    extra: &BTreeMap<u64, Vec<u64>>,
+    resolved: &mut HashMap<(u64, u64, u64), Option<Vec<u64>>>,
+    log: &mut dyn FnMut(&str),
+) -> Result<(), Error> {
+    // Fixpoint: build ranges, resolve jump tables, promote out-of-range branch targets to entries.
+    let mut converged = false;
     for it in 0..400 {
         let sorted: Vec<u64> = entries.iter().copied().collect();
-        an.functions = ranges(m, &an, &sorted, &fdes, &fde_bounds);
-        an.jump_tables.clear();
+        an.functions = ranges(m, an, &sorted, fdes, fde_bounds);
+        an.jump_tables = extra.clone();
         let mut new: BTreeSet<u64> = BTreeSet::new();
         for f in &an.functions {
             if an.plt.contains_key(&f.start) {
@@ -218,7 +306,7 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
                     Some(Insn::Br(_)) => {
                         let found = resolved
                             .entry((f.start, f.end, a))
-                            .or_insert_with(|| jump_table(m, &insns, f, a));
+                            .or_insert_with(|| jump_table(m, insns, f, a));
                         if let Some(tg) = found.as_deref() {
                             let e = an.jump_tables.entry(a).or_default();
                             e.extend_from_slice(tg);
@@ -231,22 +319,7 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
                 a += 4;
             }
         }
-        for f in &an.functions {
-            let mut a = f.start;
-            while a < f.end {
-                if let Some(ts) = an.jump_tables.get(&a) {
-                    for &t in ts {
-                        if !(f.start <= t && t < f.end)
-                            && insns.contains(t)
-                            && !entries.contains(&t)
-                        {
-                            new.insert(t);
-                        }
-                    }
-                }
-                a += 4;
-            }
-        }
+        new.extend(outside(an, insns, entries));
         log(&format!(
             "  pass {it}: {} functions, {} jump tables, +{} entries",
             an.functions.len(),
@@ -264,15 +337,103 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
             "analysis: branch targets still growing after 400 passes".into(),
         ));
     }
+    Ok(())
+}
 
-    an.unresolved_br = insns
-        .items()
-        .filter(|(a, i)| {
-            matches!(i, Insn::Br(_)) && !an.jump_tables.contains_key(a) && !in_plt(&an, *a)
-        })
-        .map(|(a, _)| a)
+/// The jump table targets outside a function that holds their `br`, which are no entries yet.
+fn outside(an: &Analysis, insns: &Insns, entries: &BTreeSet<u64>) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    for f in &an.functions {
+        for (_, ts) in an.jump_tables.range(f.start..f.end) {
+            for &t in ts {
+                if !(f.start <= t && t < f.end) && insns.contains(t) && !entries.contains(&t) {
+                    out.insert(t);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What the reaching-definitions search finds for the functions as they are, into `an.jump_tables` (and `extra`, for
+/// the next `fixpoint`) and `an.jump_windows`: how many targets are new.
+fn more_targets(
+    m: &Module,
+    insns: &Insns,
+    an: &mut Analysis,
+    extra: &mut BTreeMap<u64, Vec<u64>>,
+    words: &[u32],
+    t0: u64,
+) -> usize {
+    let mut fresh = 0;
+    let brs: Vec<u64> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| **w & 0xFFFF_FC1F == 0xD61F_0000)
+        .map(|(k, _)| t0 + 4 * k as u64)
         .collect();
-    Ok(an)
+    for k in 0..an.functions.len() {
+        let f = an.functions[k].clone();
+        let lo = brs.partition_point(|&b| b < f.start);
+        let hi = lo + brs[lo..].partition_point(|&b| b < f.end);
+        if lo == hi || an.plt.contains_key(&f.start) || f.end > t0 + 4 * words.len() as u64 {
+            continue;
+        }
+        let mut roots = BTreeSet::new();
+        for next in &an.functions[k + 1..] {
+            if next.start < f.end {
+                roots.insert(next.start);
+            } else {
+                break;
+            }
+        }
+        let r = jumptables::resolve_tables(m, insns, an, &f, &brs[lo..hi], roots, words, t0);
+        for (a, n) in &r.wide {
+            an.jump_notes.insert(
+                *a,
+                format!(
+                    "its jump table's address is not known ({n} targets possible): some may be missing"
+                ),
+            );
+        }
+        for (a, ts) in &r.windows {
+            an.jump_notes.insert(
+                *a,
+                format!(
+                    "its jump table's address is not known: all {} targets possible are taken",
+                    ts.len()
+                ),
+            );
+        }
+        fresh += add_targets(&mut an.jump_tables, &r.found, Some(extra));
+        fresh += add_targets(&mut an.jump_windows, &r.windows, None);
+    }
+    fresh
+}
+
+/// Merge `got` into `into`; also records the result in `extra` when given.
+fn add_targets(
+    into: &mut BTreeMap<u64, Vec<u64>>,
+    got: &BTreeMap<u64, BTreeSet<u64>>,
+    mut extra: Option<&mut BTreeMap<u64, Vec<u64>>>,
+) -> usize {
+    let mut fresh = 0;
+    for (&a, ts) in got {
+        if ts.is_empty() {
+            continue;
+        }
+        let v = into.entry(a).or_default();
+        let all: BTreeSet<u64> = v.iter().copied().chain(ts.iter().copied()).collect();
+        if all.len() == v.len() {
+            continue;
+        }
+        fresh += all.len() - v.len();
+        *v = all.into_iter().collect();
+        if let Some(extra) = extra.as_deref_mut() {
+            extra.insert(a, v.clone());
+        }
+    }
+    fresh
 }
 
 fn in_plt(an: &Analysis, a: u64) -> bool {
@@ -423,6 +584,9 @@ fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u6
                 v = (v << s) >> s;
             }
             let t = anchor.wrapping_add(v.wrapping_shl(shift));
+            if t == f.end as i64 {
+                continue; // an unreachable default's empty block: no miss (as jumptables::read_entries)
+            }
             if !(f.start as i64 <= t && t < f.end as i64) || !insns.contains(t as u64) {
                 misses += 1;
                 if count.is_none() && misses > 4 {

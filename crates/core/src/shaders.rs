@@ -1,18 +1,21 @@
-//! Shader extraction (issue 1.29): the Rust replacement of the driver in
-//! `tools/extract_shaders.py`. It finds one group per shader container in the game's RomFS,
-//! extracts each container into its own folder, drops the groups that held no shader, and
-//! adds the blocks embedded in `main` (`exefs`) and the variations only models carry
-//! (`model`), so the SPIR-V harness sees the same tree and writes the same `summary.txt`.
+//! Shader extraction (issue 1.29): the Rust replacement of upstream's shader driver. It finds
+//! one group per shader container in the game's RomFS, extracts each container into its own
+//! folder, drops the groups that held no shader, and adds the blocks embedded in `main`
+//! (`exefs`) and the variations only models carry (`model`), so the SPIR-V harness sees the
+//! same tree and writes the same `summary.txt`.
 //!
-//! The Maxwell formats themselves (BNSH, FSHA, VFXB, BAHS, the sample pair) are still read by
-//! the tools under `tools/maxwell/`; this module is the stage driver, as upstream's script
-//! was, and calls them with the same arguments and logs. Its per-container work is behind
-//! [`Tools`], so the grouping and the cleanup can be tested without a game folder.
+//! The Maxwell formats themselves (BNSH, FSHA, VFXB, BAHS, the sample pair) are read by the Rust
+//! port in [`crate::maxwell::containers`], and the blocks embedded in `main` (`exefs`) and the
+//! variations only models carry (`model`) by [`crate::maxwell::exefs`] and
+//! [`crate::maxwell::model`]. This module is the stage driver and keeps the same logs; the
+//! grouping and the cleanup can be tested without a game folder.
 
 use crate::error::{Error, Result};
+use crate::maxwell::{containers, exefs, model};
 use crate::prepare::{find_on_path, has_dotnet_10, repo_root};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,29 +40,6 @@ pub struct Summary {
     /// What the run has to say, one line each; also written to `extract-summary.log` in the
     /// output, where a window with no console can read it.
     pub notes: Vec<String>,
-}
-
-/// Where the tools that read the containers live: the repo root and the Python interpreter.
-#[derive(Debug, Clone)]
-pub struct Tools {
-    pub root: PathBuf,
-    pub python: String,
-}
-
-impl Default for Tools {
-    fn default() -> Tools {
-        Tools {
-            root: repo_root(),
-            python: if cfg!(windows) { "python" } else { "python3" }.to_owned(),
-        }
-    }
-}
-
-impl Tools {
-    /// Tools rooted at `root` and run with `python`.
-    pub fn new(root: PathBuf, python: String) -> Tools {
-        Tools { root, python }
-    }
 }
 
 /// The groups of `romfs` in upstream's order: `Shader/`, `Effect/`, everything under
@@ -125,12 +105,12 @@ pub fn plan(romfs: &Path, full: bool) -> Result<Vec<Group>> {
 /// Extract every group of `romfs` into `out` (the `shaders_extracted` folder), then the
 /// blocks in `main` (`exefs`) and the variations only models carry (`model`).
 pub fn extract(romfs: &Path, main: &Path, out: &Path, jobs: u32, full: bool) -> Result<Summary> {
-    extract_with(&Tools::default(), romfs, main, out, jobs, full)
+    extract_with(&repo_root(), romfs, main, out, jobs, full)
 }
 
-/// [`extract`] with the container tools given (`root` and `python`).
+/// [`extract`] with the output guard's repository rooted at `root`.
 pub fn extract_with(
-    tools: &Tools,
+    root: &Path,
     romfs: &Path,
     main: &Path,
     out: &Path,
@@ -142,22 +122,6 @@ pub fn extract_with(
             "no {}: import the game first",
             romfs.display()
         )));
-    }
-    // The container formats are still read by the tools under `tools/maxwell/`. Without
-    // them (a binary installed away from its checkout) every group would fail and the stage
-    // would carry on with an empty tree: refuse with a plain message instead.
-    for script in [
-        "tools/maxwell/containers.py",
-        "tools/maxwell/exefs_shaders.py",
-        "tools/maxwell/model_shaders.py",
-    ] {
-        let path = tools.root.join(script);
-        if !path.is_file() {
-            return Err(Error::Io(format!(
-                "missing {}: the shaders stage needs a checkout of the repository",
-                path.display()
-            )));
-        }
     }
     fs::create_dir_all(out)?;
 
@@ -173,7 +137,7 @@ pub fn extract_with(
                 let Some(group) = groups.get(index) else {
                     break;
                 };
-                let result = run_container(tools, group, out);
+                let result = run_container(root, group, out);
                 collected
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -209,43 +173,27 @@ pub fn extract_with(
 
     cleanup(out)?;
 
-    let exefs = out.join("exefs");
     let exefs_log = out.join("exefs.log");
-    let exefs_args = [main.as_os_str(), OsStr::new("--extract"), exefs.as_os_str()];
-    match run_script(
-        tools,
-        "tools/maxwell/exefs_shaders.py",
-        &exefs_args,
-        &exefs_log,
-    ) {
-        Ok(true) => {}
-        Ok(false) => report("exefs", out, &mut failed, &mut notes),
+    let exefs_dir = out.join("exefs");
+    match exefs::extract_in(root, main, &exefs_dir) {
+        Ok(outcome) => write_notes(&exefs_log, &outcome.notes)?,
         Err(error) => {
-            failed += 1;
-            notes.push(format!("FAIL exefs: {error}"));
+            let _ = fs::write(&exefs_log, format!("{error}\n"));
+            report("exefs", out, &mut failed, &mut notes);
         }
     }
 
     let model_log = out.join("model.log");
-    let models = romfs.join("Model");
-    let model_workers = workers(jobs, usize::MAX / 2).to_string();
-    let model_args = [
-        models.as_os_str(),
-        out.as_os_str(),
-        OsStr::new("--jobs"),
-        OsStr::new(model_workers.as_str()),
-    ];
-    match run_script(
-        tools,
-        "tools/maxwell/model_shaders.py",
-        &model_args,
-        &model_log,
+    match model::extract_in(
+        root,
+        &romfs.join("Model"),
+        out,
+        workers(jobs, usize::MAX / 2),
     ) {
-        Ok(true) => {}
-        Ok(false) => report("model", out, &mut failed, &mut notes),
+        Ok(outcome) => write_notes(&model_log, &outcome.notes)?,
         Err(error) => {
-            failed += 1;
-            notes.push(format!("FAIL model: {error}"));
+            let _ = fs::write(&model_log, format!("{error}\n"));
+            report("model", out, &mut failed, &mut notes);
         }
     }
 
@@ -334,8 +282,7 @@ impl Runner for ProcessRunner {
         out: &Path,
         jobs: u32,
     ) -> Result<()> {
-        let tools = Tools::new(root.to_owned(), Tools::default().python);
-        let summary = extract_with(&tools, romfs, main, out, jobs, false)?;
+        let summary = extract_with(root, romfs, main, out, jobs, false)?;
         // A run with failures must not stand as the current result: the error keeps the
         // stage's record unwritten, so the next run extracts again.
         if summary.failed > 0 {
@@ -356,8 +303,6 @@ impl Runner for ProcessRunner {
         let logs = out.join("logs");
         fs::create_dir_all(&logs)?;
         let log_path = logs.join("spirv.log");
-        let log = fs::File::create(&log_path)?;
-        let stderr = log.try_clone()?;
         let (program, args) = args
             .split_first()
             .ok_or_else(|| Error::Build("the shader translator command is missing".into()))?;
@@ -367,14 +312,33 @@ impl Runner for ProcessRunner {
         // fully optimized, and neither path runs. W^X off as well: with it on, the runtime then
         // segfaulted in the garbage collector's allocation wait (2026-11-23, the SpeedFix prepare);
         // with both off the batch ran to the end.
-        let status = Command::new(program)
-            .args(args)
-            .env("DOTNET_TieredCompilation", "0")
-            .env("DOTNET_EnableWriteXorExecute", "0")
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr))
-            .status()
-            .map_err(|error| Error::Io(format!("cannot run the shader translator: {error}")))?;
+        // One retry only: that crash is a fork/unwind race in the runtime, not a bad shader, and
+        // the same batch passed when run again straight after (#537).
+        let mut tries = 0;
+        let mut previous: Option<std::process::ExitStatus> = None;
+        let status = loop {
+            tries += 1;
+            let mut log = fs::File::create(&log_path)?;
+            if let Some(previous) = previous {
+                writeln!(
+                    log,
+                    "retrying after {previous} (one retry for a crash of the .NET runtime, #537)"
+                )?;
+            }
+            let stderr = log.try_clone()?;
+            let status = Command::new(program)
+                .args(args)
+                .env("DOTNET_TieredCompilation", "0")
+                .env("DOTNET_EnableWriteXorExecute", "0")
+                .stdout(Stdio::from(log))
+                .stderr(Stdio::from(stderr))
+                .status()
+                .map_err(|error| Error::Io(format!("cannot run the shader translator: {error}")))?;
+            if !retry_after(&status, tries) {
+                break status;
+            }
+            previous = Some(status);
+        };
         if !status.success() {
             return Err(Error::Build(format!(
                 "the shader translator failed ({status}; log: {})",
@@ -382,6 +346,20 @@ impl Runner for ProcessRunner {
             )));
         }
         Ok(())
+    }
+}
+
+/// Whether to run the shader translator again: once, and only when it died on a signal.
+fn retry_after(status: &std::process::ExitStatus, tries_so_far: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        tries_so_far == 1 && status.signal().is_some()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (status, tries_so_far);
+        false
     }
 }
 
@@ -468,42 +446,37 @@ pub fn stage_with(
     Err(Error::Build(message.into()))
 }
 
-fn run_container(tools: &Tools, group: &Group, out: &Path) -> Result<bool> {
+fn run_container(root: &Path, group: &Group, out: &Path) -> Result<bool> {
     let log_path = out.join(format!("{}.log", group.name));
-    let log = fs::File::create(&log_path)?;
-    let stderr = log.try_clone().ok();
-    let mut command = Command::new(&tools.python);
-    command
-        .arg(tools.root.join("tools/maxwell/containers.py"))
-        .arg(&group.path)
-        .arg("--extract")
-        .arg(out.join(&group.name))
-        .arg("--unique")
-        .stdout(Stdio::from(log));
-    if let Some(stderr) = stderr {
-        command.stderr(Stdio::from(stderr));
+    let mut log = fs::File::create(&log_path)?;
+    let name = group
+        .path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default();
+    let outdir = out.join(&group.name);
+    let result = crate::sarc::read(&group.path)
+        .and_then(|data| containers::extract_in(root, &data, name, &outdir, true));
+    match result {
+        Ok(files) => {
+            writeln!(log, "extracted {files} files to {}", outdir.display())?;
+            Ok(true)
+        }
+        Err(error) => {
+            writeln!(log, "{error}")?;
+            Ok(false)
+        }
     }
-    let status = command
-        .status()
-        .map_err(|error| Error::Io(format!("cannot run {}: {error}", tools.python)))?;
-    Ok(status.success())
 }
 
-fn run_script(tools: &Tools, script: &str, args: &[&OsStr], log_path: &Path) -> Result<bool> {
-    let log = fs::File::create(log_path)?;
-    let stderr = log.try_clone().ok();
-    let mut command = Command::new(&tools.python);
-    command
-        .arg(tools.root.join(script))
-        .args(args)
-        .stdout(Stdio::from(log));
-    if let Some(stderr) = stderr {
-        command.stderr(Stdio::from(stderr));
+/// Write the lines a Rust extraction reports to its stage log.
+fn write_notes(log_path: &Path, notes: &[String]) -> Result<()> {
+    let mut text = notes.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
     }
-    let status = command
-        .status()
-        .map_err(|error| Error::Io(format!("cannot run {}: {error}", tools.python)))?;
-    Ok(status.success())
+    fs::write(log_path, text)?;
+    Ok(())
 }
 
 fn report(name: &str, out: &Path, failed: &mut usize, notes: &mut Vec<String>) {
@@ -612,4 +585,31 @@ fn stem(path: &Path) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(all(test, unix))]
+mod retry_tests {
+    use super::retry_after;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    #[test]
+    fn signal_on_the_first_try_retries() {
+        assert!(retry_after(&ExitStatus::from_raw(11), 1));
+    }
+
+    #[test]
+    fn signal_on_the_second_try_does_not_retry() {
+        assert!(!retry_after(&ExitStatus::from_raw(11), 2));
+    }
+
+    #[test]
+    fn normal_failure_on_the_first_try_does_not_retry() {
+        assert!(!retry_after(&ExitStatus::from_raw(1 << 8), 1));
+    }
+
+    #[test]
+    fn success_does_not_retry() {
+        assert!(!retry_after(&ExitStatus::from_raw(0), 1));
+    }
 }

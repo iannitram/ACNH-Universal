@@ -377,6 +377,7 @@ mod tests {
 
     #[test]
     fn user_save_dir_first_and_secondary() {
+        let _crate_lock = crate::test_lock::lock();
         let mut s = String::new();
         acnh_user_save_dir(
             ACNH_FIRST_USER_LO,
@@ -398,6 +399,7 @@ mod tests {
     #[test]
     fn users_create_find_and_preselected_blob() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         let tmp = TempRoot::new("users");
         std::env::set_var("NX_USER_NAME", "Tester");
         set_test_host(&tmp.str());
@@ -448,9 +450,15 @@ mod tests {
         reset_users_state();
     }
 
+    fn reset_swap_fault() {
+        SWAP_FAIL_AFTER_ASIDE.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
     #[test]
     fn saves_import_backup_export_zip_and_restore() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        reset_swap_fault();
         let tmp = TempRoot::new("saves");
         set_test_host(&tmp.str());
 
@@ -468,12 +476,31 @@ mod tests {
         ));
 
         let mut err = String::new();
-        assert!(acnh_saves_import_save(
-            src_c.as_ptr(),
-            Some(collect_str),
-            (&mut err as *mut String).cast()
-        ));
+        let mut changed = false;
+        // SAFETY: test-only: live locals.
+        assert!(unsafe {
+            acnh_saves_import_save(
+                src_c.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut changed,
+            )
+        });
+        assert!(changed, "the save under the game is the imported one");
         assert!(acnh_saves_has_save());
+        // The current save itself: refused, and nothing changed.
+        let cur_c = CString::new(path_utf8(&device_dir(&path_utf8(&tmp.path)))).unwrap();
+        let mut same = false;
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe {
+            acnh_saves_import_save(
+                cur_c.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut same,
+            )
+        });
+        assert!(!same);
 
         let mut backup_name = String::new();
         acnh_saves_backup_now(
@@ -510,12 +537,249 @@ mod tests {
         ));
 
         let b_c = CString::new(backup_name).unwrap();
-        assert!(acnh_saves_restore_backup(
-            b_c.as_ptr(),
-            Some(collect_str),
-            (&mut err as *mut String).cast()
-        ));
+        let mut restored = false;
+        // SAFETY: test-only: live locals.
+        assert!(unsafe {
+            acnh_saves_restore_backup(
+                b_c.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut restored,
+            )
+        });
+        assert!(restored);
         assert!(acnh_saves_has_save());
+
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_saves_set_host(std::ptr::null()) };
+    }
+
+    #[test]
+    fn recover_refuses_a_save_it_cannot_read_and_says_why() {
+        let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        reset_swap_fault();
+        let tmp = TempRoot::new("recover_unreadable");
+        set_test_host(&tmp.str());
+        let root = tmp.str();
+        let user = user_dir(&root);
+        fs::create_dir_all(&user).unwrap();
+        let dir = device_dir(&root);
+        // A file where a folder is expected: a save that can't be read, on every OS.
+        fs::write(&dir, b"not a folder").unwrap();
+        let old = user.join("device_save.old");
+        write_fake_save(&old, "AsideIsle");
+        let before = fs::read(&dir).unwrap();
+
+        let mut err = String::new();
+        assert!(!recover(&root, &mut err));
+        assert!(err.contains("cannot read"), "reason: {err}");
+        assert!(dir.is_file());
+        assert_eq!(fs::read(&dir).unwrap(), before);
+        assert!(flat_save(&old, None), "the island aside is untouched");
+
+        // The boot stops on this reason.
+        let mut why = String::new();
+        let booted = acnh_saves_recover(Some(collect_str), (&mut why as *mut String).cast());
+        assert!(!booted);
+        assert!(why.contains("cannot read"), "boot reason: {why}");
+
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_saves_set_host(std::ptr::null()) };
+    }
+
+    #[test]
+    fn recover_puts_the_island_aside_back_in_place() {
+        let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        reset_swap_fault();
+        let tmp = TempRoot::new("recover_old");
+        set_test_host(&tmp.str());
+        let root = tmp.str();
+        let old = user_dir(&root).join("device_save.old");
+        write_fake_save(&old, "AsideIsle");
+        let dir = device_dir(&root);
+        assert!(!dir.exists());
+
+        let mut err = String::new();
+        assert!(recover(&root, &mut err), "{err}");
+        assert!(flat_save(&dir, None));
+        assert_eq!(island_display_name(&dir), "AsideIsle");
+        assert!(!old.exists());
+
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_saves_set_host(std::ptr::null()) };
+    }
+
+    #[test]
+    fn backup_refuses_a_save_it_cannot_read() {
+        let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        let tmp = TempRoot::new("backup_unreadable");
+        set_test_host(&tmp.str());
+        let root = tmp.str();
+        fs::create_dir_all(user_dir(&root)).unwrap();
+        fs::write(device_dir(&root), b"not a folder").unwrap();
+
+        let mut err = String::new();
+        assert!(backup_locked(&root, &mut err, false).is_empty());
+        assert_eq!(err, "the save can't be read");
+
+        let mut out = String::new();
+        let mut ferr = String::new();
+        acnh_saves_backup_now(
+            false,
+            Some(collect_str),
+            (&mut out as *mut String).cast(),
+            Some(collect_str),
+            (&mut ferr as *mut String).cast(),
+        );
+        assert!(out.is_empty());
+        assert_eq!(ferr, "the save can't be read");
+
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_saves_set_host(std::ptr::null()) };
+    }
+
+    #[test]
+    fn backup_refuses_a_copy_that_differs_from_the_save() {
+        let _crate_lock = crate::test_lock::lock();
+        let tmp = TempRoot::new("backup_changed");
+        let src = tmp.path.join("save");
+        let copy = tmp.path.join("save.tmp");
+        let final_path = tmp.path.join("final");
+        write_fake_save(&src, "NookIsle");
+        assert!(copy_tree_inner(&src, &copy, &mut String::new()));
+        fs::write(copy.join("main.dat"), b"changed during the copy").unwrap();
+
+        let mut err = String::new();
+        assert!(!finish_backup(&src, &copy, &final_path, &mut err));
+        assert!(err.contains("isn't the same as the save"), "reason: {err}");
+        assert!(!final_path.exists());
+        assert!(!copy.exists(), "the unchecked copy is removed");
+    }
+
+    #[test]
+    fn settle_old_deletes_only_a_save_equal_to_its_backup() {
+        let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        let tmp = TempRoot::new("settle_old");
+        let root = tmp.str();
+        let user = user_dir(&root);
+        let dir = device_dir(&root);
+        let old = user.join("device_save.old");
+        write_fake_save(&dir, "InPlay");
+
+        // Neither the save in play nor its backup: kept in user/replaced/.
+        write_fake_save(&old, "Aside");
+        let backup = tmp.path.join("backup");
+        write_fake_save(&backup, "Backup");
+        let mut err = String::new();
+        assert!(settle_old(&root, &[backup], &mut err), "{err}");
+        assert!(!old.exists());
+        let replaced = subdirs(&user.join("replaced"));
+        assert_eq!(replaced.len(), 1);
+        assert!(flat_save(&replaced[0].join("device_save"), None));
+
+        // The same as its backup: deleted, and nothing new is kept.
+        write_fake_save(&old, "Aside");
+        let same = tmp.path.join("same");
+        assert!(copy_tree_inner(&old, &same, &mut String::new()));
+        let mut err = String::new();
+        assert!(settle_old(&root, &[same], &mut err), "{err}");
+        assert!(!old.exists());
+        assert_eq!(
+            subdirs(&user.join("replaced")).len(),
+            1,
+            "nothing new was kept"
+        );
+    }
+
+    #[test]
+    fn import_backs_up_first_and_removes_the_old_save_only_when_equal() {
+        let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        reset_swap_fault();
+        let tmp = TempRoot::new("import_safe");
+        set_test_host(&tmp.str());
+        let root = tmp.str();
+        let cur = device_dir(&root);
+        write_fake_save(&cur, "NookIsle");
+        let original_main = fs::read(cur.join("main.dat")).unwrap();
+
+        let incoming = tmp.path.join("incoming");
+        write_fake_save(&incoming, "OtherIsle");
+        fs::write(incoming.join("main.dat"), b"imported-main").unwrap();
+        let from = CString::new(path_utf8(&incoming)).unwrap();
+
+        let mut err = String::new();
+        let mut changed = false;
+        // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call.
+        let imported = unsafe {
+            acnh_saves_import_save(
+                from.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut changed,
+            )
+        };
+        assert!(imported, "{err}");
+        assert!(changed);
+
+        let backups = all_backups(&root);
+        assert_eq!(backups.len(), 1, "{backups:?}");
+        let backup_dir = backups_root(&root).join(&backups[0]);
+        assert_eq!(
+            fs::read(backup_dir.join("main.dat")).unwrap(),
+            original_main,
+            "the save in play was backed up first"
+        );
+        assert_eq!(fs::read(cur.join("main.dat")).unwrap(), b"imported-main");
+        assert!(
+            !user_dir(&root).join("device_save.old").exists(),
+            "the old save equalled its backup and was deleted"
+        );
+        assert!(subdirs(&user_dir(&root).join("replaced")).is_empty());
+
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_saves_set_host(std::ptr::null()) };
+    }
+
+    #[test]
+    fn a_failed_import_that_changed_the_save_says_the_player_must_quit() {
+        let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        reset_swap_fault();
+        let tmp = TempRoot::new("import_fail");
+        set_test_host(&tmp.str());
+        let root = tmp.str();
+        write_fake_save(&device_dir(&root), "NookIsle");
+        let incoming = tmp.path.join("incoming");
+        write_fake_save(&incoming, "OtherIsle");
+        let from = CString::new(path_utf8(&incoming)).unwrap();
+
+        SWAP_FAIL_AFTER_ASIDE.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut err = String::new();
+        let mut changed = false;
+        // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call.
+        let ok = unsafe {
+            acnh_saves_import_save(
+                from.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut changed,
+            )
+        };
+        reset_swap_fault();
+        assert!(!ok);
+        assert!(changed, "a half-way import must make the player quit");
+        assert!(!err.is_empty());
+        // The island in play is aside, whole, and the next start puts it back.
+        let dir = device_dir(&root);
+        assert!(!dir.exists() && flat_save(&user_dir(&root).join("device_save.old"), None));
+        let mut rerr = String::new();
+        assert!(recover(&root, &mut rerr), "{rerr}");
+        assert_eq!(island_display_name(&dir), "NookIsle");
 
         // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
         unsafe { acnh_saves_set_host(std::ptr::null()) };

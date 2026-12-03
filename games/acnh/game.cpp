@@ -8,7 +8,11 @@
 #include <cstring>
 
 #include <nx/game.h>
+#include <nx/guest.h>
 #include <nx/runtime.h>
+
+#include "acnh_types.h"
+#include "budget.h"
 
 namespace nx {
 
@@ -21,54 +25,20 @@ const game::Info game::kInfo = {"acnh", "Animal Crossing: New Horizons", 0x01006
 
 namespace {
 
-// The engine splits its memory into fixed budgets, a table in main's read-only data (3.0.2: main+0x404d658):
-// cSys, cGfx, cRes, cSnd, cScene, cOthers (the last one is created with size 0: whatever is left).
-// cSys runs out here before the title (AppSysHeap, created last in cSys with "the rest", is ~11 MB and a 3.8 MB
-// allocation fails, main+1450630): the engine creates task heaps in cSys with "the rest" too and trims them when
-// the task is done, and our threads do not run in the console's order, so a heap is created while another is not
-// trimmed yet. 64 MiB move from cOthers (1.6 GB, a remainder) to cSys. The same table, at another address and with
-// 1 MB less cSys, makes 2.0.7 fail the same 3.8 MB allocation (main+abbf84). Applied only where a known build's table
-// holds its own values, which is also how the runtime tells the builds apart (budget_build, bind_clears).
-struct BudgetTable {
-    const char* version;
-    uint64_t offset;      // in main
-    uint64_t values[6];   // cSys, cGfx, cRes, cSnd, cScene, cOthers
-    const char* skip_clear_at;   // clear-on-bind sites whose clears are dropped (lr of the clear call), bind_clears
-    const char* clear_once_at;   // and those kept once per frame for each target
-    uint64_t code_at = 0;        // where the table alone does not tell the build: a word of main's code there
-    uint32_t code_word = 0;
-};
-constexpr BudgetTable kBudgetTables[] = {
-    // 3.0.3: 3.0.2's table at 3.0.2's address, its code 0x10 further from main+31c3b50 on (games/acnh/v3_0_3.cpp):
-    // told apart by the model animation's fmul s8, s1, s0 (3.0.2: main+38b2b34).
-    {"3.0.3", 0x404d658, {0xa8df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000},
-     "37fb50c", "37fb754", 0x38b2b44, 0x1e200828},
-    {"3.0.2", 0x404d658, {0xa8df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000},
-     "37fb4fc", "37fb744"},
-    {"2.0.7", 0x39906a8, {0xa7df000, 0x9900000, 0x4a271f8, 0x900000, 0x23d00000, 0x65e00000},
-     "", "2741e20,2742070"},
-    // 1.0.0: the same table with more cSys and less cGfx/cOthers; its clear helpers are 2.0.7's (main+19ca240,
-    // main+19ca4a0), found by their code.
-    {"1.0.0", 0x29d4de0, {0xc0df000, 0xa000000, 0x42271f8, 0x8100000, 0x22c00000, 0x607b2000},
-     "", "19ca3d0,19ca620"},
-};
-constexpr uint64_t kSysExtra = 64ull << 20;
-
 uint64_t main_base() {
     const LoadedModule* m = module_at(find_symbol("nnMain"));
     return m ? m->base : 0;
 }
 
-// The known build whose budget table is in place (read before widen_sys_budget changes it), or null.
+// The known build whose budget table is in place (read before widen_budgets changes it), or null.
 const BudgetTable* budget_build() {
     static const BudgetTable* found = [] {
         const LoadedModule* m = module_at(find_symbol("nnMain"));
         if (!m) return static_cast<const BudgetTable*>(nullptr);
         uint64_t base = m->base;
         for (const BudgetTable& b : kBudgetTables) {
-            if (b.offset + 8 * 6 > m->size) continue;  // a smaller main (1.0.0 ends before 3.0.2's table)
-            bool same = true;
-            for (int k = 0; k < 6 && same; k++) same = ld<uint64_t>(base + b.offset + 8 * k) == b.values[k];
+            if (b.offset + sizeof b.values > m->size) continue;  // a smaller main (1.0.0 ends before 3.0.2's table)
+            bool same = std::memcmp(as<void>(base + b.offset), b.values, sizeof b.values) == 0;
             if (same && b.code_at) same = ld<uint32_t>(base + b.code_at) == b.code_word;
             if (same) return &b;
         }
@@ -77,12 +47,18 @@ const BudgetTable* budget_build() {
     return found;
 }
 
-void widen_sys_budget(const BudgetTable& b) {
-    uint64_t t = main_base() + b.offset;
-    st<uint64_t>(t, b.values[0] + kSysExtra);
-    st<uint64_t>(t + 8 * 5, b.values[5] - kSysExtra);
+void widen_budgets(const BudgetTable& b) {
+    auto* table = as<uint64_t>(main_base() + b.offset);
+    const BudgetValues v = budget_values(b);
+    table[0] = v.sys;
+    if (b.scene_extra) {
+        table[4] = v.scene;
+        log("acnh %s: cScene budget %#llx -> %#llx (from cOthers)", b.version,
+            (unsigned long long)b.values[4], (unsigned long long)v.scene);
+    }
+    table[5] = v.others;
     log("acnh %s: cSys budget %#llx -> %#llx (from cOthers)", b.version, (unsigned long long)b.values[0],
-        (unsigned long long)(b.values[0] + kSysExtra));
+        (unsigned long long)v.sys);
 }
 
 }  // namespace
@@ -121,7 +97,7 @@ void bind_clears(const BudgetTable& b) {
 // (cbz x8 at main+6d659c, x8 = g): a half-built singleton counts as no singleton, as the game's own physics step
 // already does (main+3e01a98 tests g+8).
 static void phive_half_built(CPU& c) {
-    if (c.x[8] && ld<uint64_t>(c.x[8] + 8) == 0) {
+    if (c.x[8] && !as<acnh::Phive>(c.x[8])->system) {
         c.x[8] = 0;
         static std::atomic<int> seen{0};
         if (seen++ < 4) log("acnh: a job worker woke while the Phive singleton is half built: its Havok setup waits");
@@ -131,7 +107,7 @@ NX_HOOK(0x6d659c, phive_half_built);
 
 void game::after_init() {
     const BudgetTable* b = budget_build();
-    if (b) widen_sys_budget(*b);
+    if (b) widen_budgets(*b);
     else log("acnh: memory budget table of this build not known: left alone (docs/VERSIONS.md)");
     if (b) bind_clears(*b);
     else log("acnh: main is not a known build: the clear-on-bind fix is left out (docs/VERSIONS.md)");

@@ -28,7 +28,13 @@ void ui_shutdown();
 void ui_event(const SDL_Event& e);               // every SDL event (keys, mouse, text, gamepad)
 // The pad as the game would see it this tick (NpadButton bits, sticks): the menu's toggle combo and navigation.
 // Returns true when the menu has the input: the game must then see a neutral pad.
-bool ui_pad(uint64_t buttons, int32_t lx, int32_t ly);
+// own_keys: the buttons only held with keys it acts on by itself (ui_key_buttons). They count for the toggle combo
+// but not for the navigation: one tap of Space activated an item as a key and, later, again as A.
+bool ui_pad(uint64_t buttons, int32_t lx, int32_t ly, uint64_t own_keys = 0);
+// The buttons (NpadButton bits) that do in the settings screen what this key (SDL_Scancode) already does there: the
+// screen must not get both. Any other button does its own thing there, whichever key it is set to (Tab as A). The
+// arrows are none of these: the screen goes by their D-pad buttons only.
+uint64_t ui_key_buttons(int scancode);
 // Hold Plus/Minus briefly so the settings shortcut can consume them before the game sees them.
 uint64_t ui_filter_game_buttons(uint64_t buttons, bool captured);
 bool ui_visible();
@@ -38,13 +44,15 @@ void ui_toggle();
 void ui_open_online();  // the settings screen, on its Online page: from any thread
 void ui_must_quit();    // any thread: the save was swapped under the game; the settings screen opens and only offers to quit
 // Any thread: a short message over the game for a few seconds (the screenshot key: "Screenshot saved: <file>").
-void ui_notice(const std::string& text);
+void ui_notice(const std::string& text, float seconds = 2.5f);
+bool ui_quit_pending();  // ui_must_quit was called, or the settings screen swapped the save itself (or is doing it)
 void ui_screenshot_saved(const std::string& file);
 // Touch screens (Android): one finger as the mouse, in pixels of the presented image. Returns true when the menu
 // took the touch (it is open): the game must not see it.
 bool ui_touch(float x, float y, bool down);
-// The phone's system keyboard (Android: platform_android.cpp, TextInput.java), any thread, while ui_text_field(): text
-// typed at the field's cursor (UTF-8), and the keys that edit it (each pressed and released).
+// The phone's system keyboard (Android: platform_android_wrapper.cpp, TextInput.java), any thread,
+// while ui_text_field(): text typed at the field's cursor (UTF-8), and the keys that edit it
+// (each pressed and released).
 enum class TextKey { Backspace, Delete, Enter };
 void ui_text_input(const char* utf8);
 void ui_text_key(TextKey key);

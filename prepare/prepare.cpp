@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -83,6 +84,11 @@ bool is_spirv_pak(const fs::path& p) {
     const bool ok = std::fread(h, 1, 8, f) == 8 && std::memcmp(h, "SPK1", 4) == 0 && np::detail::rd32(h + 4) > 1;
     std::fclose(f);
     return ok;
+}
+
+bool present(const fs::path& p) {  // also a link that leads nowhere
+    std::error_code ec;
+    return fs::exists(fs::symlink_status(p, ec));
 }
 
 bool same_file(const fs::path& a, const fs::path& b) {
@@ -296,7 +302,7 @@ public:
         const bool built = !fs::exists(gen_ / "main" / "table.cpp") && chosen_libraries_built();
         bool variant = o_.variant_60fps;
         if (built) {
-            log("every platform chosen has its library built from this main for this ACNHRecomp: kept");
+            log("every platform chosen has its library built from this main for this version of ACNH Universal: kept");
         } else if (skip_recompile_) {
             log("recompile skipped (NX_PREPARE_SKIP_RECOMP): " +
                 std::string(fs::exists(gen_ / "main" / "table.cpp") ? "the code in gen/ is built as it is"
@@ -317,7 +323,8 @@ public:
             int rc = compile_all(false);
             // Not when the toolchain itself is at fault: without the variant it fails the same way after a second full
             // cycle, or, if the fault was passing, the libraries come out without 60 FPS and are kept so.
-            const bool toolchain = err_.find(gl::kToolchainFault) != std::string::npos;
+            const bool toolchain = err_.find(gl::kToolchainFault) != std::string::npos ||
+                                   err_.find(gl::kBlockedProgram) != std::string::npos;
             if (rc != 0 && rc != 4 && !cancel_ && !toolchain && variant && !skip_recompile_ && variant_applies()) {
                 log("compiling with the 60 FPS variant failed (" + err_.substr(0, 300) + "): main again without it");
                 err_.clear();
@@ -370,6 +377,41 @@ private:
         push(LogLine{job().st.stage, s});
     }
 
+    // One run's log, beside nx.log: nx-20261202-210604-1234.log (#599).
+    static bool is_run_log(const std::string& n) {
+        static const std::regex re(R"(nx(_play)?-\d{8}-\d{6}-\d+\.log)");
+        return std::regex_match(n, re);
+    }
+
+    // Whether a folder holds only what the game keeps for the player, none of which the preparation touches: the
+    // settings changed or the saves put back before the game was prepared (RecompLauncher does both).
+    static bool only_the_players(const fs::path& folder) {
+        std::error_code ec;
+        fs::directory_iterator it(folder, ec), end;
+        for (; !ec && it != end; it.increment(ec)) {
+            std::error_code e2;
+            const std::string n = str(it->path().filename());
+            const fs::file_status st = it->symlink_status(e2);
+            const bool file = n == "config.ini" || n == "users.txt" || n == "nx.log" || n == "nx.log.prev" ||
+                              n == "nx_play.log" || n == "nx_play.log.prev" || is_run_log(n) ||
+                              n == ".DS_Store" || n == "desktop.ini";  // what Finder and Explorer leave in a folder
+            if (e2 || !(n == "user" ? fs::is_directory(st) : file && fs::is_regular_file(st))) return false;
+        }
+        return !ec;
+    }
+
+    // The game folder: --out, else (in place) the one holding the probe's RomFS; empty when neither says which.
+    fs::path game_folder() const {
+        std::error_code ec;
+        fs::path out = u8(o_.out);
+        if (out.empty()) {
+            if (!o_.in_place || r_.romfs.path.empty()) return {};
+            out = fs::absolute(u8(r_.romfs.path), ec).parent_path();
+            if (str(out.filename()) == "extract") out = out.parent_path();
+        }
+        return fs::weakly_canonical(fs::absolute(out, ec), ec);
+    }
+
     // ---- Check ----
     void check() {
         stage(Stage::Check, "inputs");
@@ -379,6 +421,8 @@ private:
         po.dlc = o_.dlc;
         po.dlc_index = o_.dlc_index;
         r_ = np::probe(o_.inputs, po);
+        // Before the probe's errors are looked at: what it misses may be what a swap cut short left renamed.
+        if (recover_add_ons(game_folder())) r_ = np::probe(o_.inputs, po);
         {
             std::lock_guard<std::mutex> l(job().m);
             job().st.messages = r_.messages;
@@ -400,13 +444,8 @@ private:
         std::error_code ec;
         const fs::path romfs = u8(r_.romfs.path);
         romfs_pak_ = fs::is_regular_file(romfs, ec);  // a game folder prepared before: its romfs.pak
-        fs::path out = u8(o_.out);
-        if (out.empty()) {
-            if (!o_.in_place) refuse("no game folder given: choose where the game folder goes");
-            out = romfs.parent_path();
-            if (str(out.filename()) == "extract") out = out.parent_path();
-        }
-        out_ = fs::weakly_canonical(fs::absolute(out, ec), ec);
+        out_ = game_folder();
+        if (out_.empty()) refuse("no game folder given: choose where the game folder goes");
         {
             std::lock_guard<std::mutex> l(job().m);
             job().st.out = str(out_);
@@ -448,13 +487,13 @@ private:
             refuse("the game folder cannot be the ExeFS folder itself (" + r_.exefs + "): choose another folder");
         if (fs::exists(out_, ec) && !fs::is_directory(out_, ec)) refuse(str(out_) + " is a file, not a folder");
         if (fs::is_directory(out_, ec) && !here && !fs::is_empty(out_, ec) && !fs::exists(out_ / "game.ini", ec) &&
-            !fs::exists(out_ / ".import", ec) && !fs::exists(out_ / "exefs", ec))
+            !fs::exists(out_ / ".import", ec) && !fs::exists(out_ / "exefs", ec) && !only_the_players(out_))
             refuse(str(out_) + " holds other things: choose an empty folder for the game (or one prepared before)");
         // gen/ and spirv/ are rewritten and deleted by the stages: only those the preparation made (in place too)
         for (const char* d : {"gen", "spirv"})
             if (fs::exists(out_ / d, ec) && !made_here(out_ / d))
-                refuse(str(out_ / d) + " was not made by ACNHRecomp's preparation, which would overwrite and delete it " +
-                       "(a folder of tools/setup_acnh.py?): move it out of " + str(out_) +
+                refuse(str(out_ / d) + " was not made by ACNH Universal's preparation, which would overwrite and delete " +
+                       "it (a folder of tools/setup_acnh.py?): move it out of " + str(out_) +
                        ", or prepare the game folder somewhere else");
         fs::create_directories(out_, ec);
         if (ec) refuse("cannot make the game folder " + str(out_) + ": " + ec.message());
@@ -748,44 +787,185 @@ private:
         return ok ? np::detail::rd32(h + 8) : UINT64_MAX;
     }
 
-    // Add-on content: aoc/<index>/, a copy of each add-on's RomFS (written as aoc/<index>.part/, then renamed).
+    // Add-on content: aoc/<index>/, a copy of each add-on's RomFS. Nothing in aoc/ is ever deleted: it may be the
+    // player's own, and an add-on's source may even be inside the folder that its copy replaces. The copies are all made
+    // first, in .import/addons/ (the preparation's own, deleted before and after); only then the folders are renamed:
+    // the one that was there to aoc/<index>.old (kept; names that are not only digits are no add-ons, for the probe and
+    // for the player), the copy in its place. .import/addons.swap says which one is being replaced, for recover_add_ons().
+    static fs::path addons_work(const fs::path& folder) { return folder / ".import" / "addons"; }
+    static fs::path addons_swap(const fs::path& folder) { return folder / ".import" / "addons.swap"; }
+
     void add_ons(double before, double share) {
+        struct Todo {
+            std::string n;
+            fs::path src, moved;  // moved: the folder renamed, if there is one
+            fs::path fresh;       // empty: aoc/1 renamed
+            std::string said;
+        };
+        std::vector<Todo> todo;
         std::error_code ec;
+        const fs::path aoc = out_ / "aoc", old1 = aoc / "1", work = addons_work(out_);
+        for (const np::DlcInfo& d : r_.dlc)
+            if (within(u8(d.path), work)) fail("the add-on " + d.path + " is a temporary copy of the preparation: pick another folder");
+        if (present(addons_swap(out_)))  // recover_add_ons() removes it: never without it
+            fail("an earlier preparation was cut short (" + str(addons_swap(out_)) + "): prepare again");
+        fs::remove_all(work, ec);
+        if (present(work)) fail("cannot empty " + str(work) + ": " + ec.message());
         uint64_t total = 0, done = 0;
         for (const np::DlcInfo& d : r_.dlc) total += d.bytes;
         for (const np::DlcInfo& d : r_.dlc) {
-            const fs::path src = u8(d.path), dst = out_ / "aoc" / std::to_string(d.index);
-            const fs::path part = out_ / "aoc" / (std::to_string(d.index) + ".part");
-            const std::string name = "aoc/" + std::to_string(d.index);
-            fs::remove_all(part, ec);  // of a preparation cut short
+            const std::string n = std::to_string(d.index), name = "aoc/" + n;
+            const fs::path src = u8(d.path), dst = aoc / n, fresh = work / n;
+            // 0.11 and 0.12.0 wrote Happy Home Paradise as aoc/1, where the game does not look for it. The probe lists
+            // aoc/1 itself only when it holds the RomFS directly; one deeper in it is copied below.
+            if (d.index == np::kHappyHomeIndex && same_file(src, old1) && !present(dst)) {
+                todo.push_back({n, src, old1, {}, {}});
+                done += d.bytes;
+                continue;
+            }
             if (same_file(src, dst)) {
                 log(name + ": in the game folder already");
-                index_aoc(d.index);
+                index_aoc(n);
                 done += d.bytes;
                 continue;
             }
             const Tree from = tree_of(src);
             if (fs::is_directory(dst, ec) && tree_of(dst).files == from.files) {
                 log(name + ": copied before (" + std::to_string(from.files.size()) + " files), kept");
-                index_aoc(d.index);
+                index_aoc(n);
                 done += d.bytes;
                 continue;
             }
+            if (fs::is_symlink(aoc, ec))
+                fail(str(aoc) + " is a link: the add-on " + n + " is not written where it leads. Make aoc a folder of " +
+                     str(out_) + " or put the add-on's files in " + name + " yourself");
             for (const auto& [rel, size] : from.files) {
-                copy_file_atomic(src / rel, part / rel, cancel_, [&](uint64_t n) {
-                    done += n;
+                copy_file_atomic(src / rel, fresh / rel, cancel_, [&](uint64_t b) {
+                    done += b;
                     progress(before + share * (total ? double(done) / double(total) : 1), name);
                 });
             }
-            // the folder's copy replaced (removed first: a folder is renamed over no other on Windows)
-            uncomplete(name);
-            fs::remove_all(dst, ec);
-            if (!ec) fs::rename(part, dst, ec);
-            if (ec) fail("cannot write " + str(dst) + ": " + ec.message());
-            log(name + ": " + std::to_string(from.files.size()) + " files, " + np::detail::human_size(from.bytes) +
-                " (add-on " + std::to_string(d.index) + ")");
-            index_aoc(d.index);
+            todo.push_back({n, src, dst, fresh, name + ": " + std::to_string(from.files.size()) + " files, " +
+                                          np::detail::human_size(from.bytes) + " (add-on " + n + ")"});
         }
+        // A folder is renamed only once every other add-on whose source is in it is in place: cut short in between, the
+        // next preparation still finds them all (the probe doesn't look in a <n>.old). In it by its path as written too:
+        // a link in the folder moves with it, wherever it leads.
+        auto in_folder = [](const fs::path& p, const fs::path& dir) {
+            std::error_code e;
+            const fs::path rel = fs::absolute(p, e).lexically_normal().lexically_relative(fs::absolute(dir, e).lexically_normal());
+            return within(p, dir) || (!rel.empty() && *rel.begin() != "..");
+        };
+        std::vector<Todo> order;
+        while (!todo.empty()) {
+            const auto next = std::find_if(todo.begin(), todo.end(), [&](const Todo& t) {
+                return std::none_of(todo.begin(), todo.end(),
+                                    [&](const Todo& o) { return &o != &t && in_folder(o.src, t.moved); });
+            });
+            if (next == todo.end()) {
+                fs::remove_all(work, ec);  // only the copies just made
+                fail("the add-ons " + todo[0].n + " and " + todo[1].n + " are in folders that each other's would replace (" +
+                     str(todo[0].src) + ", " + str(todo[1].src) + "): move one of them out of aoc first");
+            }
+            order.push_back(*next);
+            todo.erase(next);
+        }
+        for (const Todo& t : order) {
+            const std::string name = "aoc/" + t.n;
+            const fs::path dst = aoc / t.n;
+            if (t.fresh.empty()) {  // aoc/1 itself, also when it is a link (never what it leads to)
+                ec.clear();
+                if (!fs::is_symlink(aoc, ec)) {
+                    ec.clear();
+                    fs::rename(old1, dst, ec);
+                    if (!ec) {
+                        log("aoc/1: Happy Home Paradise, renamed to " + name);
+                        index_aoc(t.n);
+                        continue;
+                    }
+                }
+                log("aoc/1: Happy Home Paradise, left there (the game reads it as add-on " + t.n + ")");
+                index_aoc("1");
+                continue;
+            }
+            ec.clear();
+            fs::create_directories(aoc, ec);
+            if (ec) fail("cannot make " + str(aoc) + ": " + ec.message());
+            uncomplete(name);
+            fs::path old;
+            if (present(dst)) {
+                for (int k = 1; old.empty() || present(old); k++)
+                    old = aoc / (t.n + ".old" + (k > 1 ? "-" + std::to_string(k) : ""));
+                write_text_atomic(addons_swap(out_), t.n + " " + str(old.filename()) + "\n");
+                ec.clear();
+                fs::rename(dst, old, ec);
+                if (ec) {
+                    std::error_code e2;
+                    fs::remove(addons_swap(out_), e2);
+                    fail("cannot rename " + str(dst) + ": " + ec.message());
+                }
+            }
+            ec.clear();
+            fs::rename(t.fresh, dst, ec);
+            if (ec) {
+                std::error_code back;
+                if (!old.empty()) fs::rename(old, dst, back);
+                if (back)  // addons.swap stays: the next preparation puts it back
+                    fail("cannot write " + str(dst) + ": " + ec.message() + ". What was there is whole in " + str(old) +
+                         ": prepare again, or rename it back to " + t.n);
+                fs::remove(addons_swap(out_), back);
+                fail("cannot write " + str(dst) + ": " + ec.message());
+            }
+            fs::remove(addons_swap(out_), ec);
+            log(t.said);
+            if (!old.empty())
+                log(name + ": what was there is kept as aoc/" + str(old.filename()) +
+                    " (the game does not use it). It can hold other files of yours: keep what you need before deleting it");
+            index_aoc(t.n);
+        }
+        fs::remove_all(work, ec);
+    }
+
+    // A swap of add_ons() cut short between its two renames: the folder that was there is put back, whole as it was
+    // (never a copy of the preparation's: it may be unfinished or old), and the preparation starts over from it. When the
+    // copy is no longer in .import/addons, the swap had ended. True when a folder was put back: to be probed again.
+    bool recover_add_ons(const fs::path& folder) {
+        if (folder.empty() || !present(addons_swap(folder))) return false;
+        // One that cannot be read is kept: without it, what it says to put back would be left out.
+        std::string text(200, '\0');
+        FILE* f = np::detail::open_file(addons_swap(folder), "rb");
+        const size_t got = f ? std::fread(text.data(), 1, text.size(), f) : 0;
+        const bool read = f && !std::ferror(f);
+        if (f) std::fclose(f);
+        if (!read)
+            refuse("cannot read " + str(addons_swap(folder)) + ", the record of a preparation that was cut short: make it "
+                   "readable and prepare again");
+        text.resize(got);
+        std::istringstream in(text);
+        std::string n, old;
+        std::error_code ec;
+        in >> n >> old;
+        const bool ours = !n.empty() && n.find_first_not_of("0123456789") == std::string::npos &&
+                          old.rfind(n + ".old", 0) == 0 && old.find_first_of("/\\") == std::string::npos;
+        const fs::path dst = folder / "aoc" / n, was = folder / "aoc" / old;
+        bool back = false;
+        if (ours && !present(dst) && present(was)) {
+            if (present(addons_work(folder) / n)) {
+                fs::rename(was, dst, ec);
+                if (ec) refuse("cannot put " + str(was) + " back as " + n + " (a preparation was cut short): " + ec.message());
+                log("aoc/" + n + ": put back (a preparation was cut short)");
+                back = true;
+            } else {
+                log("warning: aoc/" + n + " is missing. What was there before the last preparation is in " + str(was) +
+                    ": rename it back to " + n + " if you need it");
+            }
+        } else if (!ours) {
+            log("warning: " + str(addons_swap(folder)) + " cannot be read: if an add-on is missing in " +
+                str(folder / "aoc") + ", look for it in a folder there whose name has .old");
+        }
+        fs::remove(addons_swap(folder), ec);
+        if (present(addons_swap(folder))) refuse("cannot remove " + str(addons_swap(folder)) + ": " + ec.message());
+        return back;
     }
 
     // spirv.pak from spirv/, then the .spv files it holds go (results.tsv and summary.txt stay: the record of the
@@ -820,7 +1000,7 @@ private:
     bool chosen_libraries_built() const {
         if (targets_.empty()) return false;
         for (const auto& t : targets_)
-            if (!gl::library_current(str(out_), t, build_id_)) return false;
+            if (!gl::library_current(str(out_), t, build_id_, o_.x86_level)) return false;
         return true;
     }
 
@@ -838,7 +1018,7 @@ private:
                 std::lock_guard<std::mutex> l(job().m);
                 job().st.platform = int(k + 1), job().st.platforms = int(n);
             }
-            if (!all && gl::library_current(str(out_), targets_[k], build_id_)) {  // from an earlier preparation
+            if (!all && gl::library_current(str(out_), targets_[k], build_id_, o_.x86_level)) {  // from an earlier preparation
                 log(targets_[k] + ": its library is already built from this game's main, kept");
                 continue;
             }
@@ -847,6 +1027,7 @@ private:
             g.gen = str(gen_), g.out = str(out_), g.work = str(out_ / ".import" / ("build-" + targets_[k]));
             g.target = targets_[k];
             g.build_id = build_id_;
+            g.x86_level = o_.x86_level;
             g.jobs = o_.jobs;
             g.cancel = &cancel_;
             g.log = [](const std::string& s) { log(s); };
@@ -882,8 +1063,8 @@ private:
     // ---- Finish ----
     // .import/index.tsv's lines for the loose files of the game in the folder (the RomFS in place, the add-ons):
     // hle_fs.cpp says one of them gone from the folder in nx.log. "kind \t size \t crc \t path", no CRC here.
-    void index_aoc(int index) {
-        const std::string base = "aoc/" + std::to_string(index);
+    void index_aoc(const std::string& folder) {
+        const std::string base = "aoc/" + folder;
         for (const auto& [rel, size] : tree_of(out_ / u8(base)).files)
             index_ += "romfs\t" + std::to_string(size) + "\t-\t" + base + "/" + generic(rel) + "\n";
     }
@@ -908,7 +1089,7 @@ private:
                                                             " romfs files" + (in_place_ ? " (in place)" : " (romfs.pak)") + "\n");
         std::string libs;
         for (const auto& t : targets_)
-            if (gl::library_current(str(out_), t, build_id_)) libs += (libs.empty() ? "" : ", ") + t;
+            if (gl::library_current(str(out_), t, build_id_, o_.x86_level)) libs += (libs.empty() ? "" : ", ") + t;
         log("done: " + str(out_) + " (" + (version_.empty() ? build_id_ : version_) + "; " +
             (libs.empty() ? std::string("no library") : "the game's code for " + libs) + ")");
         progress(1);

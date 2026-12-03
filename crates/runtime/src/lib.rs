@@ -53,4 +53,6 @@ pub mod platform;
 pub mod saves;
 pub mod services;
 pub mod sync;
+#[cfg(test)]
+pub(crate) mod test_lock;
 pub mod time;

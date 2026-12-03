@@ -9,6 +9,7 @@ use crate::savecard::SaveCard;
 use save_relay::api::{Action, SignInPrompt, SyncReport};
 use save_relay::clients::{Client, ClientSet};
 use save_relay::creds::{self, CredentialStore, Secret};
+use save_relay::gamefiles::GameSource;
 use save_relay::http::Transport;
 use save_relay::layout::Layout;
 use save_relay::local::{Config, LocalStore};
@@ -32,6 +33,9 @@ pub struct SaveRelay {
     version: Option<crate::version::Version>,
     service: Service,
     tokens: Option<save_relay::oauth::TokenSource>,
+    /// The game-file source opened beside the save-sync remote, so a prepared-game download
+    /// fetches its bytes by bounded ranges inside save-relay (#339, #466).
+    game_source: Option<Box<dyn GameSource>>,
 }
 
 impl SaveRelay {
@@ -46,6 +50,7 @@ impl SaveRelay {
             version: None,
             service: Service::Nextcloud,
             tokens: None,
+            game_source: None,
         }
     }
 
@@ -88,6 +93,18 @@ impl SaveRelay {
         self.service = service;
         self.tokens = tokens;
         self
+    }
+
+    /// Attach the save-relay game-file source for this relay's service: the ranged reads stay
+    /// in save-relay (#321, #339, #466).
+    pub fn with_game_source(mut self, source: Box<dyn GameSource>) -> Self {
+        self.game_source = Some(source);
+        self
+    }
+
+    /// The game-file source for this relay's service, when one was opened alongside it.
+    pub fn game_source(&self) -> Option<&dyn GameSource> {
+        self.game_source.as_ref().map(|source| source.as_ref())
     }
 
     /// Set a custom clock for testing.
@@ -437,16 +454,19 @@ fn platform_lock() -> Result<std::sync::MutexGuard<'static, Option<PendingPlatfo
         .map_err(|_| Error::Saves("the save sync sign-in is unavailable".into()))
 }
 
-/// [`crate::appgame::DownloadTransport`] backed by any `save-relay` [`Remote`].
-pub struct RemoteDownloadTransport {
-    remote: Arc<dyn Remote>,
+/// [`crate::appgame::DownloadTransport`] over a save-relay [`GameSource`]: the manifest is read
+/// once, and payload bytes come back in bounded ranges from save-relay's own HTTP range
+/// handling, so a multi-GB file is never held whole in memory and a resume continues at its
+/// offset. ACNH does not write a ranged read of its own (#321, #339, #466).
+pub struct RemoteDownloadTransport<'a> {
+    source: &'a dyn GameSource,
     base: String,
 }
 
-impl RemoteDownloadTransport {
-    pub fn new(remote: Arc<dyn Remote>, base: impl Into<String>) -> Self {
+impl<'a> RemoteDownloadTransport<'a> {
+    pub fn new(source: &'a dyn GameSource, base: impl Into<String>) -> Self {
         Self {
-            remote,
+            source,
             base: base.into().trim_matches('/').to_owned(),
         }
     }
@@ -461,12 +481,11 @@ impl RemoteDownloadTransport {
     }
 }
 
-impl crate::appgame::DownloadTransport for RemoteDownloadTransport {
+impl crate::appgame::DownloadTransport for RemoteDownloadTransport<'_> {
     fn fetch_manifest(&mut self) -> Result<Vec<u8>> {
         let path = self.remote_path("manifest.json");
-        self.remote
-            .get(&path)
-            .map(|(bytes, _)| bytes)
+        self.source
+            .read_bounded(&path, save_relay::gamefiles::MANIFEST_MAX_BYTES)
             .map_err(|err| match err {
                 save_relay::Error::NotFound(_) => Error::Io(
                     "No prepared game for this platform was found in your cloud folder yet. You can choose a local game folder instead."
@@ -480,40 +499,47 @@ impl crate::appgame::DownloadTransport for RemoteDownloadTransport {
         &mut self,
         path: &str,
         offset: u64,
+        total: u64,
         out: &mut dyn std::io::Write,
     ) -> Result<u64> {
         let full = self.remote_path(path);
-        let (bytes, _) = self.remote.get(&full).map_err(map_err)?;
-        let start = usize::try_from(offset)
-            .unwrap_or(bytes.len())
-            .min(bytes.len());
-        let slice = &bytes[start..];
-        out.write_all(slice)?;
-        Ok(slice.len() as u64)
+        // One bounded request per call, never a whole file: save-relay's engine sets the same
+        // chunk ceiling. The engine's own validator rejects a 200, a bad Content-Range or a
+        // different total so this path obeys the same range contract as its own run.
+        let len = save_relay::gamefiles::DEFAULT_CHUNK
+            .min(total.saturating_sub(offset))
+            .max(1);
+        let answer = self.source.fetch(&full, offset, len).map_err(map_err)?;
+        let answer =
+            save_relay::gamefiles::engine::validate(answer, offset, len, total).map_err(map_err)?;
+        out.write_all(&answer.body)?;
+        Ok(answer.body.len() as u64)
     }
 }
 
-/// Download the prepared game for `os` from `acnh-universal-game/<os>` on `remote` into `dest`
+/// Download the prepared game for `os` from `acnh-universal-game/<os>` on `source` into `dest`
 /// under `private_dir`.
 ///
-/// `expected_build_id` and `expected_abi` are what this app requires; the manifest is fetched once,
-/// inside [`crate::appgame::download`], and checked against them (an empty string skips that check).
+/// The bytes come by range from the `save-relay` game-file source (never through a whole-file
+/// read). `expected_build_ids` and `expected_abi` are what this app requires; the manifest is
+/// fetched once, inside [`crate::appgame::download`], and checked against them (an empty string
+/// skips that check).
 pub fn download_game_from_remote(
-    remote: Arc<dyn Remote>,
+    source: &dyn GameSource,
     private_dir: &Path,
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
     download_game_from_remote_watched(
-        remote,
+        source,
         private_dir,
         dest,
         free_bytes,
         os,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         &mut |_, _| true,
     )
@@ -523,24 +549,24 @@ pub fn download_game_from_remote(
 /// returning `false` cancels (the partial files stay for a resume).
 #[allow(clippy::too_many_arguments)]
 pub fn download_game_from_remote_watched(
-    remote: Arc<dyn Remote>,
+    source: &dyn GameSource,
     private_dir: &Path,
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
     watch: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<std::path::PathBuf> {
     let mut transport = crate::appgame::Watched::new(
-        RemoteDownloadTransport::new(remote, format!("acnh-universal-game/{os}")),
+        RemoteDownloadTransport::new(source, format!("acnh-universal-game/{os}")),
         watch,
     );
     crate::appgame::download(
         private_dir,
         dest,
         free_bytes,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         &mut transport,
     )
@@ -548,7 +574,7 @@ pub fn download_game_from_remote_watched(
 
 /// Download the prepared game for `os` from `acnh-universal-game/<os>` using streaming Dropbox
 /// HTTP transfers when connected to Dropbox (so large packs like `romfs.pak` never buffer in RAM),
-/// or [`download_game_from_remote`] otherwise. `expected_build_id` and `expected_abi` come from
+/// or [`download_game_from_remote`] otherwise. `expected_build_ids` and `expected_abi` come from
 /// the caller, never from the manifest being checked.
 pub fn download_game_from_relay(
     relay: &SaveRelay,
@@ -556,7 +582,7 @@ pub fn download_game_from_relay(
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
 ) -> Result<std::path::PathBuf> {
     download_game_from_relay_watched(
@@ -565,7 +591,7 @@ pub fn download_game_from_relay(
         dest,
         free_bytes,
         os,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         &mut |_, _| true,
     )
@@ -580,7 +606,7 @@ pub fn download_game_from_relay_watched(
     dest: &Path,
     free_bytes: u64,
     os: &str,
-    expected_build_id: &str,
+    expected_build_ids: &[&str],
     expected_abi: &str,
     watch: &mut dyn FnMut(u64, u64) -> bool,
 ) -> Result<std::path::PathBuf> {
@@ -594,18 +620,24 @@ pub fn download_game_from_relay_watched(
             private_dir,
             dest,
             free_bytes,
-            expected_build_id,
+            expected_build_ids,
             expected_abi,
             &mut transport,
         );
     }
+    let source = relay.game_source().ok_or_else(|| {
+        Error::Saves(
+            "the save relay was opened without its game-file source; reopen save sync and try again"
+                .into(),
+        )
+    })?;
     download_game_from_remote_watched(
-        Arc::clone(relay.remote()),
+        source,
         private_dir,
         dest,
         free_bytes,
         os,
-        expected_build_id,
+        expected_build_ids,
         expected_abi,
         watch,
     )
@@ -613,6 +645,8 @@ pub fn download_game_from_relay_watched(
 
 #[cfg(feature = "cloud-stream")]
 mod cloud_stream;
+
+pub mod loopback;
 
 #[cfg(feature = "cloud-stream")]
 pub use cloud_stream::{collect_linux_cloud_files, upload_game_to_dropbox, DropboxStreamTransport};
@@ -668,18 +702,27 @@ pub fn open(
             Err(save_relay::Error::NotSetUp) => return Err(Error::Saves(SIGN_IN_MISSING.into())),
             Err(error) => return Err(map_err(error)),
         };
+        let url = save_relay::webdav::files_url(&config.server, &config.user).map_err(map_err)?;
+        let game_source: Box<dyn GameSource> = Box::new(save_relay::webdav::WebDav::new(
+            &url,
+            &config.user,
+            password.clone(),
+            transport.clone(),
+        ));
         let remote =
             save_relay::cli::connect_with(&config.server, &config.user, password, transport)
                 .map_err(map_err)?;
         return Ok(Some(
-            SaveRelay::new(Arc::from(remote), store, config.device).with_root(config.root),
+            SaveRelay::new(Arc::from(remote), store, config.device)
+                .with_root(config.root)
+                .with_game_source(game_source),
         ));
     }
 
     let opened = match service::open_with(
         &config,
         creds,
-        transport,
+        transport.clone(),
         save_relay::stamp::now,
         &ClientSet::shipped(),
     ) {
@@ -687,10 +730,23 @@ pub fn open(
         Err(save_relay::Error::NotSetUp) => return Err(Error::Saves(SIGN_IN_MISSING.into())),
         Err(error) => return Err(map_err(error)),
     };
+    let tokens = opened.tokens.clone().ok_or_else(|| {
+        Error::Saves("the save sync sign-in on this device has no token to read game files".into())
+    })?;
+    let game_source: Box<dyn GameSource> = match service {
+        Service::Gdrive => Box::new(save_relay::gdrive::Drive::new(
+            tokens,
+            transport,
+            save_relay::stamp::now,
+        )),
+        Service::Dropbox => Box::new(save_relay::dropbox::Dropbox::new(tokens, transport)),
+        Service::Nextcloud => unreachable!("Nextcloud is opened above"),
+    };
     Ok(Some(
         SaveRelay::new(Arc::from(opened.remote), store, config.device)
             .with_root(config.root)
-            .with_service_tokens(service, opened.tokens),
+            .with_service_tokens(service, opened.tokens)
+            .with_game_source(game_source),
     ))
 }
 

@@ -23,8 +23,10 @@
 #include <tuple>
 #include <vector>
 
+#include "nvn_frame_cap.h"
 #include "nvn_shaders.h"
 #include "nvn_aspect.h"
+#include "nvn_slow_presents.h"
 #include "nvn_ultrawide.h"
 #include "nvn_vk.h"
 #include "ui/ui.h"
@@ -33,7 +35,8 @@
 #include <nx/game.h>
 
 namespace nx {
-void vblank_hold();  // hle_vi.cpp: waits for the vblank before the one the image is due at
+uint64_t tick_period_ns();  // services/fonts_vi.rs: the display's measured 60 Hz tick
+void vblank_hold();  // services/fonts_vi.rs: waits for the vblank before the one the image is due at
 }
 
 namespace nx::nvn {
@@ -63,6 +66,7 @@ std::vector<VkImage> g_sc_images;
 VkExtent2D g_sc_extent{};
 VkExtent2D g_sc_current{};  // the surface's currentExtent when the swapchain was made (SUBOPTIMAL: did it change?)
 VkSurfaceTransformFlagBitsKHR g_sc_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+VkExtent2D g_sc_window{};  // the window's pixel size (plat::window_size) when the swapchain was made: window_resized
 VkFormat g_sc_format = VK_FORMAT_B8G8R8A8_UNORM;
 VkColorSpaceKHR g_sc_color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 VkSemaphore g_acquired = VK_NULL_HANDLE, g_rendered = VK_NULL_HANDLE;
@@ -74,6 +78,9 @@ bool g_descriptor_update_template = false;  // core 1.1 or VK_KHR_descriptor_upd
 // its dynamic rendering (vk_intel_windows_legacy, nvn_renderpass.cpp).
 bool g_intel_windows_legacy = false;
 std::atomic<bool> g_fifo{false};    // the swapchain presents in FIFO (VSync): present_vsync_paced
+uint64_t g_shown_frames = 0;  // game frames given to the window (under the GPU lock, as gpu_present)
+std::atomic<bool> g_frame_shown{true};  // the last game frame was one of them (vsync_frame_cap)
+std::atomic<bool> g_picture{false};  // a frame with something on it was presented (present_image)
 bool g_display_timing = false;      // VK_GOOGLE_display_timing enabled
 bool g_integrated = false;
 bool g_nvidia = false;  // the device's vendor is NVIDIA (the settings screen offers DLSS)
@@ -151,6 +158,7 @@ void hang_next_submit() {
             log("nvn/vk: hang: submit -%zu drew %zu programs, fragment shaders:%s", 2 - k, v.size(), line.c_str());
         }
     }
+    gpu_checkpoints_report();  // NX_GPU_CHECKPOINTS
     std::fprintf(stderr, "nvn/vk: GPU hang (%s): stopping\n", why);
     _exit(4);
 }
@@ -628,6 +636,7 @@ bool make_swapchain() {
             g_swapchain = VK_NULL_HANDLE;
         }
     }
+    plat::window_size(g_sc_window.width, g_sc_window.height);  // before the surface's: a change in between is seen later
     VkSurfaceCapabilitiesKHR caps{};
     p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_physical, g_surface, &caps);
     VkExtent2D extent = caps.currentExtent;
@@ -696,9 +705,10 @@ bool make_swapchain() {
         caps.supportedUsageFlags);
     // VSync (video.vsync, NX_VSYNC; on by default): FIFO. IMMEDIATE tore in full screen on the Mac (MoltenVK turns the
     // Metal layer's display sync off; only a window goes through the compositor, which hid it). Off: the game paces
-    // itself on its vsync event (hle_vi.cpp, 60 Hz) and a FIFO present also waits for the display's own refresh, two
-    // clocks drifting against each other (stutter near 60 fps, docs/nvn/DEBUG.md #33): MAILBOX never blocks and shows
-    // the newest frame at each refresh, else IMMEDIATE. NX_FIFO=1: FIFO either way (DEBUG.md #62).
+    // itself on its vsync event (services/fonts_vi.rs, 60 Hz) and a FIFO present also waits for the display's own
+    // refresh, two clocks drifting against each other (stutter near 60 fps, docs/nvn/DEBUG.md #33):
+    // MAILBOX never blocks and shows the newest frame at each refresh, else IMMEDIATE.
+    // NX_FIFO=1: FIFO either way (DEBUG.md #62).
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     const bool vsync = !(std::getenv("NX_VSYNC") && std::getenv("NX_VSYNC")[0] == '0');
     uint32_t modes_n = 0;
@@ -855,7 +865,10 @@ bool begin(bool replay = false) {
     p_vkResetCommandBuffer(g_cb, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    return check(p_vkBeginCommandBuffer(g_cb, &bi), "vkBeginCommandBuffer");
+    if (!check(p_vkBeginCommandBuffer(g_cb, &bi), "vkBeginCommandBuffer")) return false;
+    gpu_checkpoints_begin(g_cb);
+    gpu_checkpoint(g_cb, "a submit's start (%s)", replay ? "the game's" : "present");
+    return true;
 }
 
 // Where the submitting thread's time goes, logged with the draw stats, per presented frame: the replay (recording
@@ -868,6 +881,7 @@ struct Timing {
 
 void end_and_wait(VkSemaphore wait, VkSemaphore signal) {
     uint64_t t0 = plat::monotonic_ns();
+    gpu_checkpoint(g_cb, "a submit's end");
     p_vkEndCommandBuffer(g_cb);
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -887,6 +901,7 @@ void end_and_wait(VkSemaphore wait, VkSemaphore signal) {
     {
         std::lock_guard q(g_queue_mx);
         queued = check(p_vkQueueSubmit(g_queue, 1, &si, g_fence), "vkQueueSubmit");
+        if (queued) gpu_checkpoints_queued(g_cb);
     }
     uint64_t t1 = plat::monotonic_ns();
     // 2 s at most: a frame's work takes milliseconds; longer is a shader that does not end.
@@ -1341,7 +1356,7 @@ void present_image(const int32_t* crop, Record&& record) {
             p_vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
                                    nullptr, 0, nullptr);
         }
-        plat::set_picture_box(lb.x, lb.y, lb.w, lb.h);  // mouse clicks (hle_hid.cpp)
+        plat::set_picture_box(lb.x, lb.y, lb.w, lb.h);  // mouse clicks (input/)
         p_vkCmdBlitImage(g_cb, src->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.image,
                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
     }
@@ -1360,9 +1375,8 @@ void present_image(const int32_t* crop, Record&& record) {
     const bool due = real && frame_dump_due(presents);
     // The game's boot shows black frames for a while: every other one is read back until one has something on it. A
     // window held back for that (plat::picture_shown) appears then, and the startup hint follows (ui.cpp).
-    static bool picture = false;
     static uint64_t first_ns = 0;
-    const bool probe = real && !picture && src && presents % 2 == 0;
+    const bool probe = real && !g_picture && src && presents % 2 == 0;
     bool dump = src && (due || probe);
     if (dump) transition(g_cb, *src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);  // the present pass left it sampled
     dump = dump && frame_dump_record(g_cb, *src);
@@ -1396,15 +1410,16 @@ void present_image(const int32_t* crop, Record&& record) {
     if (dump && due) frame_dump_write(*src, presents);
     if (due) debug_dump_textures(presents);
     bool shown_now = false;
-    if (real && !picture) {
+    if (real && !g_picture) {
         if (!first_ns) first_ns = plat::monotonic_ns();
         // Not every format can be read back; after a minute the window shows whatever it holds.
-        picture = (dump && probe && frame_readback_lit(*src)) || plat::monotonic_ns() - first_ns > 60'000'000'000ull;
-        shown_now = picture;
+        g_picture = (dump && probe && frame_readback_lit(*src)) || plat::monotonic_ns() - first_ns > 60'000'000'000ull;
+        shown_now = g_picture;
     }
     VkPresentTimeGOOGLE when{uint32_t(display_timing_next(real)), 0};
-    // On the display's vblank its interval asks for (hle_vi.cpp). Not with AMD frame generation: its swapchain paces
-    // the game's frames and its own between them; both holding cost a 60 fps game a third of its frames (40 fps).
+    // On the display's vblank its interval asks for (services/fonts_vi.rs). Not with AMD frame generation: its
+    // swapchain paces the game's frames and its own between them; both holding cost a 60 fps game a third of its
+    // frames (40 fps).
     if (real && !ffx_fg_on()) vblank_hold();
     parts.mark(3);
     if (handed) {
@@ -1426,6 +1441,7 @@ void present_image(const int32_t* crop, Record&& record) {
     }
     parts.mark(4);
     parts.done(real);
+    if (real && (handed || r >= 0)) g_shown_frames++;
     if (real) plat::frame_presented();  // cores, CPU time, present intervals (frame_stats.cpp)
     if (shown_now) {
         log("nvn/vk: first picture at present %llu", (unsigned long long)presents);
@@ -1433,6 +1449,37 @@ void present_image(const int32_t* crop, Record&& record) {
         ui::ui_picture_shown();
     }
     if (!g_pres_unreaped) after_present(r, real);  // else when it is done (presenter_wait)
+}
+
+// The window's pixel size changed (full screen, a drag, a display of another scale) with the swapchain still at the old
+// one. Vulkan lets a driver go on presenting the old images without OUT_OF_DATE or SUBOPTIMAL, and Windows drivers do:
+// a 4K full screen showed the game in its top-left corner at the window's earlier size. The surface's size is read
+// again while the window's differs from the one the swapchain was made at; when the surface keeps its own size for
+// 60 presents (the window system may lag behind SDL's event), that window size is no longer asked about.
+bool window_resized() {
+#if defined(__ANDROID__)
+    return false;  // a new window there (window_generation), and the transform: after_present
+#else
+    uint32_t w = 0, h = 0;
+    plat::window_size(w, h);
+    if (!w || !h || (w == g_sc_window.width && h == g_sc_window.height)) return false;
+    static VkExtent2D seen{};
+    static int checks = 0;
+    if (w != seen.width || h != seen.height) seen = {w, h}, checks = 0;
+    VkSurfaceCapabilitiesKHR caps{};
+    p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_physical, g_surface, &caps);
+    const bool changed = caps.currentExtent.width == UINT32_MAX
+                             ? w != g_sc_extent.width || h != g_sc_extent.height  // the swapchain sets the size
+                             : caps.currentExtent.width != g_sc_current.width ||
+                                   caps.currentExtent.height != g_sc_current.height;
+    if (changed) {
+        log("nvn/vk: the window is %ux%u now (swapchain %ux%u): swapchain made again", w, h, g_sc_extent.width,
+            g_sc_extent.height);
+        return true;
+    }
+    if (++checks >= 60) g_sc_window = {w, h};
+    return false;
+#endif
 }
 
 void after_present(VkResult r, bool real) {
@@ -1475,11 +1522,48 @@ bool present_vsync_paced() {
     return !off && g_fifo.load() && !framegen_wanted() && !plat::headless() && refresh_is_multiple_of_60();
 }
 
+// Not before the first picture: the window may still be hidden, and a hidden one's black frames may go by faster.
+uint64_t vsync_frame_cap(uint64_t now, uint64_t asked) {
+    if (!g_picture) return now;
+    static FrameCap cap;
+    const bool timer = cap.timer();
+    const uint64_t at = cap.frame(now, asked, plat::window_shown_count(), !plat::window_minimized() && g_frame_shown);
+    static int logged = 0;
+    if (cap.timer() != timer && logged < 20) {
+        logged++;
+        if (cap.timer())
+            log("nvn/vk: VSync does not hold the frame rate (%d Hz reported): the timer paces the game, VSync is tried "
+                "again in %llu s", plat::display_refresh_hz(), (unsigned long long)((cap.retry() - at) / 1'000'000'000));
+        else
+            log("nvn/vk: VSync paces the game again, to see whether it holds the frame rate");
+    }
+    return at;
+}
+
+// The log only (nvn_slow_presents.h). `start`: before the frame's repeats, `shortest` UINT64_MAX: none were presented.
+void slow_presents_check(uint64_t start, int interval, uint64_t shortest, int repeats) {
+    static SlowPresents slow;
+    static uint64_t last = 0;
+    const uint64_t took = start - last;
+    last = start;
+    if (repeats < 1 || shortest == UINT64_MAX) return slow.reset();
+    const int hz = plat::display_refresh_hz();
+    if (slow.frame(took, uint64_t(interval) * tick_period_ns(), shortest, hz, repeats))
+        log("nvn/vk: slow presents: the game at %.0f%% of its speed (interval %d), the display reported at %d Hz, each "
+            "frame presented once and %d times more, the shortest of those %.2f ms on average (a refresh: %.2f ms; "
+            "VSync, %zu images). To compare: video.vsync_pacing = 0 in config.ini", 100 * slow.speed(), interval, hz,
+            repeats, slow.present_ms(), 1000.0 / hz, g_sc_images.size());
+}
+
 void gpu_present(uint64_t texture, const int32_t* crop, int interval) {
-    plat::perf_hint_thread();  // the thread that presents takes part in the frame (perf_hint.cpp)
+    plat::perf_hint_thread();  // the thread that presents takes part in the frame (platform/perf_hint.rs)
     std::unique_lock lk(g_gpu);
     framegen_update();  // the settings screen's choice, the same for all of this frame's presents (nvn_framegen.cpp)
     g_replay_presents++;
+    struct Shown {  // whichever way this returns
+        uint64_t before = g_shown_frames;
+        ~Shown() { g_frame_shown = g_shown_frames != before; }
+    } shown;
     {  // this frame's replay work and uploads, from the window's running sums (log_timing clears them)
         static uint64_t work0 = 0, up0 = 0, pres0 = 0, fence0 = 0;
         uint64_t work = g_timing.replay_ns + g_timing.encode_ns + g_timing.fence_ns, up = g_timing.upload_bytes;
@@ -1521,6 +1605,7 @@ void gpu_present(uint64_t texture, const int32_t* crop, int interval) {
         g_swapchain = VK_NULL_HANDLE;
         log("nvn/vk: frame generation turned %s: swapchain made again", ffx_fg_should() ? "on" : "off");
     }
+    if (g_swapchain && window_resized() && !make_swapchain()) return;
     if (!g_swapchain && !make_swapchain()) return;
     GpuImage* src = image_of(texture);
     int32_t src_crop[4];  // the game's crop, on the window texture's size (a resized screen target, nvn_ultrawide.cpp)
@@ -1556,11 +1641,17 @@ void gpu_present(uint64_t texture, const int32_t* crop, int interval) {
     // own frame fills that refresh: a repeat was a game frame to it, and each one waited out its pacing (40 fps).
     if (present_vsync_paced() && interval > 0 && !ffx_fg_on()) {
         const int repeats = std::max(1, int(std::lround(double(interval) * plat::display_refresh_hz() / 60.0))) - 1;
-        for (int k = 0; k < repeats && g_swapchain && !plat::window_minimized(); k++)
+        const uint64_t start = plat::monotonic_ns();
+        uint64_t shortest = UINT64_MAX, t = start;
+        for (int k = 0; k < repeats && g_swapchain && !plat::window_minimized(); k++) {
             present_image(crop, [&](VkCommandBuffer, bool& real) {
                 real = false;
                 return src;
             });
+            const uint64_t now = plat::monotonic_ns();
+            shortest = std::min(shortest, now - t), t = now;
+        }
+        slow_presents_check(start, interval, shortest, repeats);
     }
 }
 

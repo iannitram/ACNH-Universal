@@ -2,9 +2,8 @@
 //! a hub. The Rust replacement of upstream's `tools/setup_acnh.py` and the scripts it ran
 //! (`acnh_version.py`, `nso2bin.py`, `pack_romfs.py`, `pack_spirv.py`, `extract_shaders.py`,
 //! `sarc_endian.py`, `msg_rewrap.py`, `make_button_font.py`, `make_button_glyphs.py`), stage by
-//! stage (`recipe::Stage`), each skipped when its output is already there. Every stage except
-//! `Stage::Recompile` (`python3 -m recomp` until #49) runs in Rust, bar the shader scripts of
-//! `tools/maxwell` (`shaders.rs`).
+//! stage (`recipe::Stage`), each skipped when its output is already there. Every stage runs in
+//! Rust, including the shaders (`shaders.rs`).
 //!
 //! Everything a prepare writes is made from my game folder: it stays in `out` on the hub, and
 //! reaches my other devices only through the hub, over the home network (M11, M14).
@@ -26,8 +25,11 @@ use std::process::{Command, Stdio};
 
 mod build;
 mod deliver;
+mod dev;
 mod game;
+mod level;
 mod local;
+mod media;
 mod recompile;
 mod redact;
 mod runner;
@@ -37,7 +39,9 @@ mod tools;
 
 pub use build::*;
 pub use deliver::*;
+pub use dev::*;
 pub use game::*;
+pub use level::*;
 pub use local::*;
 pub use recompile::*;
 pub use redact::*;
@@ -91,10 +95,31 @@ fn recomp_hash_file(req: &Request) -> PathBuf {
     req.out.join("gen").join(".recomp-hash")
 }
 
+/// Where the build stage records the hash of the player's inputs beside `build/`.
+fn player_hash_file(req: &Request) -> PathBuf {
+    req.out.join("build").join(".player-hash")
+}
+
+/// The player a build leaves in `build/`.
+fn player_output(req: &Request) -> PathBuf {
+    req.out
+        .join("build")
+        .join(if matches!(req.target, Os::Mac | Os::Ios) {
+            "acnh"
+        } else {
+            output(req.target)
+        })
+}
+
 /// Whether everything `stage` leaves in `req.out` is there. Game and recompile leave one
 /// file per module; upstream's build leaves the bare player in `build/` (on the Mac the
 /// plain executable), which `assemble` then makes self-contained in the install folder.
-fn stage_complete(stage: Stage, req: &Request, expected_recomp_hash: &str) -> bool {
+fn stage_complete(
+    stage: Stage,
+    req: &Request,
+    expected_recomp_hash: &str,
+    expected_player_hash: &str,
+) -> bool {
     const MODULES: [&str; 3] = ["main", "sdk", "subsdk0"];
     match stage {
         Stage::Tools => tools_record(req).is_file(),
@@ -123,16 +148,21 @@ fn stage_complete(stage: Stage, req: &Request, expected_recomp_hash: &str) -> bo
             .join("Font")
             .join("ScalableFont.sarc.zs")
             .is_file(),
-        Stage::Build => req
-            .out
-            .join("build")
-            .join(if matches!(req.target, Os::Mac | Os::Ios) {
-                "acnh"
-            } else {
-                output(req.target)
-            })
-            .is_file(),
+        Stage::Build => build_stage_complete(req, level::host_level(), expected_player_hash),
     }
+}
+
+/// Whether the Build stage's player is there, was made at the level a CPU at `host` asks for,
+/// and was made from the sources the current hash names. A build of another level is built
+/// again (`cpu.txt`, `bb18f27`), as a folder prepared on another computer is not kept as it
+/// is; a build from other sources (a newer CLI, a pulled checkout) is built again too, and so
+/// is one with no recorded hash (every device prepared before it was kept).
+fn build_stage_complete(req: &Request, host: u8, expected_player_hash: &str) -> bool {
+    player_output(req).is_file()
+        && level::prepared_matches(&req.out, host)
+        && std::fs::read_to_string(player_hash_file(req))
+            .ok()
+            .is_some_and(|recorded| recorded.trim() == expected_player_hash)
 }
 
 /// The repo root upstream's scripts run from: the checkout this was built from (as
@@ -391,8 +421,12 @@ fn run_stages(
         || ptbr_present
         || speedfix_present;
     let expected_recomp_hash = recomp_hash(&runner.root())?;
+    let expected_player_hash = player_hash(&runner.root(), req.target)?;
+    let player_stamp_current = std::fs::read_to_string(player_hash_file(req))
+        .ok()
+        .is_some_and(|recorded| recorded.trim() == expected_player_hash);
     let before = STAGES.map(|stage| {
-        stage_complete(stage, req, &expected_recomp_hash)
+        stage_complete(stage, req, &expected_recomp_hash, &expected_player_hash)
             && (stage != Stage::Tools || runner.tools_current())
             && !(recheck
                 && matches!(
@@ -409,8 +443,11 @@ fn run_stages(
         if stage == Stage::Build && matches!(req.target, Os::Ios | Os::Android) {
             continue;
         }
-        if was_there && stage_complete(stage, req, &expected_recomp_hash) {
+        if was_there && stage_complete(stage, req, &expected_recomp_hash, &expected_player_hash) {
             continue;
+        }
+        if stage == Stage::Build && player_output(req).is_file() && !player_stamp_current {
+            runner.warn("build: the player's sources changed since the last build: rebuilding");
         }
         progress(stage);
         match stage {
@@ -438,6 +475,13 @@ fn run_stages(
             }
             std::fs::write(hash_file, format!("{expected_recomp_hash}\n"))?;
         }
+        if stage == Stage::Build {
+            let hash_file = player_hash_file(req);
+            if let Some(parent) = hash_file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(hash_file, format!("{expected_player_hash}\n"))?;
+        }
         last = Some(stage);
     }
     if let Some(stage) = last {
@@ -451,5 +495,207 @@ fn run_stages(
         Os::Mac => mac_deliver(req, runner, home),
         Os::Android => android_deliver(req, runner, home),
         _ => Ok(req.out.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::Version;
+
+    fn request(out: PathBuf) -> Request {
+        Request {
+            game: GameFolder {
+                root: PathBuf::from("game"),
+                exefs: PathBuf::from("game/exefs"),
+                romfs: PathBuf::from("game/romfs"),
+                aoc: Vec::new(),
+                from_importer: false,
+                version: Version::V3_0_2,
+            },
+            out,
+            target: Os::Linux,
+            jobs: 0,
+            source: None,
+            fan_mods: FanMods::default(),
+            delivery: None,
+            install: None,
+        }
+    }
+
+    /// The Build stage is kept only when the player is there at the level this CPU asks for:
+    /// a folder built at another level is built again (`cpu.txt`, `bb18f27`).
+    #[test]
+    fn the_build_stage_is_incomplete_when_the_level_differs_from_the_one_asked() {
+        let temp = tempfile::tempdir().unwrap();
+        let req = request(temp.path().to_path_buf());
+        std::fs::create_dir_all(req.out.join("build")).unwrap();
+        std::fs::write(req.out.join("build").join(output(req.target)), b"").unwrap();
+        std::fs::write(req.out.join("build/.player-hash"), "hash\n").unwrap();
+
+        assert!(!build_stage_complete(&req, level::V2, "hash"));
+
+        level::write_prepared_level(&req.out, level::V2, level::REVISION).unwrap();
+        assert!(build_stage_complete(&req, level::V2, "hash"));
+        assert!(!build_stage_complete(&req, level::V3, "hash"));
+
+        std::fs::write(req.out.join("cpu.txt"), "x86-64-v3\n").unwrap();
+        assert!(build_stage_complete(&req, level::V3, "hash"));
+        assert!(!build_stage_complete(&req, level::V2, "hash"));
+    }
+
+    #[test]
+    fn the_build_stage_is_incomplete_without_the_player() {
+        let temp = tempfile::tempdir().unwrap();
+        let req = request(temp.path().to_path_buf());
+        std::fs::write(req.out.join("cpu.txt"), "x86-64-v2\n").unwrap();
+        assert!(!build_stage_complete(&req, level::V2, "hash"));
+    }
+
+    /// A player with no recorded hash (every device prepared before it was kept) or with one
+    /// from other sources is built again; one recorded from these sources is kept.
+    #[test]
+    fn the_build_stage_is_incomplete_when_the_player_stamp_differs_or_is_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let req = request(temp.path().to_path_buf());
+        std::fs::create_dir_all(req.out.join("build")).unwrap();
+        std::fs::write(req.out.join("build").join(output(req.target)), b"").unwrap();
+        level::write_prepared_level(&req.out, level::V2, level::REVISION).unwrap();
+
+        assert!(!build_stage_complete(&req, level::V2, "hash"));
+
+        std::fs::write(req.out.join("build/.player-hash"), "hash\n").unwrap();
+        assert!(build_stage_complete(&req, level::V2, "hash"));
+
+        std::fs::write(req.out.join("build/.player-hash"), "other\n").unwrap();
+        assert!(!build_stage_complete(&req, level::V2, "hash"));
+    }
+
+    /// A runner that starts nothing and leaves a player in `build/` when the Build stage runs.
+    struct BuildRunner {
+        source: PathBuf,
+        ran: Vec<Stage>,
+    }
+
+    impl ScriptRunner for BuildRunner {
+        fn run(&mut self, _stage: Stage, _args: &[String]) -> std::result::Result<(), Vec<String>> {
+            Ok(())
+        }
+
+        fn root(&self) -> PathBuf {
+            self.source.clone()
+        }
+
+        fn tools(&mut self, _req: &Request) -> Result<()> {
+            Ok(())
+        }
+
+        fn game(&mut self, _req: &Request) -> Result<()> {
+            Ok(())
+        }
+
+        fn version(&mut self, _req: &Request) -> Result<()> {
+            Ok(())
+        }
+
+        fn recompile(&mut self, _req: &Request) -> Result<()> {
+            Ok(())
+        }
+
+        fn shaders(&mut self, _req: &Request) -> Result<()> {
+            Ok(())
+        }
+
+        fn fonts(&mut self, _req: &Request) -> Result<()> {
+            Ok(())
+        }
+
+        fn build(&mut self, req: &Request) -> Result<()> {
+            self.ran.push(Stage::Build);
+            std::fs::create_dir_all(req.out.join("build"))?;
+            std::fs::write(req.out.join("build").join(output(req.target)), b"player")?;
+            Ok(())
+        }
+    }
+
+    fn seed_completed_stages(out: &Path, source: &Path) {
+        const MODULES: [&str; 3] = ["main", "sdk", "subsdk0"];
+        std::fs::create_dir_all(out).unwrap();
+        std::fs::write(out.join(".prepare-tools.json"), "{}").unwrap();
+        std::fs::write(out.join("version.ini"), "").unwrap();
+        for module in MODULES {
+            std::fs::create_dir_all(out.join("analysis")).unwrap();
+            std::fs::write(out.join("analysis").join(format!("{module}.bin")), "").unwrap();
+            std::fs::create_dir_all(out.join("gen").join(module)).unwrap();
+            std::fs::write(out.join("gen").join(module).join("table.cpp"), "").unwrap();
+        }
+        std::fs::write(
+            out.join("gen/.recomp-hash"),
+            format!("{}\n", recomp_hash(source).unwrap()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(out.join("spirv")).unwrap();
+        std::fs::write(out.join("spirv/summary.txt"), "").unwrap();
+        let font = out.join("fonts/glyphs_xbox/console/romfs/Font/ScalableFont.sarc.zs");
+        std::fs::create_dir_all(font.parent().unwrap()).unwrap();
+        std::fs::write(font, "").unwrap();
+        std::fs::write(out.join(".fan-mod-settings"), "false false\n").unwrap();
+    }
+
+    /// A second Prepare with the same sources keeps the player; a changed source builds it.
+    #[test]
+    fn a_changed_player_stamp_rebuilds_and_the_same_one_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        std::fs::create_dir_all(source.join("crates")).unwrap();
+        std::fs::write(source.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(source.join("crates/lib.rs"), "one\n").unwrap();
+
+        let req = request(temp.path().join("out"));
+        seed_completed_stages(&req.out, &source);
+
+        let mut first = BuildRunner {
+            source: source.clone(),
+            ran: Vec::new(),
+        };
+        prepare_with(
+            &req,
+            Hub::StrixHalo,
+            &mut first,
+            Path::new("/h"),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(first.ran, vec![Stage::Build]);
+        assert!(req.out.join("build/.player-hash").is_file());
+
+        let mut same = BuildRunner {
+            source: source.clone(),
+            ran: Vec::new(),
+        };
+        prepare_with(
+            &req,
+            Hub::StrixHalo,
+            &mut same,
+            Path::new("/h"),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(same.ran.is_empty(), "the same sources keep the player");
+
+        std::fs::write(source.join("crates/lib.rs"), "two\n").unwrap();
+        let mut changed = BuildRunner {
+            source: source.clone(),
+            ran: Vec::new(),
+        };
+        prepare_with(
+            &req,
+            Hub::StrixHalo,
+            &mut changed,
+            Path::new("/h"),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(changed.ran, vec![Stage::Build]);
     }
 }

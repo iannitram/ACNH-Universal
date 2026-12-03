@@ -58,21 +58,31 @@ impl Emitter<'_> {
                     format!("{value} = nx::ld<uint{bits}_t>({lane_address});")
                 }
             } else if replicate {
-                format!("{{ uint{bits}_t e_ = nx::ld<uint{bits}_t>({lane_address}); nx::V128 r_ = nx::vzero(); for (int j = 0; j < {lanes}; j++) r_.u{bits}[j] = e_; c.v[{register}] = r_; }}")
+                format!(
+                    "{{ uint{bits}_t e_ = nx::ld<uint{bits}_t>({lane_address}); nx::V128 r_ = nx::vzero(); for (int j = 0; j < {lanes}; j++) r_.u{bits}[j] = e_; c.v[{register}] = r_; }}"
+                )
             } else if structures == 1 {
                 let offset = slot as u32 * size;
                 if store {
-                    format!("std::memcpy(reinterpret_cast<void*>(a + {offset}), &c.v[{register}], {size});")
+                    format!(
+                        "std::memcpy(reinterpret_cast<void*>(a + {offset}), &c.v[{register}], {size});"
+                    )
                 } else {
-                    format!("{{ nx::V128 r_ = nx::vzero(); std::memcpy(&r_, reinterpret_cast<const void*>(a + {offset}), {size}); c.v[{register}] = r_; }}")
+                    format!(
+                        "{{ nx::V128 r_ = nx::vzero(); std::memcpy(&r_, reinterpret_cast<const void*>(a + {offset}), {size}); c.v[{register}] = r_; }}"
+                    )
                 }
             } else {
                 let address = format!("a + (j * {structures} + {slot}) * {element}");
                 if store {
-                    format!("for (int j = 0; j < {lanes}; j++) nx::st<uint{bits}_t>({address}, c.v[{register}].u{bits}[j]);")
+                    format!(
+                        "for (int j = 0; j < {lanes}; j++) nx::st<uint{bits}_t>({address}, c.v[{register}].u{bits}[j]);"
+                    )
                 } else {
                     commits.push(format!("c.v[{register}] = t{slot};"));
-                    format!("nx::V128 t{slot} = nx::vzero(); for (int j = 0; j < {lanes}; j++) t{slot}.u{bits}[j] = nx::ld<uint{bits}_t>({address});")
+                    format!(
+                        "nx::V128 t{slot} = nx::vzero(); for (int j = 0; j < {lanes}; j++) t{slot}.u{bits}[j] = nx::ld<uint{bits}_t>({address});"
+                    )
                 }
             };
             parts.push(statement);

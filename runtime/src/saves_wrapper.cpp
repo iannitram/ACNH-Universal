@@ -1,5 +1,5 @@
 // Thin C++ wrapper forwarding nx::saves::*, nx::user_*, and acc:u0/acc:u1
-// to the Rust implementation in crates/runtime/src/saves.rs.
+// to the Rust implementation in saves/ffi.rs.
 #include "saves.h"
 #include "users.h"
 
@@ -301,6 +301,11 @@ bool has_save() {
     return acnh_saves_has_save();
 }
 
+bool recover(std::string* error) {
+    ensure_host();
+    return acnh_saves_recover(error ? assign_string_cb : nullptr, error);
+}
+
 std::string last_modified() {
     ensure_host();
     std::string out;
@@ -320,9 +325,9 @@ bool looks_like_acnh_save(const std::string& dir, std::string* why) {
     return acnh_saves_looks_like_acnh_save(dir.c_str(), why ? assign_string_cb : nullptr, why);
 }
 
-bool import_save(const std::string& from, std::string* error) {
+bool import_save(const std::string& from, std::string* error, bool* changed) {
     ensure_host();
-    return acnh_saves_import_save(from.c_str(), error ? assign_string_cb : nullptr, error);
+    return acnh_saves_import_save(from.c_str(), error ? assign_string_cb : nullptr, error, changed);
 }
 
 bool export_save(const std::string& to, std::string* written, std::string* error) {
@@ -352,9 +357,9 @@ std::vector<std::string> list_backups() {
     return out;
 }
 
-bool restore_backup(const std::string& name, std::string* error) {
+bool restore_backup(const std::string& name, std::string* error, bool* changed) {
     ensure_host();
-    return acnh_saves_restore_backup(name.c_str(), error ? assign_string_cb : nullptr, error);
+    return acnh_saves_restore_backup(name.c_str(), error ? assign_string_cb : nullptr, error, changed);
 }
 
 }  // namespace saves

@@ -1,6 +1,6 @@
 // Windows host (x86-64): memory (VirtualAlloc at fixed addresses), Win32 threads, high-resolution sleeps, files with
 // UTF-8 paths, the crash handler, hardware watchpoints (NX_WATCH) and main(). The window, input (every controller SDL
-// knows), audio, the settings screen and the event loop are platform_sdl.cpp's.
+// knows), audio, the settings screen and the event loop are platform_sdl_wrapper.cpp's.
 //
 // main() starts the game (nx::boot) on its own thread with a 64 MiB stack and then
 // runs the SDL event loop.
@@ -27,7 +27,6 @@
 #include "config.h"
 #include "bug_report.h"
 #include "platform.h"
-#include "platform_sdl.h"
 
 namespace nx {
 void boot();
@@ -106,19 +105,23 @@ int64_t current_thread_id() { return int64_t(GetCurrentThreadId()); }
 bool profile(const int64_t*, const uint64_t* const*, size_t, int, const std::string&) { return false; }
 
 // The display's vblank through DXGI: the output of the monitor that shows the window, looked up again every 2 s (the
-// window may move to another monitor; on a laptop with two GPUs the output belongs to whichever drives the panel).
+// window may move to another monitor; on a laptop with two GPUs the output belongs to whichever drives the panel) and
+// when SDL says that the window's display changed.
 uint64_t wait_vblank() {
     static IDXGIFactory1* factory = nullptr;
     static IDXGIOutput* output = nullptr;
     static HMONITOR monitor = nullptr;
-    static uint64_t checked = 0;
-    static bool failed = false;
-    if (failed) return 0;
+    static uint64_t checked = 0, generation = 0;
     const uint64_t now = monotonic_ns();
-    if (!output || now - checked > 2000000000ull) {
-        checked = now;
+    if (!output || now - checked > 2000000000ull || generation != display_generation()) {
+        checked = now, generation = display_generation();
+        if (factory && !factory->IsCurrent()) {  // monitors changed: this one still lists the earlier ones
+            factory->Release();
+            factory = nullptr;
+            monitor = nullptr;
+        }
         if (!factory && FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
-            failed = true;
+            factory = nullptr;
             return 0;
         }
         HWND hwnd = static_cast<HWND>(sdl_native_window());
@@ -136,16 +139,22 @@ uint64_t wait_vblank() {
                 adapter->Release();
             }
             if (found) {
-                if (output) output->Release();
+                if (output) {
+                    output->Release();
+                    // seen here first: what was measured is another monitor's (services/fonts_vi.rs)
+                    display_changed();
+                    generation = display_generation();
+                }
                 output = found, monitor = m;
             }
         }
-        if (!output) {
-            failed = true;
-            return 0;
-        }
+        if (!output) return 0;
     }
-    if (FAILED(output->WaitForVBlank())) return 0;
+    if (FAILED(output->WaitForVBlank())) {  // gone: looked up again at the next call
+        output->Release();
+        output = nullptr;
+        return 0;
+    }
     return monotonic_ns();
 }
 
@@ -335,9 +344,9 @@ int main() {
     SDL_RegisterApp(cls.c_str(), 0, nullptr);
     if (!nx::plat::sdl_start()) return 1;
 
-    nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memguard_win.cpp)
+    nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memory.rs)
 #ifdef NX_GAME_DYNAMIC
-    if (!nx::plat::load_game_or_explain()) return 1;  // game_folder.cpp
+    if (!nx::plat::load_game_or_explain()) return 1;  // files_wrapper.cpp
 #endif
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps the event

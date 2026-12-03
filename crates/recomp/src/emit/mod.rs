@@ -16,6 +16,7 @@ pub use regcache::CacheOptions;
 
 use crate::{
     analyse::{Analysis, Function},
+    clobbers::Clobbers,
     Module,
 };
 use capstone::arch::arm64::{
@@ -24,6 +25,7 @@ use capstone::arch::arm64::{
 use capstone::{prelude::*, Insn};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 const B: &str = "NXB";
 /// Words handed to Capstone in one call (bounds its per-call allocation).
@@ -225,6 +227,8 @@ pub struct Emitter<'a> {
     entries: BTreeSet<u64>,
     pub options: Options,
     pub coverage: Coverage,
+    /// `clobbers::analyze()`: what direct calls may change (None: not analyzed, anything).
+    pub clobbers: Option<Arc<Clobbers>>,
 }
 
 impl<'a> Emitter<'a> {
@@ -243,6 +247,7 @@ impl<'a> Emitter<'a> {
             entries,
             options: Options::default(),
             coverage: Coverage::default(),
+            clobbers: None,
         })
     }
 
@@ -479,7 +484,7 @@ impl<'a> Emitter<'a> {
             ]);
         }
         lines.push("}".to_owned());
-        Ok(regcache::apply(&lines, &self.options.cache)?.join("\n"))
+        Ok(regcache::apply_with(&lines, &self.options.cache, self.clobbers.as_deref())?.join("\n"))
     }
 
     fn goto_or_tail(&self, f: &Function, target: i64, state: &mut FunctionState) -> String {
@@ -543,7 +548,8 @@ impl<'a> Emitter<'a> {
             ),
             "br" => {
                 let r = self.read(i, 0)?;
-                if let Some(targets) = self.analysis.jump_tables.get(&i.address) {
+                let targets = self.analysis.br_targets(f, i.address);
+                if !targets.is_empty() {
                     let cases: Vec<_> = targets
                         .iter()
                         .map(|&target| {

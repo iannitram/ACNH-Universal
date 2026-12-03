@@ -189,6 +189,17 @@ def main():
                 raise RuntimeError(f"Rust emission missing entry function in {case} mode")
             if case == "uncached" and "nx::Flags fl_" in emitted:
                 raise RuntimeError("uncached mode should not emit local flags cache")
+            if case == "cached":
+                # Flags are stored before every call and return and read again after a call (upstream ecb13ef): an
+                # outlined callee may end with a compare its caller branches on.
+                spill = "c.nf = fl_.nf; c.zf = fl_.zf; c.cf = fl_.cf; c.vf = fl_.vf; "
+                fill = "fl_ = {c.nf, c.zf, c.cf, c.vf};"
+                calls = [ln for ln in emitted.splitlines() if "fixture_00000068(c);" in ln]
+                if not calls or any(spill not in ln.split("fixture_00000068(c);")[0] or
+                                    fill not in ln.split("fixture_00000068(c);")[1] for ln in calls):
+                    raise RuntimeError("cached mode should store the flags before a call and reread them after")
+                if not any(spill + "return;" in ln for ln in emitted.splitlines()):
+                    raise RuntimeError("cached mode should store the flags before a return")
             if instrument and "nx_hook" not in emitted:
                 raise RuntimeError("traced mode should emit nx_hook")
         print("Rust C++ emission verified in all four modes", flush=True)

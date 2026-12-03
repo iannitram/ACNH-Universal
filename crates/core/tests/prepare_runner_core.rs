@@ -86,6 +86,7 @@ fn completed_tools_version_and_build_do_not_run_again() {
     std::fs::write(req.out.join("version.ini"), "synthetic version").unwrap();
     std::fs::create_dir_all(req.out.join("build")).unwrap();
     std::fs::write(req.out.join("build/acnh"), "synthetic executable").unwrap();
+    stamp_player(&req.out, req.target);
     let mut fake = Fake::default();
     fake.tools.push(("git", "false\n"));
     let mut seen = Vec::new();

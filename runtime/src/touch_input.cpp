@@ -88,7 +88,9 @@ bool touch_input_down(int64_t id, float fx, float fy) {
     float lx, ly;
     touch::window_to_layout(r, g_w, g_h, fx, fy, lx, ly);
     std::erase_if(g_fingers, [&](const Finger& f) { return f.id == id; });  // a lost end: this id starts again
-    const uint64_t b = touch_hit(lx, ly, aspect);
+    // The shared layout's right stick is Android's (platform_android_input_wrapper.cpp): here its place is no button.
+    uint64_t b = touch_hit(lx, ly, aspect);
+    if (b == kTouchRightStick) b = 0;
     const bool left = !b && (touch_mirrored() ? lx > 0.5f : lx < 0.5f);
     if (!b && !left) return false;
     g_fingers.push_back({id, lx * aspect, ly, lx * aspect, ly, left, b});
@@ -122,7 +124,7 @@ void touch_input_pad(PadState& p, uint64_t now_ns) {
         return;
     }
     // The stick pushed past its ring also holds the run button; the Android host explains why only past the ring, after a
-    // moment, and back inside it to stop (platform_android_input.cpp read_pad).
+    // moment, and back inside it to stop (platform_android_input_wrapper.cpp read_pad).
     constexpr float kRing = 0.12f, kRunOn = 1.3f, kRunOff = 1.1f;
     constexpr uint64_t kRunDelayNs = 250'000'000;
     const bool can_run = config_get_bool("input.touch_run", true) && !(keyboard_state_known() && keyboard_typing());
@@ -179,7 +181,9 @@ size_t touch_input_overlay(OverlayShape* out, size_t max) {
         out[k++] = s;
     };
     for (size_t i = 0; i < n && k < max; i++)
-        put(b[i].x, b[i].y, b[i].r, std::min(1.0f, (held & b[i].button ? 0.5f : 0.2f) * shade), label_code(touch_label(i)));
+        if (b[i].button != kTouchRightStick)  // Android's right stick: not drawn here (touch_input_down)
+            put(b[i].x, b[i].y, b[i].r, std::min(1.0f, (held & b[i].button ? 0.5f : 0.2f) * shade),
+                label_code(touch_label(i)));
     if (stick && k + 2 <= max) {
         const float r = 0.12f;
         float dx = stick->x - stick->x0, dy = stick->y - stick->y0;

@@ -92,6 +92,8 @@ pub struct AcnhServicesHost {
     pub monotonic_ns: Option<unsafe extern "C" fn() -> u64>,
     pub sleep_ns: Option<unsafe extern "C" fn(i64)>,
     pub wait_vblank: Option<unsafe extern "C" fn() -> u64>,
+    pub display_generation: Option<unsafe extern "C" fn() -> u64>,
+    pub display_refresh_hz: Option<unsafe extern "C" fn() -> i32>,
     pub create_window: Option<unsafe extern "C" fn() -> *mut c_void>,
     pub release_window: Option<unsafe extern "C" fn(*mut c_void)>,
     pub game_root: Option<unsafe extern "C" fn(*mut c_char, usize) -> usize>,
@@ -268,6 +270,20 @@ pub(crate) fn host_sleep_ns(ns: i64) {
     }
 }
 
+pub(crate) fn host_display_generation() -> u64 {
+    // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime.
+    with_host(|h| h.display_generation.map(|f| unsafe { f() }))
+        .flatten()
+        .unwrap_or(0)
+}
+
+pub(crate) fn host_display_refresh_hz() -> i32 {
+    // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime.
+    with_host(|h| h.display_refresh_hz.map(|f| unsafe { f() }))
+        .flatten()
+        .unwrap_or(0)
+}
+
 pub(crate) fn host_kernel_alloc(size: u64) -> u64 {
     // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
     with_host(|h| h.kernel_alloc.map(|f| unsafe { f(size) }))
@@ -309,6 +325,7 @@ mod fonts_vi;
 #[allow(unused_imports)]
 pub use fonts_vi::*;
 mod net;
+mod vblank_rate;
 #[allow(unused_imports)]
 pub use net::*;
 mod nfp;
@@ -329,6 +346,7 @@ mod tests {
 
     #[test]
     fn process_get_info_constants_and_entropy() {
+        let _g = crate::test_lock::lock();
         let mut rc = 1u32;
         // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
         unsafe {
@@ -417,6 +435,7 @@ mod tests {
 
     #[test]
     fn small_services_bcat_ngc_ro_web_album() {
+        let _g = crate::test_lock::lock();
         let mut count = -1i32;
         assert_eq!(
             // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.

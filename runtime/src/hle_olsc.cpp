@@ -2,15 +2,15 @@
 //
 // Nextendo's cloud saves are reserved to its official applications (and limited to Splatoon 3, 5 MB), so the backup
 // the game makes is a local one: <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the
-// settings screen with the others (saves.cpp: the 3 newest automatic ones of each island are kept, apart from the
+// settings screen with the others (saves/mod.rs: the 3 newest automatic ones of each island are kept, apart from the
 // player's own, so automatic backups never push those out). ACNH keeps one island per console, so each
 // island (save profile) has one Island Backup, whatever user the game names; only the island being played is backed up.
 //
 // Like the Switch, the system side makes the backup, not the game: when the player has turned Island Backup on (the
 // game sets the system setting, cmd 14), the save is backed up if main.dat changed since the last Island Backup: at
 // boot (olsc Initialize, before the game writes), back at the title screen after Save and quit (cmd 13), and when the
-// window is closed (olsc_backup_on_exit, from the SDL quit event on Windows, Linux and macOS; Android has no such
-// event, so there it is only at boot and at the title screen).
+// player quits: the settings screen's Quit game, or the window closed (olsc_backup_on_exit, from the SDL quit event on
+// Windows, Linux and macOS; Android has no such event).
 //
 // A restore the game asks for (cmd 26) swaps the save under the running game, like the settings screen's restore: the
 // settings screen then opens and only offers to quit, so the game cannot write the old island over the restored one.
@@ -34,12 +34,14 @@
 #include <thread>
 #include <vector>
 
+#include <nx/guest.h>
 #include <nx/runtime.h>
 
 #include "ipc.h"
 #include "kernel.h"
 #include "platform.h"
 #include "saves.h"
+#include "types/olsc.h"
 #include "ui/ui.h"
 
 namespace nx {
@@ -55,8 +57,6 @@ const uint32_t kNotDone = olsc_error(905);
 const uint32_t kBusy = olsc_error(906);       // a backup or restore is already running
 const uint32_t kNoCache = olsc_error(1200);   // GetSaveDataBackupInfoCache with no backup
 
-constexpr size_t kInfoSize = 0x410;  // backup info: +0 id, +8 posix time, +0x10 custom block
-constexpr size_t kCustomSize = 0x400;
 constexpr int kMaxWaitSeconds = 120;  // a backup copies 10-40 MB on this disk
 
 // ---- local state ----------------------------------------------------------------------------------------------
@@ -73,6 +73,13 @@ struct State {
 std::mutex g_state_lock;
 
 fs::path state_path() { return fs::u8path(saves::backups_folder()) / "island_backup.txt"; }
+
+// Never path::string(): on Windows it converts to the ANSI code page and throws for a character that has none there
+// (a Korean island name on an English system: the game closed at boot, at the first olsc command).
+std::string utf8(const fs::path& p) {
+    auto s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
 
 State load_state() {
     State s;
@@ -95,7 +102,8 @@ void save_state(const State& s) {
     const fs::path p = state_path();
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
-    const fs::path tmp = p.string() + ".new";  // not ".tmp": saves.cpp deletes those there as abandoned backups
+    fs::path tmp = p;
+    tmp += ".new";  // not ".tmp": saves/backup.rs deletes those there as abandoned backups
     {
         std::ofstream out(tmp, std::ios::trunc);
         out << "setting=" << s.setting << "\ncustom=" << s.custom << "\nbackup=" << s.backup << "\ntime=" << s.time
@@ -103,7 +111,7 @@ void save_state(const State& s) {
         if (!out) return;
     }
     fs::rename(tmp, p, ec);
-    if (ec) log("olsc: cannot write %s", p.string().c_str());
+    if (ec) log("olsc: cannot write %s", utf8(p).c_str());
 }
 
 void update_state(const std::function<void(State&)>& f) {
@@ -216,8 +224,10 @@ uint32_t make_backup() {
 uint32_t restore() {
     const State s = get_state();
     std::string err;
-    if (s.backup.empty() || !saves::restore_backup(s.backup, &err)) {  // backs up the current save before swapping
+    bool changed = false;
+    if (s.backup.empty() || !saves::restore_backup(s.backup, &err, &changed)) {  // backs up the current save first
         log("olsc: cannot restore the Island Backup %s: %s", s.backup.c_str(), err.c_str());
+        if (changed) ui::ui_must_quit();  // it failed half way: the game must not save over what is there
         return kBadBackup;
     }
     update_state([](State& st) { st.stamp = save_stamp(); });  // the restored save is the backup: nothing new
@@ -245,11 +255,9 @@ void backup_if_changed() {
     }).detach();
 }
 
-void write_info(uint64_t addr, const Backup& b) {
-    std::memset(reinterpret_cast<void*>(addr), 0, kInfoSize);
-    std::memcpy(reinterpret_cast<void*>(addr), &b.id, 8);
-    std::memcpy(reinterpret_cast<void*>(addr + 8), &b.time, 8);
-    std::memcpy(reinterpret_cast<void*>(addr + 0x10), b.custom.data(), std::min(b.custom.size(), kCustomSize));
+void write_info(BackupInfo& info, const Backup& b) {
+    info = {.id = b.id, .time = b.time};
+    std::memcpy(info.custom, b.custom.data(), std::min(b.custom.size(), sizeof info.custom));
 }
 
 // ---- IPC ------------------------------------------------------------------------------------------------------
@@ -345,8 +353,8 @@ std::shared_ptr<Service> make_list_async() {
         const uint32_t from = ctx.arg<uint32_t>(0);
         const Buffer out = ctx.out_buf(0);
         uint32_t n = 0;
-        for (size_t k = from; k < items->size() && (n + 1) * kInfoSize <= out.size; k++, n++)
-            write_info(out.addr + n * kInfoSize, (*items)[k]);
+        for (size_t k = from; k < items->size() && (n + 1) * sizeof(BackupInfo) <= out.size; k++, n++)
+            write_info(as<BackupInfo>(out.addr)[n], (*items)[k]);
         ctx.push<uint32_t>(n);
         return 0u;
     };
@@ -378,7 +386,7 @@ std::shared_ptr<Service> make_olsc(const char* name) {
         std::vector<uint8_t> bytes;
         if (in.addr) {
             const auto* p = reinterpret_cast<const uint8_t*>(in.addr);
-            bytes.assign(p, p + std::min<uint64_t>(in.size, kCustomSize));
+            bytes.assign(p, p + std::min<uint64_t>(in.size, sizeof BackupInfo::custom));
         }
         const std::string b64 = b64_encode(bytes);
         update_state([&](State& st) { st.custom = b64; });
@@ -392,7 +400,7 @@ std::shared_ptr<Service> make_olsc(const char* name) {
         Backup b;
         if (!current_backup(b)) return kNoCache;
         const Buffer out = ctx.out_buf(0);
-        if (out.addr && out.size >= kInfoSize) write_info(out.addr, b);
+        if (out.addr && out.size >= sizeof(BackupInfo)) write_info(*as<BackupInfo>(out.addr), b);
         return 0u;
     };
     s->cmds[19] = [](IpcCtx& ctx) {  // UpdateSaveDataBackupInfoCacheAsync(uid)
@@ -416,14 +424,16 @@ std::shared_ptr<Service> make_olsc(const char* name) {
 
 }  // namespace
 
-// The window is closing: the Island Backup now, on this thread, if the save changed. A main.dat written in the last
+// The window is closing, or the player chose Quit game: the Island Backup now, on this thread, if the save changed. A main.dat written in the last
 // 3 s may be a save still in progress, which would make a torn backup: the next boot backs it up instead.
 void olsc_backup_on_exit() {
     try {
-        if (!backup_due()) return;
+        // an import or a restore changed the save: not the island the player was on
+        if (ui::ui_quit_pending() || !backup_due()) return;
         const fs::path main = fs::u8path(saves::save_dir()) / "main.dat";
         std::error_code ec;
         const auto t = fs::last_write_time(main, ec);
+        if (ui::ui_quit_pending()) return;  // one that started meanwhile: backup_due waits for it
         if (ec || fs::file_time_type::clock::now() - t < std::chrono::seconds(3)) return;
         if (const uint32_t rc = transfer(make_backup)) log("olsc: Island Backup at exit failed (%#x)", rc);
     } catch (...) {

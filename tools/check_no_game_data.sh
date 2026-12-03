@@ -21,6 +21,12 @@ while IFS= read -r -d '' f; do
   if game_data_dir_blocked "$lf"; then
     echo "BLOCKED (game folder, recompiled code or local-only folder): $f"; bad=1; continue
   fi
+  # The menus' fonts (Fredoka, Nunito: SIL OFL; Lucide's icons: ISC), docs/UI_DESIGN.md: a .ttf directly in the repo's
+  # assets/fonts, as named (not case-folded); a case * also matches "/", so a deeper folder is refused first.
+  case "/$f" in
+    /assets/fonts/*/*) ;;
+    /assets/fonts/*.ttf) continue ;;
+  esac
   if game_data_ext_blocked "$lf"; then
     echo "BLOCKED (game/derived file type): $f"; bad=1; continue
   fi
@@ -28,8 +34,12 @@ while IFS= read -r -d '' f; do
     *.dat|*.zip|*.7z) echo "BLOCKED (game/derived file type): $f"; bad=1; continue ;;
   esac
   case "$lf" in
-    /android/res/mipmap-*/*.png|/android/icon_512.png) continue ;;  # the launcher icon, drawn by tools/make_android_icon.py
-    /assets/acnhrecomp.png|/assets/acnhrecomp.ico|/assets/acnhrecomp.icns) continue ;;  # the same, tools/make_icons.sh
+    *.nsp|*.xci|*.nca|*.nso|*.npdm|*.keys|*.tik|*.cert|*.spv|*.bin|*.bfsha|*.bntx|*.szs|*.zs|*.sarc|*.bfres|*.ttf|*.otf)
+      echo "BLOCKED (game/derived file type): $f"; bad=1; continue ;;
+  esac
+  case "$lf" in
+    /android/res/mipmap-*/*.png|/android/icon_512.png) continue ;;  # the launcher icon, committed in git
+    /assets/acnhrecomp.png|/assets/acnhrecomp.ico|/assets/acnhrecomp.icns) continue ;;  # the same artwork, committed in git
   esac
   # A path git lists that is not a file or a symlink cannot be scanned: refuse it, never skip it.
   if [ ! -f "$f" ]; then

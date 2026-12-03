@@ -10,7 +10,7 @@ use crate::ffi::{cstr_opt, host_log};
 use std::collections::HashSet;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -56,6 +56,7 @@ pub type AcnhConfigEntryCb = extern "C" fn(*const c_char, usize, *const c_char, 
 struct ConfigState {
     entries: Vec<(String, String)>,
     loaded: bool,
+    unread: bool,
     env_from_config: HashSet<String>,
     last_save_open_err: Option<i32>,
     last_save_rename_err: Option<i32>,
@@ -79,6 +80,22 @@ fn host_lock() -> &'static Mutex<AcnhConfigHost> {
 
 fn current_host() -> AcnhConfigHost {
     *host_lock().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn reset_test_state() {
+    *host_lock().lock().unwrap_or_else(|e| e.into_inner()) = AcnhConfigHost::default();
+    {
+        let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+        st.entries.clear();
+        st.loaded = false;
+        st.unread = false;
+        st.env_from_config.clear();
+        st.last_save_open_err = None;
+        st.last_save_rename_err = None;
+    }
+    FPS_LAST_GEN.store(0, Ordering::SeqCst);
+    FPS_CACHED.store(false, Ordering::SeqCst);
 }
 
 fn call_host_string(f: Option<extern "C" fn(*mut c_char, usize) -> usize>) -> Option<String> {
@@ -139,6 +156,37 @@ fn config_path(data_root: &str) -> PathBuf {
     Path::new(data_root).join("config.ini")
 }
 
+/// Reading a settings file that is going to be written back: one that is there but can't be read isn't an empty one.
+/// Writing that back would lose the player's other settings. The whole file is read from one handle to its end, with
+/// lines of any length (up to 64 MiB: no settings file is that long).
+enum IniRead {
+    Ok(String),
+    Missing,
+    Failed,
+}
+
+fn read_ini(path: &Path) -> IniRead {
+    const MOST: u64 = 64 << 20;
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return IniRead::Missing,
+        Err(_) => return IniRead::Failed,
+    };
+    if !meta.is_file() {
+        return IniRead::Failed;
+    }
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return IniRead::Missing,
+        Err(_) => return IniRead::Failed,
+    };
+    let mut bytes = Vec::new();
+    if file.take(MOST + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MOST {
+        return IniRead::Failed;
+    }
+    IniRead::Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn trim_ascii(s: &str) -> &str {
     s.trim_matches([' ', '\t', '\r', '\n'])
 }
@@ -171,6 +219,35 @@ fn ini_full_key(section: &str, k: &str) -> (String, bool) {
         return (format!("input.{k}"), false);
     }
     (k.to_string(), false)
+}
+
+/// Adds `text`'s settings to `out`, or changes them there.
+fn parse_into(text: &str, out: &mut Vec<(String, String)>) {
+    let mut section = String::new();
+    for raw_line in text.lines() {
+        let line = trim_ascii(raw_line);
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = trim_ascii(&line[1..line.len() - 1]).to_string();
+            continue;
+        }
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        let raw_k = trim_ascii(&line[..eq]);
+        let v = trim_ascii(&line[eq + 1..]).to_string();
+        let (k, legacy) = ini_full_key(&section, raw_k);
+        let existing = out.iter().position(|(ek, _)| *ek == k);
+        if legacy && existing.is_some() {
+            continue;
+        }
+        match existing {
+            Some(i) => out[i].1 = v,
+            None => out.push((k, v)),
+        }
+    }
 }
 
 // ---- Mappers -----------------------------------------------------------------------------------
@@ -456,6 +533,12 @@ const MAPPINGS: &[Mapping] = &[
         restart: true,
     },
     Mapping {
+        key: "video.vsync_pacing",
+        env: "NX_VSYNC_PACING",
+        map: off_is_zero,
+        restart: true,
+    },
+    Mapping {
         key: "video.hdr",
         env: "NX_HDR",
         map: off_empty,
@@ -651,35 +734,20 @@ pub fn config_load() {
     let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
     st.entries.clear();
     st.loaded = true;
-    let Ok(bytes) = fs::read(config_path(&data_root)) else {
-        return;
+    st.unread = false;
+    let text = match read_ini(&config_path(&data_root)) {
+        IniRead::Missing => return,
+        IniRead::Failed => {
+            st.unread = true;
+            host_log(&format!(
+                "config: cannot read {}: the defaults are used, and it isn't replaced",
+                config_path(&data_root).display()
+            ));
+            return;
+        }
+        IniRead::Ok(text) => text,
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let mut section = String::new();
-    for raw_line in text.lines() {
-        let line = trim_ascii(raw_line);
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = trim_ascii(&line[1..line.len() - 1]).to_string();
-            continue;
-        }
-        let Some(eq) = line.find('=') else {
-            continue;
-        };
-        let raw_k = trim_ascii(&line[..eq]);
-        let v = trim_ascii(&line[eq + 1..]).to_string();
-        let (k, legacy) = ini_full_key(&section, raw_k);
-        if legacy && find_val(&st.entries, &k).is_some() {
-            continue;
-        }
-        if let Some(entry) = find_mut(&mut st.entries, &k) {
-            entry.1 = v;
-        } else {
-            st.entries.push((k, v));
-        }
-    }
+    parse_into(&text, &mut st.entries);
     if let Some(preset_name) = find_val(&st.entries, "video.preset").map(str::to_string) {
         for &(pk, pv) in preset_named(&preset_name) {
             if find_val(&st.entries, pk).is_none() {
@@ -765,6 +833,16 @@ pub fn config_set(key: &str, value: &str) {
         entry.1 = value.to_string();
     } else {
         st.entries.push((key.to_string(), value.to_string()));
+    }
+}
+
+/// The key is no longer set: readers get their fallback (tests/touch_layout_test.cpp's settings).
+pub fn config_remove(key: &str) {
+    let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+    let before = st.entries.len();
+    st.entries.retain(|(k, _)| k != key);
+    if st.entries.len() != before {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -900,6 +978,13 @@ pub fn config_apply() {
             } else {
                 find_val(entries, m.key).unwrap_or("").to_string()
             };
+            // SpeedFix on with no explicit frame rate behaves as if video.frame_rate = 60.
+            // An explicit value (e.g. 30) still wins.
+            let value = if m.key == "video.frame_rate" && value.is_empty() && speedfix_enabled {
+                "60".to_string()
+            } else {
+                value
+            };
             if value.is_empty() {
                 continue;
             }
@@ -966,6 +1051,32 @@ pub fn config_apply() {
 pub fn config_save() -> bool {
     let data_root = host_data_root();
     let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+    if st.unread {
+        // Still unreadable: it stays as it is, and the save fails. Gone since: the settings are written as a fresh file.
+        let text = match read_ini(&config_path(&data_root)) {
+            IniRead::Ok(text) => Some(text),
+            IniRead::Missing => None,
+            IniRead::Failed => return false,
+        };
+        st.unread = false;
+        if let Some(text) = text {
+            // The file's settings, with what was set since on top.
+            let mut all = Vec::new();
+            parse_into(&text, &mut all);
+            for (k, v) in &st.entries {
+                match all.iter_mut().find(|(ak, _)| ak == k) {
+                    Some(entry) => entry.1 = v.clone(),
+                    None => all.push((k.clone(), v.clone())),
+                }
+            }
+            st.entries = all;
+            GENERATION.fetch_add(1, Ordering::AcqRel); // for those that keep a setting until it changes
+            host_log(&format!(
+                "config: {} can be read now: its settings are kept",
+                config_path(&data_root).display()
+            ));
+        }
+    }
     let mut sections: Vec<String> = Vec::new();
     for (k, _) in &st.entries {
         let s = k.split('.').next().unwrap_or(k.as_str());
@@ -1111,6 +1222,11 @@ pub extern "C" fn acnh_config_set(key: *const c_char, value: *const c_char) {
 }
 
 #[no_mangle]
+pub extern "C" fn acnh_config_remove(key: *const c_char) {
+    config_remove(cstr_opt(key).unwrap_or(""));
+}
+
+#[no_mangle]
 pub extern "C" fn acnh_config_all(cb: AcnhConfigEntryCb, ctx: *mut c_void) {
     for (k, v) in config_all() {
         cb(
@@ -1165,12 +1281,11 @@ pub extern "C" fn acnh_config_needs_restart(key: *const c_char) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sync::LockExt;
     use std::sync::atomic::AtomicUsize;
 
-    static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     static MODS_FETCH_COUNT: AtomicUsize = AtomicUsize::new(0);
     static CLOCK_APPLY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -1209,6 +1324,7 @@ mod tests {
         "NX_FFX_FRAMEGEN",
         "NX_ASYNC_PIPELINES",
         "NX_VSYNC",
+        "NX_VSYNC_PACING",
         "NX_HDR",
         "NX_PIPE_PREWARM",
         "NX_AUDIO_REVERB",
@@ -1222,10 +1338,7 @@ mod tests {
 
     impl TestGuard {
         fn new(name: &str) -> Self {
-            let lock = TEST_LOCK
-                .get_or_init(|| Mutex::new(()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let lock = crate::test_lock::lock();
             let dir = std::env::temp_dir()
                 .join(format!("acnh_config_test_{name}_{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
@@ -1250,6 +1363,7 @@ mod tests {
                 let mut st = state().lock_or_recover();
                 st.entries.clear();
                 st.loaded = false;
+                st.unread = false;
                 st.env_from_config.clear();
                 st.last_save_open_err = None;
                 st.last_save_rename_err = None;
@@ -1409,6 +1523,44 @@ video.frame_rate = 60
     }
 
     #[test]
+    fn speedfix_on_without_frame_rate_defaults_to_60() {
+        let g = TestGuard::new("speedfix_default60");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+
+        config_load();
+        config_set("mods.speedfix", "1");
+        config_apply();
+
+        assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
+        assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
+        assert_eq!(std::env::var("NX_MODS").unwrap(), "speedfix60");
+    }
+
+    #[test]
+    fn speedfix_on_with_explicit_30_respects_30() {
+        let g = TestGuard::new("speedfix_explicit30");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+
+        config_load();
+        config_set("mods.speedfix", "1");
+        config_set("video.frame_rate", "30");
+        config_apply();
+
+        assert!(std::env::var_os("NX_SPEEDFIX").is_none());
+        assert!(std::env::var_os("NX_PRESENT_INTERVAL").is_none());
+    }
+
+    #[test]
+    fn speedfix_off_without_frame_rate_stays_unset() {
+        let _g = TestGuard::new("speedfix_off_norate");
+
+        config_load();
+        config_apply();
+
+        assert!(std::env::var_os("NX_SPEEDFIX").is_none());
+    }
+
+    #[test]
     fn speedfix_60fps_stays_unset_without_speedfix_romfs() {
         let _g = TestGuard::new("no_speedfix");
         config_load();
@@ -1451,6 +1603,114 @@ video.frame_rate = 60
         set_env_force(&mut set, "NX_LANGUAGE", "zh-TW");
         assert_eq!(std::env::var("NX_LANGUAGE").unwrap(), "zh-TW");
         assert!(set.contains("NX_LANGUAGE"));
+    }
+
+    #[test]
+    fn config_unreadable_directory_is_left_alone_and_later_keys_are_kept() {
+        let g = TestGuard::new("unread_dir");
+        let path = g.dir.join("config.ini");
+        fs::create_dir(&path).unwrap();
+
+        config_load();
+        config_set("video.mode", "handheld");
+        assert!(!config_save());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+
+        // It can be read now: its settings are kept, with what was set since on top.
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, "[video]\nmode = docked\nupscaler = fsr\n").unwrap();
+        config_set("custom.kept", "yes");
+        assert!(config_save());
+
+        assert_eq!(config_get("video.mode", ""), "handheld");
+        assert_eq!(config_get("video.upscaler", ""), "fsr");
+        assert_eq!(config_get("custom.kept", ""), "yes");
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("mode = handheld"));
+        assert!(written.contains("upscaler = fsr"));
+        assert!(written.contains("kept = yes"));
+    }
+
+    #[test]
+    fn config_unreadable_then_missing_is_written_fresh() {
+        let g = TestGuard::new("unread_missing");
+        let path = g.dir.join("config.ini");
+        fs::create_dir(&path).unwrap();
+
+        config_load();
+        config_set("video.mode", "handheld");
+        assert!(!config_save());
+
+        // Gone since: the settings are written as a fresh file, and it is no longer unread.
+        fs::remove_dir(&path).unwrap();
+        assert!(config_save());
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("mode = handheld"));
+        config_set("video.upscaler", "fsr");
+        assert!(config_save());
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("upscaler = fsr"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_without_read_permission_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let g = TestGuard::new("unread_perm");
+        let path = g.dir.join("config.ini");
+        fs::write(&path, "[video]\nmode = docked\nupscaler = fsr\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&path).is_ok() {
+            // Running as root: the file is readable anyway, so this case does not apply.
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+
+        config_load();
+        config_set("video.mode", "handheld");
+        assert!(!config_save());
+        assert!(fs::read(&path).is_err());
+
+        // Restore it: the next save reads it again and keeps its keys.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("mode = docked"));
+        assert!(config_save());
+        assert_eq!(config_get("video.mode", ""), "handheld");
+        assert_eq!(config_get("video.upscaler", ""), "fsr");
+    }
+
+    #[test]
+    fn config_lines_of_1024_bytes_or_more_are_not_cut() {
+        let g = TestGuard::new("long_line");
+        let long = "x".repeat(2048);
+        fs::write(
+            g.dir.join("config.ini"),
+            format!("[custom]\nlong = {long}\n"),
+        )
+        .unwrap();
+
+        config_load();
+        assert_eq!(config_get("custom.long", ""), long);
+        assert!(config_save());
+        let written = fs::read_to_string(g.dir.join("config.ini")).unwrap();
+        assert!(written.contains(&long));
+    }
+
+    #[test]
+    fn video_vsync_pacing_zero_reaches_the_timer_env() {
+        let _g = TestGuard::new("vsync_pacing");
+        assert!(std::env::var_os("NX_VSYNC_PACING").is_none());
+
+        config_load();
+        config_set("video.vsync_pacing", "0");
+        config_apply();
+
+        assert_eq!(std::env::var("NX_VSYNC_PACING").unwrap(), "0");
+        assert!(config_is_env_from_config("NX_VSYNC_PACING"));
     }
 
     #[test]

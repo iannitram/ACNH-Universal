@@ -205,6 +205,14 @@ fn late_setup_and_a_fully_cached_retry_consume_pending_reflow() {
     let build_exe = out.join("build").join(exe);
     fs::create_dir_all(build_exe.parent().unwrap()).unwrap();
     fs::write(&build_exe, "synthetic").unwrap();
+    fs::write(
+        out.join("build/.player-hash"),
+        format!(
+            "{}\n",
+            acnh_core::prepare::player_hash(root, target).unwrap()
+        ),
+    )
+    .unwrap();
     fs::write(out.join(".fan-mod-settings"), "false false\n").unwrap();
     fs::write(
         out.join("gen/.recomp-hash"),

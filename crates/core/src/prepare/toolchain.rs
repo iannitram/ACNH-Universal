@@ -109,14 +109,6 @@ pub fn toolchain_with(os: Os, path: impl AsRef<OsStr>, homebrew: &[PathBuf]) -> 
                 true,
             ));
         }
-        if find_tool(&dirs, os, "python").is_none() {
-            missing.push(missing_piece(
-                "python",
-                "Prepare runs the shader tools with it.",
-                "winget install Python.Python.3.12",
-                false,
-            ));
-        }
         missing.extend(missing_zstd(&dirs, os));
         missing.extend(missing_cargo(&dirs, os));
         return missing;
@@ -131,15 +123,6 @@ pub fn toolchain_with(os: Os, path: impl AsRef<OsStr>, homebrew: &[PathBuf]) -> 
         if find_tool(&dirs, os, tool).is_none() {
             missing.push(missing_piece(tool, why, install_command(os, tool), false));
         }
-    }
-
-    if find_tool(&dirs, os, "python3").is_none() {
-        missing.push(missing_piece(
-            "python3",
-            "Prepare runs the shader tools with it.",
-            install_command(os, "python3"),
-            false,
-        ));
     }
 
     if find_tool(&dirs, os, "tar").is_none() {
@@ -159,7 +142,14 @@ pub fn toolchain_with(os: Os, path: impl AsRef<OsStr>, homebrew: &[PathBuf]) -> 
             true,
         ));
     }
-
+    if os == Os::Linux && find_tool(&dirs, os, "patch").is_none() {
+        missing.push(missing_piece(
+            "patch",
+            "the shader tool's build applies its patches with it.",
+            install_command(os, "patch"),
+            false,
+        ));
+    }
     if os == Os::Mac {
         if !has_xcode(&dirs) {
             missing.push(missing_piece(
@@ -355,7 +345,6 @@ pub(super) fn install_command(os: Os, piece: &str) -> &'static str {
         match piece {
             "clang" | "clang++" => "xcode-select --install",
             "curl" => "brew install curl",
-            "python3" => "brew install python",
             "sdl3" => "brew install sdl3",
             "molten-vk" => "brew install molten-vk",
             "vulkan-loader" => "brew install vulkan-loader",
@@ -373,13 +362,13 @@ pub(super) fn install_command(os: Os, piece: &str) -> &'static str {
         match piece {
             "clang" | "clang++" => "sudo apt install clang",
             "curl" => "sudo apt install curl",
-            "python3" => "sudo apt install python3 python3-venv",
             "sdl3" => "sudo apt install libsdl3-dev",
             "libvpx" => "sudo apt install libvpx-dev",
             "libvorbis" => "sudo apt install libvorbis-dev",
             "zstd" => "sudo apt install zstd  # SteamOS: sudo pacman -S zstd",
             "tar" => "sudo apt install tar  # SteamOS: sudo pacman -S tar",
             "patchelf" => "sudo apt install patchelf  # SteamOS: sudo pacman -S patchelf",
+            "patch" => "sudo apt install patch  # SteamOS: sudo pacman -S patch",
             _ => "install it with your package manager",
         }
     }

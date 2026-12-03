@@ -15,15 +15,18 @@ use crate::error::{Error, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     TarGz,
+    TarXz,
     TarZst,
     Zip,
 }
 
 impl Kind {
-    /// `.tar.zst` and `.zip` by name; any other name is a `.tar.gz`, as before.
+    /// `.tar.xz`, `.tar.zst` and `.zip` by name; any other name is a `.tar.gz`, as before.
     pub fn of(name: &str) -> Self {
         if name.ends_with(".tar.zst") {
             Kind::TarZst
+        } else if name.ends_with(".tar.xz") {
+            Kind::TarXz
         } else if name.ends_with(".zip") {
             Kind::Zip
         } else {
@@ -86,9 +89,23 @@ pub fn extract(kind: Kind, archive: &Path, dest: &Path, strip: bool) -> Result<(
     let file = File::open(archive)?;
     match kind {
         Kind::TarGz => untar(flate2::read::GzDecoder::new(file), dest, strip),
+        Kind::TarXz => {
+            // zig publishes .tar.xz: lzma-rs decodes it in pure Rust, as the rest of the
+            // unpacking stays free of a host `tar` or `xz` binary (SPEC.md M13).
+            let mut raw = Vec::new();
+            lzma_rs::xz_decompress(&mut io::BufReader::new(file), &mut raw)
+                .map_err(|e| bad(format!("xz: {e}")))?;
+            untar(io::Cursor::new(raw), dest, strip)
+        }
         Kind::TarZst => {
-            let dec = ruzstd::decoding::StreamingDecoder::new(io::BufReader::new(file))
-                .map_err(|e| bad(format!("zstd: {e}")))?;
+            // The pinned Windows LLVM archive is compressed with a 1 GiB window (`zstd
+            // --long=31`), above ruzstd's 128 MiB default. Raise the limit to 2 GiB; these are
+            // our own pinned, sha256-checked downloads, and one decoder serves every archive.
+            let dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+                io::BufReader::new(file),
+                1 << 31,
+            )
+            .map_err(|e| bad(format!("zstd: {e}")))?;
             untar(dec, dest, strip)
         }
         Kind::Zip => unzip(file, dest, strip),
@@ -116,8 +133,7 @@ fn untar<R: Read>(reader: R, dest: &Path, strip: bool) -> Result<()> {
                 if let Ok(Some(t)) = safe_rel(&target, strip) {
                     make_parent(&out)?;
                     let _ = fs::remove_file(&out);
-                    fs::hard_link(dest.join(&t), &out)
-                        .or_else(|_| fs::copy(dest.join(&t), &out).map(|_| ()))?;
+                    write_hard_link(&dest.join(&t), &out)?;
                 }
             } else if link_stays_inside(&rel, &target) {
                 make_parent(&out)?;
@@ -140,6 +156,23 @@ fn make_parent(path: &Path) -> io::Result<()> {
         Some(parent) => fs::create_dir_all(parent),
         None => Ok(()),
     }
+}
+
+#[cfg(windows)]
+fn is_pe_binary(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll"))
+}
+
+fn write_hard_link(src: &Path, dst: &Path) -> io::Result<()> {
+    // On Windows (ReFS / Dev Drive), a hard link to a differently named .exe or .dll can report
+    // the target's name to tools like clang-cl whose behavior depends on argv[0]; copy instead.
+    #[cfg(windows)]
+    if is_pe_binary(src) || is_pe_binary(dst) {
+        return fs::copy(src, dst).map(|_| ());
+    }
+    fs::hard_link(src, dst).or_else(|_| fs::copy(src, dst).map(|_| ()))
 }
 
 #[cfg(unix)]
@@ -338,6 +371,25 @@ mod tests {
     }
 
     #[test]
+    fn tar_xz_unpacks() {
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_size(2);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, "top/f.txt", &b"ok"[..]).unwrap();
+        let raw = b.into_inner().unwrap();
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut io::Cursor::new(&raw[..]), &mut xz).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ar = dir.path().join("a.tar.xz");
+        fs::write(&ar, xz).unwrap();
+        let out = dir.path().join("out");
+        extract(Kind::of("a.tar.xz"), &ar, &out, true).unwrap();
+        assert_eq!(fs::read(out.join("f.txt")).unwrap(), b"ok");
+    }
+
+    #[test]
     fn tar_zst_unpacks() {
         let mut b = tar::Builder::new(Vec::new());
         let mut h = tar::Header::new_gnu();
@@ -405,6 +457,54 @@ mod tests {
             let ar = dir.path().join(name);
             fs::write(&ar, make_zip(&entries)).unwrap();
             assert!(extract_mod_romfs(&ar, &ready).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn hard_link_pe_binaries_are_copied_on_windows() {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, data) in [
+            ("a.exe", &b"exe-bytes"[..]),
+            ("c.DLL", &b"dll-bytes"[..]),
+            ("p.txt", &b"txt-bytes"[..]),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o755);
+            h.set_cksum();
+            b.append_data(&mut h, name, data).unwrap();
+        }
+        for (link, target) in [("b.exe", "a.exe"), ("d.dll", "c.DLL"), ("q.txt", "p.txt")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Link);
+            h.set_size(0);
+            h.set_mode(0o755);
+            b.append_link(&mut h, link, target).unwrap();
+        }
+        let raw = b.into_inner().unwrap();
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(&raw).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ar = dir.path().join("links.tar.gz");
+        fs::write(&ar, e.finish().unwrap()).unwrap();
+
+        let out = dir.path().join("out");
+        extract(Kind::TarGz, &ar, &out, false).unwrap();
+
+        assert_eq!(fs::read(out.join("a.exe")).unwrap(), b"exe-bytes");
+        assert_eq!(fs::read(out.join("b.exe")).unwrap(), b"exe-bytes");
+        assert_eq!(fs::read(out.join("c.DLL")).unwrap(), b"dll-bytes");
+        assert_eq!(fs::read(out.join("d.dll")).unwrap(), b"dll-bytes");
+        assert_eq!(fs::read(out.join("p.txt")).unwrap(), b"txt-bytes");
+        assert_eq!(fs::read(out.join("q.txt")).unwrap(), b"txt-bytes");
+
+        #[cfg(windows)]
+        {
+            // Mutating the original must not change the extracted .exe/.dll copy.
+            fs::write(out.join("a.exe"), b"mutated").unwrap();
+            assert_eq!(fs::read(out.join("b.exe")).unwrap(), b"exe-bytes");
+            fs::write(out.join("c.DLL"), b"mutated").unwrap();
+            assert_eq!(fs::read(out.join("d.dll")).unwrap(), b"dll-bytes");
         }
     }
 }

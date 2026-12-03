@@ -513,7 +513,7 @@ float fsr_sharpness() {  // stops of sharpening: 0 the most, 2 none (FSR's own d
     return live_setting(gen, v, [] {
         if (const char* e = config_env_override("NX_FSR_SHARP")) return std::max(0.0f, std::min(2.0f, float(std::atof(e))));
         const int pct = std::clamp(std::atoi(config_get("video.fsr_sharpness_pct", "80").c_str()), 0, 100);
-        return float(100 - pct) / 50.0f;  // as config.cpp's fsr_sharpness
+        return float(100 - pct) / 50.0f;  // as config.rs's fsr_sharpness
     });
 }
 
@@ -858,8 +858,9 @@ bool present_pass_record(VkCommandBuffer cb, GpuImage& src, const int32_t* crop,
     const LetterboxRect lb = compute_letterbox(cw, ch, tw, th);
     const float bw = lb.w, bh = lb.h;
     p.box[0] = lb.x, p.box[1] = lb.y, p.box[2] = bw, p.box[3] = bh;
-    if (r == 0) plat::set_picture_box(p.box[0], p.box[1], p.box[2], p.box[3]);  // for mouse clicks (hle_hid.cpp)
-    // The on-screen touch controls (touch_layout.cpp, Android), in upright uv; none on PC.
+    // For mouse clicks and touches (input/): upright, as they are, whatever the turn (phones scan out portrait).
+    plat::set_picture_box(p.box[0], p.box[1], p.box[2], p.box[3]);
+    // The on-screen touch controls (input/, Android), in upright uv; none on PC.
     plat::OverlayShape shapes[kOverlayMax];
     size_t count = plat::touch_overlay(shapes, kOverlayMax);
     auto* dst = reinterpret_cast<float*>(ubo.ptr);

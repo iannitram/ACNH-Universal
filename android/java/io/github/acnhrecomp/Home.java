@@ -23,12 +23,17 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static io.github.acnhrecomp.Screen.t;
@@ -36,9 +41,31 @@ import static io.github.acnhrecomp.Screen.t;
 public class Home extends Activity {
     // The game folder Prepare hands over for the copy into <files>/game/ (#192); only in-process code sets it (#364).
     static volatile String pendingInstall;
+    // What this phone's processor lacks ("" when nothing): the app is built for armv8.2-a+crypto, and its atomic
+    // instructions (ARMv8.1) stop it on an older one with an illegal instruction, already as it loads.
+    private static final String CPU_MISSING = cpuMissing();
 
     static {
-        System.loadLibrary("acnh");
+        if (CPU_MISSING.isEmpty()) System.loadLibrary("acnh");
+    }
+
+    // Only "atomics" is asked of /proc/cpuinfo: kernels report it (Linux 4.4, 4.9, 4.14 and 4.19 looked at), and
+    // no ARMv8.0 processor has it. That list is what the kernel knows of, not what the processor has: 4.9 ones never
+    // say lrcpc, which the Snapdragon 845, 710 and 670 have and the game's code (cortex_a76) uses, and others stay out
+    // for the same reason. ARMv8.1 has CRC32, and mbedtls looks for AES and PMULL before it uses them. A list that
+    // cannot be read, or is none of a 64-bit ARM's, refuses no phone.
+    private static String cpuMissing() {
+        try (BufferedReader r = new BufferedReader(new FileReader("/proc/cpuinfo"))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                if (!line.startsWith("Features")) continue;
+                List<String> have = Arrays.asList(line.substring(line.indexOf(':') + 1).trim().split("\\s+"));
+                if (!have.contains("asimd")) return "";  // not the 64-bit list
+                return have.contains("atomics") ? "" : "atomics";
+            }
+        } catch (Exception e) {
+            // not readable here
+        }
+        return "";
     }
 
     // platform_android.cpp: "" when the game library in `folder` loads (copied into `files` first), else why not.
@@ -78,6 +105,15 @@ public class Home extends Activity {
             box.addView(Screen.text(this, t("Syncing your island with Dropbox...", "Sincronizando a sua ilha com o Dropbox..."),
                     16, Screen.TEXT));
             Relay.attach(this);
+            return;
+        }
+        if (!CPU_MISSING.isEmpty()) {  // the native code cannot run here
+            Screen.page(this, "ACNH Universal").addView(Screen.text(this,
+                    t("This phone's processor can't run the game: it needs a 64-bit ARMv8.2 processor (Snapdragon "
+                                    + "845, 710 or newer, and most phones since 2019). Missing here: ",
+                            "O processador deste celular não roda o jogo: ele precisa de um processador ARMv8.2 de 64 "
+                                    + "bits (Snapdragon 845, 710 ou mais novo, e a maioria dos celulares desde 2019). "
+                                    + "Falta neste: ") + CPU_MISSING + ".", 16, Screen.RED));
             return;
         }
         String error = getIntent().getStringExtra("error");
@@ -135,6 +171,7 @@ public class Home extends Activity {
         DropboxAuth.setForeground(true);
         Relay.attach(this);
         if (Relay.running()) return;
+        if (!CPU_MISSING.isEmpty()) return;
         // the game being prepared, or prepared and its end not seen yet: its screen (Android can bring this task to
         // the front with Home on top when the preparation's notification is tapped)
         if (PrepareService.active() || (PrepareService.phase == PrepareService.FINISHED && PrepareService.result != null)) {
@@ -244,7 +281,7 @@ public class Home extends Activity {
     // ---- the screen -------------------------------------------------------------------------------------------
 
     private void show(String note) {
-        box = Screen.page(this, "ACNH Recomp");
+        box = Screen.page(this, "ACNH Universal");
         box.addView(Screen.text(this, t("Download the game your computer prepared from your own copy into your Dropbox "
                         + "(about 12 GB; it keeps going in the background and picks up where it stopped), or choose the "
                         + "game folder: one prepared before (on this phone or on a computer), or the folder holding the "
@@ -520,8 +557,8 @@ public class Home extends Activity {
         if (!canRead(path)) {
             // Reading the game's files from a folder of the phone's storage needs the all-files permission.
             waitingForAccess = path;
-            say(t("Allow access to all files for ACNH Recomp, then come back.",
-                    "Permita o acesso a todos os arquivos para o ACNH Recomp e volte."), false);
+            say(t("Allow access to all files for ACNH Universal, then come back.",
+                    "Permita o acesso a todos os arquivos para o ACNH Universal e volte."), false);
             Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:" + getPackageName()));
             startActivity(i);

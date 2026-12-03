@@ -30,7 +30,7 @@
         <package android:name="com.instagram.android"/>
         <package android:name="com.github.android"/>
     </queries>
-    <application android:label="ACNH Recomp" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:hasCode="true" android:extractNativeLibs="true"
+    <application android:label="ACNH Universal" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:hasCode="true" android:extractNativeLibs="true"
                  android:isGame="true" android:appCategory="game" android:largeHeap="true"
                  android:requestLegacyExternalStorage="true"
                  android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules"

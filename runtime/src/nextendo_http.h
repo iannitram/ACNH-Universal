@@ -1,5 +1,5 @@
 // Minimal HTTPS helper for Nextendo API / OAuth: a curl subprocess (as the launcher's update check), and on Android,
-// which has no curl, HttpURLConnection (platform_android.cpp).
+// which has no curl, HttpURLConnection (platform_android_wrapper.cpp).
 #pragma once
 
 #include <map>

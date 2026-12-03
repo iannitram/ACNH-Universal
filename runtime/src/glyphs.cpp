@@ -2,14 +2,14 @@
 //
 // ACNH draws every button prompt (dialogs, menus, the key guide) as private-use characters of ParkExt.bfttf, its
 // own extension font in Font/ScalableFont.sarc.zs, which every combined font in Font/Fcpx.sarc.zs lists first; the
-// shared system fonts (hle_pl.cpp) play no part in them. tools/make_button_glyphs.py writes a copy of that archive
+// shared system fonts (services/fonts_vi.rs) play no part in them. glyphs/ writes a copy of that archive
 // with the icons redrawn for each style and face-button layout (input.layout, which moves the game's A to the
 // bottom button), under <game root>/fonts/glyphs_<style>/<layout>/romfs/. This picks the copy to serve.
 //
 // The game opens the archive once, while booting, so a change of style or layout shows at the next start; "auto"
 // asks which kind of controller is connected at that moment (none: the original icons).
 //
-// Entry point, for resolve() in hle_fs.cpp on the RomFS mount (path relative to the RomFS, '/' separated):
+// Entry point, for resolve() in files/mod.rs on the RomFS mount (path relative to the RomFS, '/' separated):
 //   std::string glyph_override(const std::string& romfs_path);  // host path to serve instead, or "" for the RomFS
 #include <filesystem>
 #include <mutex>
@@ -54,8 +54,9 @@ std::string glyph_override(const std::string& romfs_path) {
             auto s = p.u8string();
             path.assign(s.begin(), s.end());
         } else if (logged != choice) {
+            auto s = p.u8string();  // not string(): Windows converts that to the ANSI code page and throws
             log("glyphs: no %s icons (%s missing: run tools/make_button_glyphs.py); the original ones are shown",
-                choice.c_str(), p.string().c_str());
+                choice.c_str(), std::string(s.begin(), s.end()).c_str());
         }
     }
     if (logged != choice && !path.empty()) log("glyphs: %s button icons <- %s", choice.c_str(), path.c_str());
