@@ -5,6 +5,7 @@
 use crate::{Context, Options};
 use acnh_core::launch::RelayStatus;
 use acnh_core::relay;
+use acnh_core::relay::loopback::{self, Loopback};
 use acnh_core::saves;
 use acnh_core::{Error, Result};
 use save_relay::creds::CredentialStore;
@@ -14,12 +15,7 @@ use save_relay::oauth;
 use save_relay::platform::{AppDirs, PathVars};
 use save_relay::service::Service;
 use std::io::{BufRead, Write};
-use std::net::TcpListener;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// How long a browser sign-in waits for the redirect.
-const REDIRECT_WAIT: Duration = Duration::from_secs(300);
 
 /// What `sync` and `play` need from this machine: save-relay's folders, its credential store,
 /// the network and the browser. The real ones are `SyncEnv::real`; a test passes fakes.
@@ -248,49 +244,11 @@ fn off(cx: &mut Context<'_>) -> Result<i32> {
 /// The desktop sign-in: open the page in the browser and wait on the loopback address the
 /// sign-in comes back to (the one save-relay's registrations allow).
 fn browser_redirect(url: &str, out: &mut dyn Write) -> Result<String> {
-    let listener = TcpListener::bind("127.0.0.1:53710").map_err(|_| {
-        Error::Saves("port 53710 is in use: close what holds it and try again".into())
-    })?;
-    listener.set_nonblocking(true)?;
+    let listener = Loopback::bind()?;
     if oauth::open_browser(url).is_err() {
         writeln!(out, "Open this page in your browser: {url}")?;
     } else {
         writeln!(out, "Finish signing in in your browser.")?;
     }
-    let started = Instant::now();
-    loop {
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut line = String::new();
-                if std::io::BufReader::new(&stream)
-                    .read_line(&mut line)
-                    .is_err()
-                {
-                    continue;
-                }
-                let target = line.split_whitespace().nth(1).unwrap_or("").to_owned();
-                let answered = target.split(['?', '#']).next() == Some("/")
-                    && (target.contains("code=") || target.contains("error="));
-                let reply: &[u8] = if answered {
-                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<!DOCTYPE html><html><body><p>You can close this page and go back to ACNH Universal.</p></body></html>"
-                } else {
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                };
-                let _ = stream.write_all(reply);
-                let _ = stream.flush();
-                if answered {
-                    return Ok(target);
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if started.elapsed() >= REDIRECT_WAIT {
-                    return Err(Error::Saves("the sign-in did not finish in time".into()));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => return Err(Error::Io(error.to_string())),
-        }
-    }
+    Ok(listener.wait(loopback::DEFAULT_WAIT, &|| false)?)
 }

@@ -189,23 +189,17 @@ pub use system::{plain_error, SystemSetup};
 mod system {
     use super::RelaySetup;
     use crate::vm::relay_setup::{Account, Prompt, Service};
+    use acnh_core::relay::loopback::{self, Loopback, LoopbackError};
     use save_relay::creds::{CredentialStore, KeyringStore};
     use save_relay::http::{Transport, UreqTransport};
     use save_relay::local::LocalStore;
     use save_relay::platform::{AppDirs, PathVars};
     use save_relay::service::Service as Relay;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
-    use std::thread;
-    use std::time::{Duration, Instant};
 
     /// A credential store and transport for one step; save-relay's are not `Send`, so each
     /// step opens its own.
     type Open = dyn Fn() -> (Box<dyn CredentialStore>, Arc<dyn Transport>) + Send + Sync;
-
-    /// How long the browser has to come back.
-    const BROWSER_WAIT: Duration = Duration::from_secs(300);
 
     /// This machine's save sync setup: save-relay's own folders, credential store and network.
     pub struct SystemSetup {
@@ -214,7 +208,7 @@ mod system {
         game_mode: Arc<dyn Fn() -> bool + Send + Sync>,
         open_browser: Arc<dyn Fn(&str) -> bool + Send + Sync>,
         device: String,
-        listener: Mutex<Option<TcpListener>>,
+        listener: Mutex<Option<Loopback>>,
     }
 
     impl SystemSetup {
@@ -302,9 +296,6 @@ mod system {
         }
     }
 
-    const PAGE: &str = "<!doctype html><title>Signed in</title><p>You are signed in. \
-You can close this tab and go back to ACNH Universal.</p>";
-
     impl RelaySetup for SystemSetup {
         fn available(&self) -> bool {
             true
@@ -346,7 +337,7 @@ You can close this tab and go back to ACNH Universal.</p>";
             let listener = if game_mode {
                 None
             } else {
-                Some(TcpListener::bind("127.0.0.1:53710").map_err(|_| {
+                Some(Loopback::bind().map_err(|_| {
                     "Another program is using the sign-in port. Close it and try again.".to_owned()
                 })?)
             };
@@ -399,7 +390,20 @@ You can close this tab and go back to ACNH Universal.</p>";
                 .map_err(|_| "Save sync sign-in is unavailable.".to_owned())?
                 .take();
             let answer = match listener {
-                Some(listener) => wait_for_redirect(&listener, cancelled)?,
+                Some(listener) => {
+                    let target = listener.wait(loopback::DEFAULT_WAIT, cancelled).map_err(
+                        |err| match err {
+                            LoopbackError::Cancelled => "The sign-in was cancelled.".to_owned(),
+                            LoopbackError::TimedOut => {
+                                "The sign-in took too long. Try again.".to_owned()
+                            }
+                            LoopbackError::PortInUse(_) | LoopbackError::Io(_) => {
+                                "The sign-in could not wait for the browser.".to_owned()
+                            }
+                        },
+                    )?;
+                    loopback::redirect_url(&target)
+                }
                 None => answer.to_owned(),
             };
             if cancelled() {
@@ -421,56 +425,6 @@ You can close this tab and go back to ACNH Universal.</p>";
         fn forget(&self) -> Result<(), String> {
             let (creds, _) = (self.open)();
             acnh_core::relay::forget(&self.dirs, &*creds).map_err(|error| plain_error(&error))
-        }
-    }
-
-    /// Wait for the browser's redirect and return its full address.
-    fn wait_for_redirect(
-        listener: &TcpListener,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<String, String> {
-        listener
-            .set_nonblocking(true)
-            .map_err(|_| "The sign-in could not wait for the browser.".to_owned())?;
-        let started = Instant::now();
-        loop {
-            if cancelled() {
-                return Err("The sign-in was cancelled.".into());
-            }
-            if started.elapsed() > BROWSER_WAIT {
-                return Err("The sign-in took too long. Try again.".into());
-            }
-            let mut stream = match listener.accept() {
-                Ok((stream, _)) => stream,
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(200));
-                    continue;
-                }
-            };
-            let _ = stream.set_nonblocking(false);
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut buffer = [0_u8; 4096];
-            let read = stream.read(&mut buffer).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buffer[..read]);
-            let target = request
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1))
-                .unwrap_or("");
-            let answered = target.contains("code=") || target.contains("error=");
-            let (status, body) = if answered {
-                ("200 OK", PAGE)
-            } else {
-                ("404 Not Found", "")
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            if answered {
-                return Ok(format!("http://127.0.0.1:53710{target}"));
-            }
         }
     }
 }
