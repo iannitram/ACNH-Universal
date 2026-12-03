@@ -478,9 +478,10 @@ fn copy_dir_files_inner(
         let src = entry.path();
         let dest = to.join(entry.file_name());
         let metadata = fs::metadata(&src).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
+            // A link the OS cannot resolve is missing its target or chains into a loop of links.
+            if fs::symlink_metadata(&src).is_ok_and(|m| m.file_type().is_symlink()) {
                 Error::Build(format!(
-                    "packaging cannot follow the link at {}: it points nowhere ({err})",
+                    "packaging cannot follow the link at {}: its target is missing or forms a loop ({err})",
                     src.display()
                 ))
             } else {
@@ -647,6 +648,23 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("loop"), "{message}");
         assert!(message.contains("a/link"), "{message}");
+    }
+
+    /// Two links pointing at each other never resolve: the error names the link and says loop.
+    #[cfg(unix)]
+    #[test]
+    fn link_chain_loop_is_an_error_naming_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        let out = root.path().join("out");
+        fs::create_dir_all(src.join("a")).unwrap();
+        std::os::unix::fs::symlink("y", src.join("a/x")).unwrap();
+        std::os::unix::fs::symlink("x", src.join("a/y")).unwrap();
+
+        let err = copy_dir_files(&src, &out, &mut copy).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("loop"), "{message}");
+        assert!(message.contains("a/x"), "{message}");
     }
 
     /// Symlinks need privileges on Windows, so this dangling-link test is Unix-only.
