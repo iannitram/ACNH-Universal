@@ -64,6 +64,7 @@ struct AcnhInputHost {
     uint64_t (*monotonic_ns)();
     size_t (*game_id)(char*, size_t);
     uint32_t (*touch_y_bias)();
+    float (*uw_factor)();
 };
 void acnh_input_set_host(const AcnhInputHost* host);
 bool acnh_input_touch_mirrored();
@@ -87,6 +88,7 @@ static void ensure_host() {
         h.hle_current_name = host_none;
         h.game_id = host_game_id;
         h.touch_y_bias = [] { return uint32_t(0); };
+        h.uw_factor = [] { return 1.0f; };
         acnh_input_set_host(&h);
         return true;
     }();

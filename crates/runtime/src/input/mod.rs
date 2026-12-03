@@ -883,4 +883,61 @@ mod tests {
         // SAFETY: test-only: live locals.
         let _ = unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) };
     }
+
+    #[test]
+    fn ultrawide_bar_tap_stays_negative() {
+        let _g = TEST_LOCK.lock_or_recover();
+        extern "C" fn uw_150() -> f32 {
+            1.5
+        }
+        let host = AcnhInputHost {
+            frame: Some(test_frame),
+            game_id: Some(test_game_id),
+            uw_factor: Some(uw_150),
+            ..Default::default()
+        };
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_input_set_host(&host as *const AcnhInputHost) };
+        acnh_input_set_picture_box(0.0, 0.0, 1.0, 1.0);
+        acnh_input_fingers_clear();
+
+        // A click on the black bar left of the 16:9 UI: x = -320, as touch_held reports it.
+        TEST_FRAME.store(300, Ordering::Relaxed);
+        acnh_input_set_mouse_touch(true, 0.0, 0.5);
+        let (mut x, mut y) = (0i32, 0i32);
+        // SAFETY: test-only: live locals.
+        assert!(unsafe { acnh_input_touch_held(&mut x, &mut y) });
+        assert_eq!((x, y), (-320, 360));
+
+        TEST_FRAME.store(301, Ordering::Relaxed);
+        acnh_input_set_mouse_touch(false, 0.0, 0.5);
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe { acnh_input_touch_held(&mut x, &mut y) });
+
+        // The tap ends with the sample that sees the release; the game reads it as int32, so it stays -320.
+        let (mut tx, mut ty, mut tf) = (0u32, 0u32, 0u64);
+        // SAFETY: test-only: live locals.
+        assert!(unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) });
+        assert_eq!((tx as i32, ty as i32, tf), (-320, 360, 301));
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) });
+    }
+
+    #[test]
+    fn moves_touches_up_finds_a_sub_before_the_ret() {
+        const NOP: u32 = 0xD503_201F;
+        const RET: u32 = 0xD65F_03C0;
+        const SUB_W0_W0_15: u32 = 0x5100_0000 | (15 << 10); // sub w0, w0, #15
+                                                            // guiTouchManager's caller: moves the touch up, then returns.
+        let subtracts: [u32; 3] = [NOP, SUB_W0_W0_15, RET];
+        // The bulletin board's handwriting: returns before any sub.
+        let handwriting: [u32; 3] = [NOP, RET, SUB_W0_W0_15];
+        let a = subtracts.as_ptr() as u64;
+        let b = handwriting.as_ptr() as u64;
+        assert!(api::touches_up_before_ret(a, a + 12, 15));
+        assert!(!api::touches_up_before_ret(b, b + 12, 15));
+        // A different amount, or none: not this caller.
+        assert!(!api::touches_up_before_ret(a, a + 12, 16));
+        assert!(!api::touches_up_before_ret(a, a + 12, 0));
+    }
 }

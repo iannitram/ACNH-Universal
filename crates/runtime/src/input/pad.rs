@@ -402,8 +402,8 @@ pub(crate) static TOUCH_SAMPLE_MU: OnceLock<Mutex<TouchSampleState>> = OnceLock:
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TapState {
     pub(crate) pending: bool,
-    pub(crate) x: u32,
-    pub(crate) y: u32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
     pub(crate) frame: u64,
 }
 
@@ -484,8 +484,8 @@ pub(crate) fn touch_sample() -> TouchSample {
             let mut tap = tap_mu.lock().unwrap_or_else(|e| e.into_inner());
             *tap = TapState {
                 pending: true,
-                x: st.cur.x.max(0) as u32,
-                y: st.cur.y.max(0) as u32,
+                x: st.cur.x,
+                y: st.cur.y,
                 frame,
             };
         }
@@ -500,8 +500,8 @@ pub(crate) fn touch_sample() -> TouchSample {
         let mut tap = tap_mu.lock().unwrap_or_else(|e| e.into_inner());
         *tap = TapState {
             pending: true,
-            x: st.cur.x.max(0) as u32,
-            y: st.cur.y.max(0) as u32,
+            x: st.cur.x,
+            y: st.cur.y,
             frame,
         };
     } else {

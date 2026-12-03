@@ -304,9 +304,16 @@ fn moves_touches_up(lr: u64, by: u32) -> bool {
         return false;
     };
     let end = lr.saturating_add(0x800).min(m.base.saturating_add(m.size));
-    let mut pc = lr;
+    touches_up_before_ret(lr, end, by)
+}
+
+/// Whether the code in `[pc, end)` subtracts `by` (`sub wN, wN, #by`) before its first `ret`.
+pub(crate) fn touches_up_before_ret(mut pc: u64, end: u64, by: u32) -> bool {
+    if by == 0 {
+        return false;
+    }
     while pc + 4 <= end {
-        // SAFETY: `pc` is within the loaded module `[m.base, m.base + m.size)`.
+        // SAFETY: `pc` is within the code being scanned: a loaded module, or a buffer in a test.
         let w = unsafe { (pc as *const u32).read_unaligned() };
         if w == 0xD65F_03C0 {
             return false; // ret
@@ -429,11 +436,12 @@ pub unsafe extern "C" fn acnh_input_touch_take_tap(
     tap.pending = false;
     // SAFETY: Caller passes valid output pointers (or null, guarded).
     unsafe {
+        // Signed as upstream: a tap left of the 16:9 UI is negative; the game reads it as int32.
         if !out_x.is_null() {
-            *out_x = tap.x;
+            *out_x = tap.x as u32;
         }
         if !out_y.is_null() {
-            *out_y = tap.y;
+            *out_y = tap.y as u32;
         }
         if !out_frame.is_null() {
             *out_frame = tap.frame;
