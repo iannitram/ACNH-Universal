@@ -86,7 +86,7 @@ jobs:
         run: |
           # Slint (app/) links fontconfig through yeslogic-fontconfig-sys, which needs its dev headers.
           SUDO=$(command -v sudo || true)
-          $SUDO apt-get update -q
+          $SUDO apt-get update -q -o Acquire::Languages=none -o Acquire::Retries=3
           $SUDO apt-get install -yq --no-install-recommends libudev-dev libxkbcommon-dev libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
@@ -135,7 +135,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           SUDO=$(command -v sudo || true)
-          $SUDO apt-get update -q
+          $SUDO apt-get update -q -o Acquire::Languages=none -o Acquire::Retries=3
           $SUDO apt-get install -yq --no-install-recommends build-essential cmake ninja-build
       - name: Configure
         run: cmake -B build -G Ninja -DNX_TESTS=ON -DNX_GAME=acnh -DCMAKE_BUILD_TYPE=Release
@@ -190,7 +190,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           SUDO=$(command -v sudo || true)
-          $SUDO apt-get update -q
+          $SUDO apt-get update -q -o Acquire::Languages=none -o Acquire::Retries=3
           $SUDO apt-get install -yq --no-install-recommends build-essential cmake ninja-build pkg-config libvulkan-dev mesa-vulkan-drivers xvfb xauth python3 libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev
       - name: SDL3 and Vulkan headers
         run: |
@@ -328,7 +328,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           SUDO=$(command -v sudo || true)
-          $SUDO apt-get update -q
+          $SUDO apt-get update -q -o Acquire::Languages=none -o Acquire::Retries=3
           $SUDO apt-get install -yq --no-install-recommends build-essential pkg-config
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
