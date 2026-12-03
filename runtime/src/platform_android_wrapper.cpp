@@ -62,6 +62,7 @@
 #include <acnh_runtime.h>
 
 #include "controller_kind.h"
+#include "device_class.h"
 #include "config.h"
 #include "driver_trial.h"
 #include "platform_android.h"
@@ -1917,6 +1918,91 @@ static void pgo_writer(void*) {
 }
 #endif
 
+// ---- the device class (issue #670, runtime/src/device_class.h) ------------------------------------------------
+
+// The display's smallest side in dp, from the largest window it allows (WindowManager.getMaximumWindowMetrics, API
+// 30): a game started in split screen still counts the whole display. Before API 30, or if that fails, the current
+// configuration's smallest width. -1 when nothing answers.
+static int display_smallest_dp(JNIEnv* env, jobject act) {
+    int sw = -1;
+    jclass actc = env->GetObjectClass(act);
+    jmethodID get_wm = env->GetMethodID(actc, "getWindowManager", "()Landroid/view/WindowManager;");
+    jobject wm = get_wm ? env->CallObjectMethod(act, get_wm) : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear(), wm = nullptr;
+    if (wm && android_get_device_api_level() >= 30) {
+        jclass wmc = env->GetObjectClass(wm);
+        jmethodID max = env->GetMethodID(wmc, "getMaximumWindowMetrics", "()Landroid/view/WindowMetrics;");
+        jobject metrics = max ? env->CallObjectMethod(wm, max) : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear(), metrics = nullptr;
+        if (metrics) {
+            jclass mc = env->GetObjectClass(metrics);
+            jobject bounds = env->CallObjectMethod(metrics, env->GetMethodID(mc, "getBounds", "()Landroid/graphics/Rect;"));
+            if (env->ExceptionCheck()) env->ExceptionClear(), bounds = nullptr;
+            const int32_t dpi = nx::plat::g_app && nx::plat::g_app->config ? AConfiguration_getDensity(nx::plat::g_app->config) : 0;
+            if (bounds && dpi > 0) {
+                jclass rc = env->GetObjectClass(bounds);
+                const int w = env->CallIntMethod(bounds, env->GetMethodID(rc, "width", "()I"));
+                const int h = env->CallIntMethod(bounds, env->GetMethodID(rc, "height", "()I"));
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                else if (w > 0 && h > 0) sw = std::min(w, h) * 160 / dpi;
+                env->DeleteLocalRef(rc);
+            }
+            if (bounds) env->DeleteLocalRef(bounds);
+            env->DeleteLocalRef(mc);
+            env->DeleteLocalRef(metrics);
+        }
+        env->DeleteLocalRef(wmc);
+    }
+    if (wm) env->DeleteLocalRef(wm);
+    env->DeleteLocalRef(actc);
+    if (sw <= 0 && nx::plat::g_app && nx::plat::g_app->config) sw = AConfiguration_getSmallestScreenWidthDp(nx::plat::g_app->config);
+    return sw;
+}
+
+// Whether the device has a hinge: PackageManager.hasSystemFeature("android.hardware.sensor.hinge_angle").
+static bool has_hinge(JNIEnv* env, jobject act) {
+    jclass actc = env->GetObjectClass(act);
+    jobject pm = env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageManager", "()Landroid/content/pm/PackageManager;"));
+    bool hinge = false;
+    if (env->ExceptionCheck()) env->ExceptionClear(), pm = nullptr;
+    if (pm) {
+        jclass pmc = env->GetObjectClass(pm);
+        jstring name = env->NewStringUTF("android.hardware.sensor.hinge_angle");
+        hinge = env->CallBooleanMethod(pm, env->GetMethodID(pmc, "hasSystemFeature", "(Ljava/lang/String;)Z"), name);
+        if (env->ExceptionCheck()) env->ExceptionClear(), hinge = false;
+        env->DeleteLocalRef(name);
+        env->DeleteLocalRef(pmc);
+        env->DeleteLocalRef(pm);
+    }
+    env->DeleteLocalRef(actc);
+    return hinge;
+}
+
+// This device's class target, found once (the first call is in android_main, before config.ini is applied).
+// No JNI (no activity yet): a phone, the lighter target.
+static nx::plat::ClassTarget device_target() {
+    static const nx::plat::ClassTarget target = [] {
+        int sw = -1;
+        bool hinge = false;
+        JNIEnv* env = nullptr;
+        if (nx::plat::g_app && nx::plat::g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
+            sw = display_smallest_dp(env, nx::plat::g_app->activity->clazz);
+            hinge = has_hinge(env, nx::plat::g_app->activity->clazz);
+        }
+        const auto c = nx::plat::classify_device(sw, hinge);
+        const auto t = nx::plat::class_target(c);
+        nx::log("android: device class %s (display %d dp, hinge %s): %s, %d fps", nx::plat::device_class_name(c), sw,
+                hinge ? "yes" : "no", t.docked ? "docked 1080p" : "handheld 720p", t.fps);
+        return t;
+    }();
+    return target;
+}
+
+namespace nx::plat {
+// The settings screen's default for video.mode: the class's (a tablet docked, else handheld).
+std::string default_video_mode() { return device_target().docked ? "docked" : "handheld"; }
+}  // namespace nx::plat
+
 extern "C" void android_main(android_app* app) {
     using namespace nx::plat;
     g_app = app;
@@ -1944,9 +2030,11 @@ extern "C" void android_main(android_app* app) {
         }
         // NX_HANDHELD=0 in config.txt (the launcher's TV mode): docked, 1080p. services/am_set.rs tests only whether the variable
         // exists, so "0" must remove it.
+        // Without either, the device class's target (#670): a tablet docked (1080p), a phone or foldable handheld
+        // (720p). config.ini's video.mode, applied next, still wins either way.
         if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
             unsetenv("NX_HANDHELD");
-        else
+        else if (!device_target().docked)
             setenv("NX_HANDHELD", "1", 0);
     }
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.

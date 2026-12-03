@@ -131,6 +131,7 @@ uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: serv
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
+std::string default_video_mode() { return "docked"; }
 #if !TARGET_OS_IPHONE
 // No save sync inside the game on the Mac: the launcher syncs (platform.h, SaveSync). The iPad's is in
 // platform_wrapper.cpp, over the relay's Rust exports.

@@ -60,6 +60,7 @@ extern "C" void acnh_platform_host_on_quit() {
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
+std::string default_video_mode() { return "docked"; }
 // No save sync inside the game here: the launcher syncs (platform.h, SaveSync).
 SaveSync save_sync_status() { return {}; }
 bool save_sync_now() { return false; }
