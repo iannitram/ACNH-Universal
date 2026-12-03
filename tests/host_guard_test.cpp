@@ -1,43 +1,64 @@
-// host_guard.h: a C++ exception of any type stops at the guard, which returns the fallback.
-//   c++ -std=c++20 -Iruntime/src tests/host_guard_test.cpp
-// or through CMake (-DNX_TESTS=ON, ctest). Exit code 0: every case passed.
+// Issue #682: a C++ exception must not leave a host callback into Rust. host_guard.h turns one into nx::fatal.
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include "host_guard.h"
 
 namespace {
-int g_failed = 0;
-std::string g_last;
-int g_reports = 0;
-#define EXPECT(x) ((x) ? (void)0 : (void)(std::printf("FAIL line %d: %s\n", __LINE__, #x), g_failed++))
-
-struct LongJmpLike {  // nx::LongJmp is a plain struct thrown by value
-    unsigned long long buf, val;
+struct Fatal {
+    std::string text;
 };
+
+int g_failures = 0;
+void check(const char* what, bool ok) {
+    if (!ok) {
+        std::fprintf(stderr, "host_guard_test: %s\n", what);
+        g_failures++;
+    }
+}
+
+int throws_runtime_error(int) { throw std::runtime_error("boom"); }
+int fine(int x) { return x + 1; }
+void throws_longjmp() { throw nx::LongJmp{0xabc, 1}; }
+
+extern "C" int entry_that_throws() try { throw std::bad_alloc(); } NX_HOST_GUARD_CATCH("entry_that_throws")
+
+// The caught exception ends in fatal; the test's fatal records the text and throws Fatal to stop the call.
+template <class F>
+std::string text_of(F f) {
+    std::string text;
+    std::thread([&] {  // host_exception's re-entry guard is per thread: one thread per case
+        try {
+            f();
+        } catch (const Fatal& e) {
+            text = e.text;
+        }
+    }).join();
+    return text;
+}
 }  // namespace
 
-namespace nx::plat {
-void host_guard_report(const char* what, const char* detail) noexcept {
-    g_last = std::string(what) + ": " + detail;
-    g_reports++;
+namespace nx {
+[[noreturn]] void fatal(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    throw Fatal{buf};
 }
-}  // namespace nx::plat
+}  // namespace nx
 
 int main() {
-    using namespace nx::plat;
-    EXPECT(host_guard("ok", [] { return 7; }, -1) == 7);
-    EXPECT(g_reports == 0);
-    EXPECT(host_guard("std", []() -> int { throw std::runtime_error("boom"); }, -1) == -1);
-    EXPECT(g_last == "std: boom");
-    EXPECT(host_guard("jmp", []() -> bool { throw LongJmpLike{1, 2}; }, true));
-    EXPECT(g_last == "jmp: non-std C++ exception");
-    EXPECT(host_guard("int", []() -> bool { throw 5; }, false) == false);
-    int ran = 0;
-    host_guard_void("void", [&] { ran = 1; throw std::logic_error("late"); });
-    EXPECT(ran == 1);
-    EXPECT(g_reports == 4);
-    return g_failed ? 1 : 0;
+    check("a call that does not throw is untouched", nx::guarded<fine>(41) == 42);
+    check("a std exception ends in fatal, with its text",
+          text_of([] { nx::guarded<throws_runtime_error>(0); }).find("boom") != std::string::npos);
+    check("a stray LongJmp ends in fatal", text_of([] { nx::guarded<throws_longjmp>(); }).find("abc") != std::string::npos);
+    check("a function-try-block ends in fatal, with the function's name",
+          text_of([] { entry_that_throws(); }).find("entry_that_throws") != std::string::npos);
+    return g_failures ? 1 : 0;
 }

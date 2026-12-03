@@ -227,12 +227,14 @@ pub extern "C" fn acnh_platform_decommit(addr: u64, size: u64) {
 
 #[cfg(windows)]
 struct ThreadStart {
-    fn_: extern "C" fn(*mut c_void),
+    // `C-unwind`, as on the Unix hosts: a C++ exception the start function lets out passes this frame (to the
+    // unhandled-exception filter, which writes the CRASH report) instead of aborting here (issue #682).
+    fn_: extern "C-unwind" fn(*mut c_void),
     arg: *mut c_void,
 }
 
 #[cfg(windows)]
-unsafe extern "system" fn thread_entry(p: *mut c_void) -> u32 {
+unsafe extern "system-unwind" fn thread_entry(p: *mut c_void) -> u32 {
     // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back and
     // frees it here, before the function runs (which may end the thread with `exit_thread`).
     let ThreadStart { fn_, arg } = *unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
@@ -244,17 +246,22 @@ unsafe extern "system" fn thread_entry(p: *mut c_void) -> u32 {
 #[cfg(windows)]
 #[no_mangle]
 pub extern "C" fn acnh_platform_start_thread(
-    fn_: extern "C" fn(*mut c_void),
+    fn_: extern "C-unwind" fn(*mut c_void),
     arg: *mut c_void,
     stack_size: usize,
 ) {
     let raw = Box::into_raw(Box::new(ThreadStart { fn_, arg })).cast::<c_void>();
-    // SAFETY: `raw` is the boxed start struct and `thread_entry` matches the thread start routine.
+    // SAFETY: `raw` is the boxed start struct; `thread_entry` matches the thread start routine, differing only in
+    // that an unwind may leave it (the calling convention is the same), and an unwind that does leaves for the
+    // OS's own thread start (the unhandled-exception filter), not for Rust.
     let h = unsafe {
         CreateThread(
             std::ptr::null(),
             stack_size,
-            Some(thread_entry),
+            Some(std::mem::transmute::<
+                unsafe extern "system-unwind" fn(*mut c_void) -> u32,
+                unsafe extern "system" fn(*mut c_void) -> u32,
+            >(thread_entry)),
             raw,
             STACK_SIZE_PARAM_IS_A_RESERVATION,
             std::ptr::null_mut(),

@@ -7,9 +7,10 @@
 // The entry point, crash handler and hardware watchpoints are in
 // crates/runtime/src/platform/windows_main.rs (issue #657).
 //
-// Every extern "C" function here is called from Rust, which cannot unwind a C++ exception (it would abort the
-// process, #682): each body runs through host_guard (host_guard.h), which logs the exception and returns a
-// fallback. nx::boot's own try/catch stays in acnh_platform_host_game_thread.
+// Every extern "C" function here is called from Rust, which cannot unwind a C++ exception (issue #682): each is
+// a function-try-block with NX_HOST_GUARD_CATCH (host_guard.h), which ends a std::exception or a stray nx::LongJmp in
+// nx::fatal (a message, then the process ends). Nothing else is caught. The crash report's own calls
+// (dump_guest, log_recent_files, watch_value, log) instead drop the exception and carry on with the report.
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -52,14 +53,18 @@ std::deque<std::function<void()>> g_main_work;
 
 SDL_Window* g_window = nullptr;  // the Rust SDL loop sets it (acnh_platform_host_set_sdl_window)
 
-}  // namespace
-
-void host_guard_report(const char* what, const char* detail) noexcept {
+// The crash handler and the WATCH handler run on a faulting thread: an exception from the report's own C++ is
+// dropped (the report goes on) rather than ending in nx::fatal, which would log into a handler already in a fault.
+template <class F>
+void report_step(F&& f) noexcept {
     try {
-        nx::log("host exception in %s: %s", what, detail);
-    } catch (...) {
+        f();
+    } catch (const std::exception&) {
+    } catch (const nx::LongJmp&) {
     }
 }
+
+}  // namespace
 
 bool profile(const int64_t*, const uint64_t* const*, size_t, int, const std::string&) { return false; }
 
@@ -73,19 +78,19 @@ extern "C" void acnh_platform_host_set_sdl_window(void* window) {
     g_window = static_cast<SDL_Window*>(window);
 }
 
-extern "C" void acnh_platform_host_drain_main_work() {
+extern "C" void acnh_platform_host_drain_main_work() try {
     std::deque<std::function<void()>> work;
-    host_guard_void("main work queue", [&] {
+    {
         std::lock_guard lk(g_main_lock);
         work.swap(g_main_work);
-    });
-    for (auto& fn : work) host_guard_void("main work", [&] { fn(); });
-}
+    }
+    for (auto& fn : work) fn();
+} NX_HOST_GUARD_CATCH("acnh_platform_host_drain_main_work")
 
-extern "C" void acnh_platform_host_on_quit() {
-    host_guard_void("olsc_backup_on_exit", [] { nx::olsc_backup_on_exit(); });
-    host_guard_void("game_clock_save", [] { nx::game_clock_save(); });
-}
+extern "C" void acnh_platform_host_on_quit() try {
+    nx::olsc_backup_on_exit();
+    nx::game_clock_save();
+} NX_HOST_GUARD_CATCH("acnh_platform_host_on_quit")
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
@@ -96,18 +101,18 @@ bool save_sync_set_up() { return false; }
 
 // ---- the per-host input callbacks the Rust SDL loop uses ------------------------------------------------------
 
-extern "C" uint64_t acnh_platform_host_ui_key_buttons(int32_t key) {
-    return host_guard("ui_key_buttons", [&] { return uint64_t(nx::ui::ui_key_buttons(key)); }, uint64_t(0));
-}
+extern "C" uint64_t acnh_platform_host_ui_key_buttons(int32_t key) try {
+    return nx::ui::ui_key_buttons(key);
+} NX_HOST_GUARD_CATCH("acnh_platform_host_ui_key_buttons")
 
-extern "C" bool acnh_platform_host_ui_text_field() {
-    return host_guard("ui_text_field", [] { return bool(nx::ui::ui_text_field()); }, false);
-}
+extern "C" bool acnh_platform_host_ui_text_field() try {
+    return nx::ui::ui_text_field();
+} NX_HOST_GUARD_CATCH("acnh_platform_host_ui_text_field")
 
 // Player 1's settings-screen tail of the sample. The keyboard, its USB report and the modifiers come from Rust; this
 // takes the screen's input and says whether it took it.
-namespace {
-bool input_tail(AcnhPadState* p1, uint64_t ui_keys, uint8_t* usb, uint64_t* mods, bool* controls) {
+extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys, uint8_t* usb, uint64_t* mods,
+                                              bool* controls) try {
     PadState& p = *reinterpret_cast<PadState*>(p1);
     const bool focused = g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
     if (focused && nx::ui::ui_visible()) nx::ui::amiibo_importer_poll();
@@ -123,35 +128,29 @@ bool input_tail(AcnhPadState* p1, uint64_t ui_keys, uint8_t* usb, uint64_t* mods
     }
     *controls = false;
     return ui;
-}
-}  // namespace
-
-extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys, uint8_t* usb, uint64_t* mods,
-                                              bool* controls) {
-    return host_guard("input_tail", [&] { return input_tail(p1, ui_keys, usb, mods, controls); }, false);
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_input_tail")
 
 // ---- entry calls the Rust main and crash handler make ----------------------------------------------------------
 
-extern "C" bool acnh_platform_host_config_apply() {
-    host_guard_void("config_apply", [] {
-        nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
-    });
+extern "C" bool acnh_platform_host_config_apply() try {
+    nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     return true;
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_config_apply")
 
-extern "C" bool acnh_platform_host_report_mode() {
-    return host_guard("report_mode", [] { return bool(nx::report_mode()); }, false);
-}
+// A throw while writing the report (NX_REPORT) ends the process through nx::fatal, as the old C++ main's uncaught
+// throw did: the game never boots on from it.
+extern "C" bool acnh_platform_host_report_mode() try {
+    return nx::report_mode();
+} NX_HOST_GUARD_CATCH("acnh_platform_host_report_mode")
 
-// False ends main with 1, as a game that could not be loaded does.
-extern "C" bool acnh_platform_host_load_game() {
+// A throw while loading ends in nx::fatal with its text, in place of the loader's own explanation.
+extern "C" bool acnh_platform_host_load_game() try {
 #ifdef NX_GAME_DYNAMIC
-    return host_guard("load_game_or_explain", [] { return bool(load_game_or_explain()); }, false);  // files_wrapper.cpp
+    return load_game_or_explain();  // files_wrapper.cpp
 #else
     return true;
 #endif
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_load_game")
 
 extern "C" void acnh_platform_host_game_thread() {
     try {
@@ -160,14 +159,12 @@ extern "C" void acnh_platform_host_game_thread() {
         nx::fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)j.buf);
     } catch (const std::exception& e) {
         nx::fatal("host exception: %s", e.what());
-    } catch (...) {
-        nx::fatal("host exception of an unknown type");
     }
 }
 
-extern "C" void acnh_platform_host_start_memory_guard() {
-    host_guard_void("start_memory_guard", [] { start_memory_guard(); });
-}
+extern "C" void acnh_platform_host_start_memory_guard() try {
+    start_memory_guard();
+} NX_HOST_GUARD_CATCH("acnh_platform_host_start_memory_guard")
 
 namespace {
 void dump_guest() {
@@ -183,16 +180,18 @@ void dump_guest() {
 
 // The guest registers and its backtrace, as the C++ crash handler logged them.
 extern "C" void acnh_platform_host_dump_guest() {
-    host_guard_void("dump_guest", [] { dump_guest(); });
+    report_step([] { dump_guest(); });
 }
 
 extern "C" void acnh_platform_host_log_recent_files() {
-    host_guard_void("log_recent_files", [] { nx::log_recent_files(); });
+    report_step([] { nx::log_recent_files(); });
 }
 
 // The watched guest word (NX_WATCH): the write-watch handler logs what it now holds.
 extern "C" uint64_t acnh_platform_host_watch_value(uint64_t addr) {
-    return host_guard("watch_value", [&] { return uint64_t(nx::ld<uint64_t>(addr)); }, uint64_t(0));
+    uint64_t v = 0;
+    report_step([&] { v = nx::ld<uint64_t>(addr); });
+    return v;
 }
 
 // The game's id (nx::game::kInfo.id): the exe's name in the crash and WATCH lines.
@@ -208,17 +207,15 @@ extern "C" size_t acnh_platform_host_game_id(char* out, size_t cap) {
 }
 
 // The window class stays "<game title>Recomp": tools/capture.ps1 finds the window by it.
-extern "C" void acnh_platform_host_register_app() {
-    host_guard_void("register_app", [] {
-        std::string cls = std::string(nx::game::kInfo.title) + "Recomp";
-        SDL_RegisterApp(cls.c_str(), 0, nullptr);
-    });
-}
+extern "C" void acnh_platform_host_register_app() try {
+    std::string cls = std::string(nx::game::kInfo.title) + "Recomp";
+    SDL_RegisterApp(cls.c_str(), 0, nullptr);
+} NX_HOST_GUARD_CATCH("acnh_platform_host_register_app")
 
 // One log line through nx::log, for the Rust crash handler and watchpoint (which must not take a lock
 // before a fault).
 extern "C" void acnh_platform_host_log(const char* line) {
-    if (line) host_guard_void("log", [&] { nx::log("%s", line); });
+    if (line) report_step([&] { nx::log("%s", line); });
 }
 
 }  // namespace nx::plat

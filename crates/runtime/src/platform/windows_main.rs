@@ -52,6 +52,11 @@ extern "C" {
     fn fflush(stream: *mut c_void) -> i32;
 }
 
+thread_local! {
+    // `throw_tracer` is running on this thread (its re-entry guard).
+    static IN_TRACER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 static WATCH: AtomicU64 = AtomicU64::new(0);
 static WATCH_HITS: AtomicI32 = AtomicI32::new(0);
 
@@ -232,10 +237,17 @@ unsafe fn watch_handler_body(e: *mut EXCEPTION_POINTERS) -> i32 {
 // NX_THROW_TRACE=1: log the host call stack of every C++ throw that is not a guest longjmp (first
 // chance).
 unsafe extern "system" fn throw_tracer(e: *mut EXCEPTION_POINTERS) -> i32 {
+    // The tracer's own work (the log, a panic's unwind) may raise a C++ throw on this thread, which would
+    // come back here: one pass per thread at a time.
+    if IN_TRACER.replace(true) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     // SAFETY: `e` is the kernel's pointer, passed on unchanged.
-    guarded("throw_tracer", EXCEPTION_CONTINUE_SEARCH, || unsafe {
+    let r = guarded("throw_tracer", EXCEPTION_CONTINUE_SEARCH, || unsafe {
         throw_tracer_body(e)
-    })
+    });
+    IN_TRACER.set(false);
+    r
 }
 
 unsafe fn throw_tracer_body(e: *mut EXCEPTION_POINTERS) -> i32 {
@@ -303,7 +315,7 @@ fn game_thread() {
     unsafe { acnh_platform_host_game_thread() };
 }
 
-extern "C" fn run_game(_arg: *mut c_void) {
+extern "C-unwind" fn run_game(_arg: *mut c_void) {
     // A panic on the game thread ends the process, as a fatal does: it cannot unwind out of here.
     if !guarded("game_thread", false, || {
         game_thread();

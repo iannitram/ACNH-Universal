@@ -37,13 +37,13 @@ const K_CALL_CACHE_BITS: usize = 16;
 const K_CALL_CACHE_SIZE: usize = 1 << K_CALL_CACHE_BITS;
 const K_MAX_FAST_MODULES: usize = 4;
 
-pub type HleFn = extern "C" fn(*mut AcnhCpu);
+pub type HleFn = extern "C-unwind" fn(*mut AcnhCpu);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AcnhFuncEntry {
     pub offset: u64,
-    pub fn_ptr: Option<extern "C" fn(*mut AcnhCpu)>,
+    pub fn_ptr: Option<extern "C-unwind" fn(*mut AcnhCpu)>,
 }
 
 #[repr(C)]
@@ -136,7 +136,7 @@ pub struct AcnhLoaderHost {
     pub current_cpu: Option<extern "C" fn() -> *mut AcnhCpu>,
     pub system_tick: Option<extern "C" fn() -> u64>,
     pub game_module: Option<extern "C" fn(name: *const c_char) -> *const AcnhModuleInfo>,
-    pub game_longjmp: Option<extern "C" fn(buf: u64, val: u64)>,
+    pub game_longjmp: Option<extern "C-unwind" fn(buf: u64, val: u64)>,
     pub game_set_variant: Option<extern "C" fn(on: bool, lo: u64, hi: u64)>,
     pub after_init: Option<extern "C" fn()>,
     pub sync_variant: Option<extern "C" fn(on: bool, lo: u64, hi: u64)>,
@@ -622,7 +622,7 @@ thread_local! {
 
 // ---- Host libc string routines -----------------------------------------------------------------
 
-extern "C" fn hle_memmove(c: *mut AcnhCpu) {
+extern "C-unwind" fn hle_memmove(c: *mut AcnhCpu) {
     // SAFETY: `c` is a valid guest CPU context; `x[0..3]` hold dst, src, count.
     unsafe {
         let cpu = &*c;
@@ -633,7 +633,7 @@ extern "C" fn hle_memmove(c: *mut AcnhCpu) {
     }
 }
 
-extern "C" fn hle_memset(c: *mut AcnhCpu) {
+extern "C-unwind" fn hle_memset(c: *mut AcnhCpu) {
     // SAFETY: `c` is a valid guest CPU context; `x[0..3]` hold dst, val, count.
     unsafe {
         let cpu = &*c;
@@ -644,7 +644,7 @@ extern "C" fn hle_memset(c: *mut AcnhCpu) {
     }
 }
 
-extern "C" fn hle_memcmp(c: *mut AcnhCpu) {
+extern "C-unwind" fn hle_memcmp(c: *mut AcnhCpu) {
     // SAFETY: `c` is a valid guest CPU context; `x[0..3]` hold a, b, count.
     unsafe {
         let cpu = &mut *c;
@@ -673,7 +673,7 @@ extern "C" fn hle_memcmp(c: *mut AcnhCpu) {
     }
 }
 
-extern "C" fn hle_strlen(c: *mut AcnhCpu) {
+extern "C-unwind" fn hle_strlen(c: *mut AcnhCpu) {
     // SAFETY: `c` is a valid guest CPU context; `x[0]` holds a NUL-terminated string pointer.
     unsafe {
         let cpu = &mut *c;
@@ -715,7 +715,7 @@ fn hle_lookup_internal(name: &str) -> Option<HleFn> {
     registry().lock_or_recover().get(name).copied()
 }
 
-extern "C" fn missing_stub(c: *mut AcnhCpu) {
+extern "C-unwind" fn missing_stub(c: *mut AcnhCpu) {
     let name_ptr = T_MISSING_NAME.with(|cell| cell.get());
     let name = cstr_or_empty(name_ptr);
     // SAFETY: `c` is a valid guest CPU context.
@@ -863,7 +863,7 @@ pub extern "C" fn acnh_loader_fatal(msg: *const c_char) -> ! {
 #[no_mangle]
 pub extern "C" fn acnh_loader_register_hle(
     name: *const c_char,
-    fn_ptr: Option<extern "C" fn(*mut AcnhCpu)>,
+    fn_ptr: Option<extern "C-unwind" fn(*mut AcnhCpu)>,
 ) {
     let Some(fp) = fn_ptr else {
         return;
@@ -877,7 +877,7 @@ pub extern "C" fn acnh_loader_register_hle(
 #[no_mangle]
 pub extern "C" fn acnh_loader_hle_lookup(
     name: *const c_char,
-) -> Option<extern "C" fn(*mut AcnhCpu)> {
+) -> Option<extern "C-unwind" fn(*mut AcnhCpu)> {
     hle_lookup_internal(cstr_or_empty(name))
 }
 
@@ -889,7 +889,7 @@ pub extern "C" fn acnh_loader_hle_address(name: *const c_char) -> u64 {
 #[no_mangle]
 pub extern "C" fn acnh_loader_hle_address_or(
     name: *const c_char,
-    fallback: Option<extern "C" fn(*mut AcnhCpu)>,
+    fallback: Option<extern "C-unwind" fn(*mut AcnhCpu)>,
 ) -> u64 {
     hle_address_or_internal(cstr_or_empty(name), fallback.unwrap_or(missing_stub))
 }
@@ -902,7 +902,7 @@ pub extern "C" fn acnh_loader_hle_current_name() -> *const c_char {
 #[no_mangle]
 pub extern "C" fn acnh_loader_register_hook(
     offset: u64,
-    fn_ptr: Option<extern "C" fn(*mut AcnhCpu)>,
+    fn_ptr: Option<extern "C-unwind" fn(*mut AcnhCpu)>,
 ) {
     if let Some(fp) = fn_ptr {
         hooks().lock_or_recover().insert(offset, fp);
@@ -910,7 +910,7 @@ pub extern "C" fn acnh_loader_register_hook(
 }
 
 #[no_mangle]
-pub extern "C" fn acnh_loader_hook(c: *mut AcnhCpu, pc: u64) {
+pub extern "C-unwind" fn acnh_loader_hook(c: *mut AcnhCpu, pc: u64) {
     let off = pc.wrapping_sub(layout().module_base);
     let fn_opt = hooks().lock_or_recover().get(&off).copied();
     if let Some(fp) = fn_opt {
@@ -981,7 +981,7 @@ pub extern "C" fn acnh_loader_find_symbol(name: *const c_char) -> u64 {
 }
 
 #[no_mangle]
-pub extern "C" fn acnh_loader_call(c: *mut AcnhCpu, target: u64) {
+pub extern "C-unwind" fn acnh_loader_call(c: *mut AcnhCpu, target: u64) {
     call_internal(c, target);
 }
 
@@ -1046,7 +1046,7 @@ pub unsafe extern "C" fn acnh_loader_msr(c: *mut AcnhCpu, sysreg: u32, value: u6
 /// # Safety
 /// `mods` must be null or point to `count` valid `AcnhModuleInfo` pointers, and `data_dir` must be NUL-terminated.
 #[no_mangle]
-pub unsafe extern "C" fn acnh_loader_load_modules(
+pub unsafe extern "C-unwind" fn acnh_loader_load_modules(
     mods: *const *const AcnhModuleInfo,
     count: usize,
     data_dir: *const c_char,
@@ -1072,7 +1072,7 @@ fn abi_mismatch(expected: u32) -> Option<String> {
 }
 
 #[no_mangle]
-pub extern "C" fn acnh_loader_boot(dynamic: bool, expected_abi: u32) {
+pub extern "C-unwind" fn acnh_loader_boot(dynamic: bool, expected_abi: u32) {
     log_msg(&format!(
         "runtime: Rust ABI {}, player ABI {expected_abi}",
         crate::RUNTIME_ABI_VERSION
@@ -1175,6 +1175,22 @@ mod tests {
     }
 
     #[test]
+    fn c_unwind_hle_fn_unwinds_through_a_loader_shaped_trampoline() {
+        extern "C-unwind" fn panic_here(_: *mut AcnhCpu) {
+            panic!("from an HLE function");
+        }
+        extern "C-unwind" fn call_shaped_like_loader(c: *mut AcnhCpu, target: u64) {
+            // SAFETY: test-only: `target` is the address of `panic_here`, a `HleFn`.
+            let f: HleFn = unsafe { std::mem::transmute(target) };
+            f(c);
+        }
+        let result = std::panic::catch_unwind(|| {
+            call_shaped_like_loader(std::ptr::null_mut(), panic_here as HleFn as usize as u64);
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn libc_hle_string_routines() {
         let mut cpu = AcnhCpu::default();
         let mut buf = [0u8; 16];
@@ -1229,8 +1245,8 @@ mod tests {
 
     #[test]
     fn fast_module_lookup_finds_sorted_and_unsorted() {
-        extern "C" fn fn_a(_: *mut AcnhCpu) {}
-        extern "C" fn fn_b(_: *mut AcnhCpu) {}
+        extern "C-unwind" fn fn_a(_: *mut AcnhCpu) {}
+        extern "C-unwind" fn fn_b(_: *mut AcnhCpu) {}
 
         let entries = [
             AcnhFuncEntry {
@@ -1307,7 +1323,7 @@ mod tests {
 
     #[test]
     fn hle_register_and_lookup_roundtrip() {
-        extern "C" fn dummy(_: *mut AcnhCpu) {}
+        extern "C-unwind" fn dummy(_: *mut AcnhCpu) {}
         acnh_loader_register_hle(c"test_hle_sym_61".as_ptr(), Some(dummy));
         let found = acnh_loader_hle_lookup(c"test_hle_sym_61".as_ptr());
         assert_eq!(found.map(|f| f as usize), Some(dummy as *const () as usize));
