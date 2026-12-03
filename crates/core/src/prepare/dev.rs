@@ -773,13 +773,9 @@ fn read_text(path: &Path) -> Result<String> {
     Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-/// Text as Python's `open(..., "w", encoding="utf-8")` writes it: the platform's newline.
+/// Text as Python's `open(..., "w", encoding="utf-8")` writes it, but LF on every OS:
+/// release files are LF everywhere, so no platform newline is ever substituted.
 fn write_text(path: &Path, text: &str) -> Result<()> {
-    let text = if cfg!(windows) {
-        text.replace('\n', "\r\n")
-    } else {
-        text.to_owned()
-    };
     std::fs::write(path, text)?;
     Ok(())
 }
@@ -1155,6 +1151,18 @@ mod tests {
             "Apache\n"
         );
         assert!(!out.join("rust/acnh-core-0.1.0").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn written_text_is_lf_on_every_os() {
+        let dir = temp("lf");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("LICENSE.txt");
+        write_text(&path, "first\nsecond\n").unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        assert_eq!(raw, b"first\nsecond\n");
+        assert!(!raw.contains(&b'\r'), "CRLF in release text: {raw:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
