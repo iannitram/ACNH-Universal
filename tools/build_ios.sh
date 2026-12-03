@@ -15,7 +15,7 @@
 # It builds libvpx for the SDK too (tools/build_libvpx.sh, into private/third_party/libvpx-ios/<sdk>) when it is not
 # there, so the game's movies play, and refuses a configure that dropped it.
 #
-# It also builds the Rust runtime library (save-relay in the player, issue #172): cargo build --locked -p acnh-runtime --release
+# It also builds the Rust runtime library (save-relay in the player, issue #172): RUSTFLAGS="--cfg acnh_sdl_host" cargo build --locked -p acnh-runtime --release
 # --target aarch64-apple-ios (aarch64-apple-ios-sim for the simulator), and fails unless the SDL3 it built has the
 # GameController joystick driver (SDL_JOYSTICK_MFI), which the pads need.
 #
@@ -140,7 +140,7 @@ if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep 
     echo "error: the Rust target $rust_target is missing: rustup target add $rust_target" >&2
     exit 1
 fi
-IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --locked -p acnh-runtime --release --features sdl-host --target "$rust_target"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg acnh_sdl_host" IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --locked -p acnh-runtime --release --target "$rust_target"
 cargo_target=${CARGO_TARGET_DIR:-$root/target}
 case "$cargo_target" in /*) ;; *) cargo_target=$root/$cargo_target ;; esac
 runtime_lib=$cargo_target/$rust_target/release/libacnh_runtime.a

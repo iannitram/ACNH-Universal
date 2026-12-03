@@ -636,7 +636,7 @@ elseif(IOS)
         message(FATAL_ERROR "MoltenVK not found at ${NX_IOS_MOLTENVK}: run tools/build_ios.sh <sdk>")
     endif()
     # save-relay in the player (issue #172): the Rust runtime library, built by tools/build_ios.sh
-    # (cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
+    # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
     # acnh_relay_after_game (platform_mac.cpp calls them); the generic block below links it.
     if(NOT NX_RUNTIME_ARCHIVE)
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE is not set: run tools/build_ios.sh <sdk> (it builds libacnh_runtime.a)")

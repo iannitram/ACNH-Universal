@@ -17,10 +17,13 @@ crate-type = ["rlib", "staticlib"]
 # Build the C++ player (renderer, games/acnh, ui/) from build.rs through CMake and link this
 # library into it. Off by default: the workspace builds and tests without a C++ toolchain.
 player = ["dep:cmake"]
-# Link the SDL3 window, event loop and pickers (`src/platform/sdl`): their SDL and `acnh_platform_host_*`
-# symbols are defined by the C++ player, so only the player's staticlib build (build.rs) turns this on.
-# Without it the same code compiles against no-op stand-ins, so workspace builds and tests link nothing extra.
-sdl-host = []
+
+[lints.rust]
+# `acnh_sdl_host`: set only by the player's own staticlib builds (build.rs, `acnh-universal build`,
+# tools/build_ios.sh) through RUSTFLAGS. It links the SDL3 window, loop and pickers (`src/platform/sdl`)
+# to the SDL and `acnh_platform_host_*` symbols the C++ player defines. A cargo feature would be
+# switched on by `--all-features` in the workspace tests, whose binaries do not define them.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(acnh_sdl_host)'] }
 
 [dependencies]
 

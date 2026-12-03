@@ -235,7 +235,7 @@ const _: () = assert!(std::mem::offset_of!(VkMetalSurfaceCreateInfoEXT, p_layer)
 
 // ---- SDL3 functions ---------------------------------------------------------------------------
 
-#[cfg(all(feature = "sdl-host", not(test)))]
+#[cfg(acnh_sdl_host)]
 extern "C" {
     pub fn SDL_GetError() -> *const c_char;
     pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> bool;
@@ -310,8 +310,8 @@ extern "C" {
     );
 }
 
-/// Without the `sdl-host` feature (workspace builds and tests) nothing links SDL: these stand in.
-#[cfg(not(all(feature = "sdl-host", not(test))))]
+/// Without `--cfg acnh_sdl_host` (workspace builds and tests) nothing links SDL: these stand in.
+#[cfg(not(acnh_sdl_host))]
 #[allow(unused_variables, clippy::missing_safety_doc)]
 mod stubs {
     use super::*;
@@ -461,7 +461,7 @@ mod stubs {
     ) {
     }
 }
-#[cfg(not(all(feature = "sdl-host", not(test))))]
+#[cfg(not(acnh_sdl_host))]
 pub use stubs::*;
 
 /// The one `vkCreateMetalSurfaceEXT` the Mac/iPad surface hand-off needs.

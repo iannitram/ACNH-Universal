@@ -60,8 +60,6 @@ fn player(manifest: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
             "--locked",
             "--lib",
             "--no-default-features",
-            "--features",
-            "sdl-host",
             "--manifest-path",
         ])
         .arg(manifest.join("Cargo.toml"))
@@ -74,6 +72,7 @@ fn player(manifest: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
             if profile == "debug" { "dev" } else { &profile },
         ])
         .args(["--jobs", &env::var("NUM_JOBS")?])
+        .env("CARGO_ENCODED_RUSTFLAGS", player_rustflags())
         .env_remove("ACNH_BUILD_PLAYER")
         .status()?;
     if !status.success() {
@@ -121,4 +120,15 @@ fn player(manifest: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
     }
     cfg.build();
     Ok(())
+}
+
+/// The flags this build script's cargo already uses, plus `--cfg acnh_sdl_host` (the 0x1f form).
+#[cfg(feature = "player")]
+fn player_rustflags() -> String {
+    let mut flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    if !flags.is_empty() {
+        flags.push('\x1f');
+    }
+    flags.push_str("--cfg\x1facnh_sdl_host");
+    flags
 }

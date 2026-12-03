@@ -26,6 +26,13 @@ fn new_event() -> SdlEvent {
 /// decorates the window itself).
 #[no_mangle]
 pub extern "C" fn acnh_platform_sdl_start() -> bool {
+    if cfg!(not(acnh_sdl_host)) {
+        eprintln!(
+            "the runtime library was built without --cfg acnh_sdl_host (RUSTFLAGS), so it has no SDL; \
+             build it as the player does (acnh-universal build, tools/build_ios.sh)"
+        );
+        return false;
+    }
     super::set_main_thread();
     #[cfg(target_os = "linux")]
     {

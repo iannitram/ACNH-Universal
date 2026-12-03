@@ -38,7 +38,7 @@ pub use window::{
 
 /// cbindgen:ignore
 #[allow(unused_doc_comments)]
-#[cfg(all(feature = "sdl-host", not(test)))]
+#[cfg(acnh_sdl_host)]
 extern "C" {
     /// `nx::ui::ui_event`: the settings screen and its own input.
     fn acnh_platform_host_ui_event(event: *const c_void);
@@ -68,8 +68,8 @@ extern "C" {
     fn acnh_platform_host_touch_clear();
 }
 
-/// Without the `sdl-host` feature the host callbacks are not linked: these stand in.
-#[cfg(not(all(feature = "sdl-host", not(test))))]
+/// Without `--cfg acnh_sdl_host` the host callbacks are not linked: these stand in.
+#[cfg(not(acnh_sdl_host))]
 #[allow(unused_variables, clippy::missing_safety_doc)]
 mod host_stubs {
     use super::*;
@@ -95,7 +95,7 @@ mod host_stubs {
     #[cfg(target_os = "ios")]
     pub unsafe fn acnh_platform_host_touch_clear() {}
 }
-#[cfg(not(all(feature = "sdl-host", not(test))))]
+#[cfg(not(acnh_sdl_host))]
 use host_stubs::*;
 
 // ---- main-thread work ---------------------------------------------------------------------------
