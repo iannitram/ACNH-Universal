@@ -1,8 +1,9 @@
 //! The SDL hosts' audio stream: an S16, 48 kHz default playback device fed from the queue of
 //! submitted buffers.
 //!
-//! Ported from the `// ---- audio: SDL3 stream ...` block in `platform_sdl_wrapper.cpp` (Windows),
-//! `platform_linux_wrapper.cpp` and `platform_mac_wrapper.cpp` (macOS and iOS). The pure parts (the
+//! Ported from the `// ---- audio: SDL3 stream ...` block in `platform_sdl_wrapper.cpp` (Windows)
+//! and the former Linux, macOS and iOS host wrappers (the C++ hooks now in
+//! `platform_unix_host.cpp`, iOS's remainder in `platform_mac_wrapper.cpp`). The pure parts (the
 //! frame chunk and the ring) carry the same behaviour as `sdl_audio_frame.h` and
 //! `sdl_audio_queue.h`.
 

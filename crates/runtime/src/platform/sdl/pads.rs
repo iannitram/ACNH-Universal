@@ -2,9 +2,10 @@
 //! keyboard through the pure tables in [`super::input`], the mouse and the pad-info cache.
 //!
 //! Ported from `sample_gamepads`, `sample_input`, `controller_name`/`controller_kind`, `rumble`,
-//! `read_pad` and `read_player_pad` in `platform_mac_wrapper.cpp` and
-//! `platform_linux_wrapper.cpp`. The settings screen's and the iPad's tail of the sample stays in
-//! C++ (`acnh_platform_host_input_tail`), as does Windows' own input.
+//! `read_pad` and `read_player_pad` in the former host wrappers; the C++ hooks now live in
+//! `platform_unix_host.cpp` (and `platform_mac_wrapper.cpp` for iOS). The settings screen's and the
+//! iPad's tail of the sample stays in C++ (`acnh_platform_host_input_tail`), as does Windows' own
+//! input.
 
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

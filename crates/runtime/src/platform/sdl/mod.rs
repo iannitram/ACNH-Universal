@@ -1,6 +1,6 @@
 //! The SDL3 window, event loop, pickers and Vulkan surface hand-off, moved from
-//! `runtime/src/platform_sdl_wrapper.cpp`, `platform_linux_wrapper.cpp` and
-//! `platform_mac_wrapper.cpp`.
+//! `runtime/src/platform_sdl_wrapper.cpp` and the former Linux, macOS and iOS host wrappers (the
+//! C++ hooks now in `platform_unix_host.cpp`, iOS's remainder in `platform_mac_wrapper.cpp`).
 //!
 //! The window and its surface are made on the main thread; the game's threads ask for them with
 //! [`run_on_main`] and wait. Input, audio and the settings-screen hooks stay in C++: the loop calls
