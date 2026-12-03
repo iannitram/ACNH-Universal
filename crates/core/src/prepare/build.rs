@@ -1,5 +1,6 @@
 //! The build stage: the runtime player, with the recompiled code in it.
 
+use super::media::ensure_linux_media;
 use super::*;
 
 pub(super) fn find_build_tool(root: &Path, name: &str) -> PathBuf {
@@ -210,6 +211,15 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
         cmake_args.push(format!("-DNX_X86_LEVEL={name}"));
     }
 
+    // A Linux player builds the static libvpx/libvorbis the system lacks instead of quietly
+    // getting NX_NO_VPX/NX_NO_VORBIS (#532). A bare stand-in source without the scripts (the
+    // build tests) has none to build.
+    let media = if req.target == Os::Linux && root.join("tools/build_libvpx.sh").is_file() {
+        Some(ensure_linux_media(root, &logs)?)
+    } else {
+        None
+    };
+
     let env = if cfg!(windows) {
         cmake_args.push("-DCMAKE_C_COMPILER=clang-cl".to_owned());
         cmake_args.push("-DCMAKE_CXX_COMPILER=clang-cl".to_owned());
@@ -239,6 +249,9 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
         "-DNX_RUNTIME_INCLUDE={}",
         runtime_include.display()
     ));
+    if let Some(media) = media {
+        cmake_args.extend(media.cmake_args());
+    }
 
     run_logged(
         stage,

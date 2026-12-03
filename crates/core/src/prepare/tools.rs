@@ -55,6 +55,10 @@ pub(super) const CMAKE: &str = tool_version("CMAKE_VERSION");
 pub(super) const NINJA: &str = tool_version("NINJA_VERSION");
 pub(super) const FFX: &str = tool_version("FFX");
 pub(super) const DLSS: &str = tool_version("DLSS");
+/// The pinned sources of the Linux media libraries Prepare builds when the system has none (#532).
+pub(super) const LIBVPX: &str = tool_version("LIBVPX");
+pub(super) const LIBOGG: &str = tool_version("LIBOGG");
+pub(super) const LIBVORBIS: &str = tool_version("LIBVORBIS");
 /// vcpkg is fetched at this commit, never at whatever `HEAD` is on the day (#328).
 const VCPKG_COMMIT: &str = "e6d62cc9ce8f8d9687df14521118f2ec3c10ee6a";
 /// `<sha256>  <url>` per line: every download Prepare makes must be listed here and match (#328).
@@ -294,7 +298,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
     if !vkh.is_dir() {
         fetch_archive(
             stage,
-            &format!("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"),
+            &format!(
+                "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"
+            ),
             &vkh,
             true,
         )?;
@@ -345,7 +351,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
                 })?;
                 fetch_archive(
                     stage,
-                    &format!("https://builds.dotnet.microsoft.com/dotnet/Sdk/{DOTNET}/dotnet-sdk-{DOTNET}-{rid}.{ext}"),
+                    &format!(
+                        "https://builds.dotnet.microsoft.com/dotnet/Sdk/{DOTNET}/dotnet-sdk-{DOTNET}-{rid}.{ext}"
+                    ),
                     &dn,
                     false,
                 )?;
@@ -425,7 +433,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
 
 pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &Path) -> Result<()> {
     let stage = Stage::Tools;
-    let base = format!("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX");
+    let base = format!(
+        "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX"
+    );
     let nv = format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{DLSS}");
     let mut files = Vec::new();
     for h in [
@@ -487,7 +497,9 @@ pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &P
     if !llvm.join("bin/clang-cl.exe").exists() {
         fetch_archive(
             stage,
-            &format!("https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"),
+            &format!(
+                "https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"
+            ),
             &llvm,
             true,
         )?;
@@ -496,7 +508,9 @@ pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &P
     if !sdl.join("cmake").is_dir() {
         fetch_archive(
             stage,
-            &format!("https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"),
+            &format!(
+                "https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"
+            ),
             &sdl,
             true,
         )?;
@@ -874,7 +888,7 @@ mod tools_cache_tests {
 #[cfg(test)]
 mod download_pin_tests {
     use super::{
-        pinned_sha256, DLSS, DOTNET, DOWNLOAD_PINS, FFX, IMGUI, LLVM, RYUBING, SDL3, VK_HEADERS,
+        DLSS, DOTNET, DOWNLOAD_PINS, FFX, IMGUI, LLVM, RYUBING, SDL3, VK_HEADERS, pinned_sha256,
     };
 
     #[test]
@@ -892,12 +906,20 @@ mod download_pin_tests {
     #[test]
     fn every_download_prepare_builds_has_a_recorded_checksum() {
         let mut urls = vec![
-            format!("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"),
+            format!(
+                "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"
+            ),
             format!("https://github.com/ocornut/imgui/archive/refs/tags/v{IMGUI}.tar.gz"),
             format!("https://codeberg.org/Software_arch/Ryubing/archive/{RYUBING}.tar.gz"),
-            format!("https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"),
-            format!("https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"),
-            format!("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX/api/include/ffx_api.h"),
+            format!(
+                "https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"
+            ),
+            format!(
+                "https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"
+            ),
+            format!(
+                "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX/api/include/ffx_api.h"
+            ),
             format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{DLSS}/LICENSE.txt"),
         ];
         for (rid, ext) in [
