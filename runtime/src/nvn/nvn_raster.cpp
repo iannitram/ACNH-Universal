@@ -69,8 +69,8 @@ float equal_slack_factor() {
 // The colour pass after a pre-pass tests EQUAL (taken as LESS_OR_EQUAL, nvn_pipeline.cpp) against depth another
 // vertex shader wrote: Metal compiles the two apart, and where the colour pass lands a few ulps behind, the pixel
 // keeps the pre-pass's clear (black silhouettes, black/white wedges on slopes). A bias toward the camera of a few
-// units, plus one per unit of slope, covers that; it lets through only what lies within that distance of the
-// surface the pre-pass kept.
+// units covers that; it lets through only what lies within that distance of the surface the pre-pass kept. The
+// game's own polygon offset counts only when its enable bit for the polygon mode is set (nvn_polygon.h, #469).
 // GREATER without depth writes is the same case the other way (DEBUG-2.md #65): the world map's "behind scenery"
 // silhouette draws the player again with GREATER after the G-buffer wrote it with LESS, and must fail where the player
 // is visible. With the two vertex shaders a few ulps apart it passed over the whole player (a flat purple figure, no

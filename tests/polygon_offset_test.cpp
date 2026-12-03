@@ -1,4 +1,5 @@
 // The guest can leave SetPolygonOffsetClamp unchanged while binding different polygon states.
+// From marcantoinewilly/ACNHRecomp df7485df (MIT), https://github.com/marcantoinewilly/ACNHRecomp/commit/df7485df
 #include <cstdio>
 
 #include "nvn_polygon.h"
