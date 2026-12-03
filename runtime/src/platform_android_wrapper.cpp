@@ -2057,7 +2057,11 @@ extern "C" void android_main(android_app* app) {
             unsetenv("NX_HANDHELD");
         else if (!target.docked)
             setenv("NX_HANDHELD", "1", 0);
-        g_started_handheld = getenv("NX_HANDHELD") != nullptr;
+        // Handheld as config_is_handheld (crates/runtime/src/config.rs) reads the variable: a value of "", "false" or
+        // "off" is docked, though the variable exists. Not just whether it exists, or the settings default would
+        // disagree with the mode the game runs in.
+        const char* hv = getenv("NX_HANDHELD");
+        g_started_handheld = hv && hv[0] && hv[0] != '0' && std::strcmp(hv, "false") != 0 && std::strcmp(hv, "off") != 0;
     }
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.
     // Without it the game language, frame generation and the frame rate chosen there were ignored on Android.
