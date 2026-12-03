@@ -31,6 +31,10 @@ mod thermal;
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod unix;
 
+/// Windows plain OS calls (memory, threads, time, files, the data root, process tuning, the DXGI
+/// vblank wait). Only the Windows calls are gated; the pure rules are tested on every host.
+pub mod windows;
+
 /// The Linux and macOS player's `main` and crash handler (only in the SDL-host player build).
 #[cfg(all(acnh_sdl_host, any(target_os = "linux", target_os = "macos")))]
 mod unix_main;
