@@ -18,8 +18,13 @@
 #include <sys/utsname.h>
 #endif
 
+#if !defined(__ANDROID__)
+#include <SDL3/SDL_filesystem.h>
+#endif
+
 #include <nx/runtime.h>
 
+#include "brand.h"
 #include "platform.h"
 
 namespace nx {
@@ -75,7 +80,7 @@ std::string sysctl_string(const char* name) {
 
 std::string system_lines() {
     std::ostringstream s;
-    s << "ACNH Recomp " << NX_VERSION_STRING << "\n";
+    s << NX_PRODUCT_NAME " " << NX_VERSION_STRING << "\n";
 #if defined(__APPLE__)
     uint64_t mem = 0;
     size_t n = sizeof mem;
@@ -99,6 +104,9 @@ std::string system_lines() {
 // A folder on the desktop when there is one, else next to the logs.
 fs::path destination() {
     std::error_code ec;
+#if !defined(__ANDROID__)  // where the system says it is: in another language, moved, or in OneDrive
+    if (const char* d = SDL_GetUserFolder(SDL_FOLDER_DESKTOP); d && *d && fs::is_directory(fs::u8path(d), ec)) return fs::u8path(d);
+#endif
     fs::path desk = fs::u8path(home()) / "Desktop";
     if (!home().empty() && fs::is_directory(desk, ec)) return desk;
     return fs::u8path(log_file_path()).parent_path();

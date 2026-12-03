@@ -560,7 +560,11 @@ pub(crate) fn mod_roots() -> Vec<PathBuf> {
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
-    let dr = data_root();
+    mod_roots_from(&list, &data_root())
+}
+
+/// The mods of `list` (NX_MODS: comma-separated names) installed under `dr`/mods/<name>/romfs, in order.
+pub(crate) fn mod_roots_from(list: &str, dr: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for raw in list.split(',') {
         let name = raw.trim();
@@ -753,8 +757,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-
     thread_local! {
         static TEST_ROOT: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
     }
@@ -786,11 +788,9 @@ mod tests {
         unsafe { acnh_files_set_host(&host) };
     }
 
+    /// The crate-wide test lock: file tests read `NX_MODS` and the `mods.*` config keys through `resolve`.
     fn test_guard() -> std::sync::MutexGuard<'static, ()> {
-        TEST_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        crate::test_lock::lock()
     }
 
     struct TempDir {

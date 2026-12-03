@@ -81,7 +81,7 @@ fn a_complete_toolchain_has_nothing_missing() {
     let base = toolchain_dir("linux-complete");
     let bin = base.join("usr/bin");
     for tool in [
-        "clang", "clang++", "curl", "python3", "cargo", "tar", "zstd", "patchelf",
+        "clang", "clang++", "curl", "python3", "cargo", "tar", "zstd", "patchelf", "patch",
     ] {
         file(&bin.join(tool));
     }
@@ -91,6 +91,30 @@ fn a_complete_toolchain_has_nothing_missing() {
     file(&prefix.join("lib/pkgconfig/vorbis.pc"));
 
     assert_eq!(toolchain_with(Os::Linux, &bin, &[]), Vec::new());
+}
+
+#[test]
+fn linux_names_a_missing_patch_as_required_with_a_steamos_hint() {
+    let base = toolchain_dir("linux-no-patch");
+    let bin = base.join("usr/bin");
+    for tool in [
+        "clang", "clang++", "curl", "python3", "cargo", "tar", "zstd", "patchelf",
+    ] {
+        file(&bin.join(tool));
+    }
+    let prefix = base.join("usr");
+    file(&prefix.join("include/SDL3/SDL.h"));
+    file(&prefix.join("lib/pkgconfig/vpx.pc"));
+    file(&prefix.join("lib/pkgconfig/vorbis.pc"));
+
+    let missing = toolchain_with(Os::Linux, &bin, &[]);
+    let patch = find(&missing, "patch").expect("patch is named");
+    assert!(!patch.warning, "{patch:?}");
+    assert!(patch.install.contains("pacman -S patch"), "{patch:?}");
+
+    // Only Linux runs the shader tool's build with `patch`.
+    assert!(find(&toolchain_with(Os::Mac, &bin, &[]), "patch").is_none());
+    assert!(find(&toolchain_with(Os::Windows, &bin, &[]), "patch").is_none());
 }
 
 /// A fake installed layout: `<base>/app/usr/bin/acnh-app` and the source under

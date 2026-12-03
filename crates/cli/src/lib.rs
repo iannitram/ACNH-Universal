@@ -404,6 +404,11 @@ fn build(options: &Options) -> Result<i32> {
         eprintln!("warning: {warning}");
     }
     println!("built {} for {}", out.display(), target.key());
+    if target == Os::Mac {
+        println!(
+            "The first open of the new app can take a few minutes with no window while macOS checks it; later opens are quick."
+        );
+    }
     // The bare player becomes a self-contained one in the install folder (on the Mac, the
     // one contained app, already in Dropbox), as the launcher's own build does.
     let launcher = prepare::read_settings(&dirs.config.join("launcher.ini"))?;

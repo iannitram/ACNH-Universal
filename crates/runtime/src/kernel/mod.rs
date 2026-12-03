@@ -42,13 +42,13 @@ pub const SFCO: u32 = 0x4F43_4653;
 
 // ---- C-ABI structs -----------------------------------------------------------------------------
 
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AcnhV128 {
     pub u64: [u64; 2],
 }
 
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Debug)]
 pub struct AcnhCpu {
     pub x: [u64; 32],
@@ -85,6 +85,26 @@ impl Default for AcnhCpu {
         }
     }
 }
+
+const _: () = {
+    assert!(std::mem::align_of::<AcnhCpu>() == 16);
+    assert!(std::mem::size_of::<AcnhCpu>() == 832);
+    assert!(std::mem::offset_of!(AcnhCpu, x) == 0);
+    assert!(std::mem::offset_of!(AcnhCpu, v) == 256);
+    assert!(std::mem::offset_of!(AcnhCpu, nf) == 768);
+    assert!(std::mem::offset_of!(AcnhCpu, zf) == 769);
+    assert!(std::mem::offset_of!(AcnhCpu, cf) == 770);
+    assert!(std::mem::offset_of!(AcnhCpu, vf) == 771);
+    assert!(std::mem::offset_of!(AcnhCpu, fpcr) == 776);
+    assert!(std::mem::offset_of!(AcnhCpu, fpsr) == 784);
+    assert!(std::mem::offset_of!(AcnhCpu, tpidr) == 792);
+    assert!(std::mem::offset_of!(AcnhCpu, tpidrro) == 800);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_addr) == 808);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_val) == 816);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_val_hi) == 824);
+    assert!(std::mem::align_of::<AcnhV128>() == 16);
+    assert!(std::mem::size_of::<AcnhV128>() == 16);
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -570,5 +590,31 @@ mod tests {
         let t = KThread::new(0x1235, 2, 0, 0, 0, 0, 0, 0, 0);
         let _guard = KERNEL_LOCK.lock();
         assert!(!block_thread(&t, 10_000_000));
+    }
+
+    #[test]
+    fn guest_thread_context_is_16_byte_aligned() {
+        let t = KThread::new(0x1236, 3, 0, 0, 0, 0, 0, 0, 0);
+        let addr = {
+            let d = t.data.lock().unwrap();
+            &d.ctx as *const AcnhCpu as usize
+        };
+        assert_eq!(
+            addr % 16,
+            0,
+            "guest thread context at {addr:#x} is not 16-byte aligned"
+        );
+    }
+
+    #[test]
+    fn fallback_cpu_is_16_byte_aligned() {
+        // The address alone can land aligned by chance, so check the type too: it fails without the fix.
+        assert_eq!(std::mem::align_of::<AcnhCpu>(), 16);
+        let ptr = acnh_kernel_current_cpu();
+        assert_eq!(
+            ptr as usize % 16,
+            0,
+            "fallback CPU at {ptr:p} is not 16-byte aligned"
+        );
     }
 }

@@ -398,6 +398,7 @@ mod tests {
     #[test]
     fn users_create_find_and_preselected_blob() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         let tmp = TempRoot::new("users");
         std::env::set_var("NX_USER_NAME", "Tester");
         set_test_host(&tmp.str());
@@ -468,12 +469,31 @@ mod tests {
         ));
 
         let mut err = String::new();
-        assert!(acnh_saves_import_save(
-            src_c.as_ptr(),
-            Some(collect_str),
-            (&mut err as *mut String).cast()
-        ));
+        let mut changed = false;
+        // SAFETY: test-only: live locals.
+        assert!(unsafe {
+            acnh_saves_import_save(
+                src_c.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut changed,
+            )
+        });
+        assert!(changed, "the save under the game is the imported one");
         assert!(acnh_saves_has_save());
+        // The current save itself: refused, and nothing changed.
+        let cur_c = CString::new(path_utf8(&device_dir(&path_utf8(&tmp.path)))).unwrap();
+        let mut same = false;
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe {
+            acnh_saves_import_save(
+                cur_c.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut same,
+            )
+        });
+        assert!(!same);
 
         let mut backup_name = String::new();
         acnh_saves_backup_now(
@@ -510,11 +530,17 @@ mod tests {
         ));
 
         let b_c = CString::new(backup_name).unwrap();
-        assert!(acnh_saves_restore_backup(
-            b_c.as_ptr(),
-            Some(collect_str),
-            (&mut err as *mut String).cast()
-        ));
+        let mut restored = false;
+        // SAFETY: test-only: live locals.
+        assert!(unsafe {
+            acnh_saves_restore_backup(
+                b_c.as_ptr(),
+                Some(collect_str),
+                (&mut err as *mut String).cast(),
+                &mut restored,
+            )
+        });
+        assert!(restored);
         assert!(acnh_saves_has_save());
 
         // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.

@@ -150,13 +150,16 @@ if [ ! -f "$TOOLS/zig/zig" ] || [ ! -f "$TOOLS/zig/sizes.txt" ]; then
   cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev fetch-zig aarch64-linux "$TOOLS/zig" --android ||
     { echo "zig could not be downloaded into $TOOLS/zig (no network?): the APK carries it to prepare the game"; exit 1; }
 fi
-if [ ! -f "$TOOLS/shaders/spirv_harness" ]; then
+# Built again when .NET's licence texts are not beside it (one built before they were copied): the APK needs them.
+if [ ! -f "$TOOLS/shaders/spirv_harness" ] || [ ! -s "$TOOLS/shaders/LICENSE-dotnet.txt" ] ||
+   [ ! -s "$TOOLS/shaders/THIRD-PARTY-NOTICES-dotnet.txt" ]; then
   echo "== the shader tool for the phone (acnh-universal dev shader-tool linux-bionic-arm64)"
   if [ "$(uname)" != Linux ] || ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then
     echo "The shader tool the APK carries (spirv_harness, NativeAOT for linux-bionic-arm64) is built with the .NET 10"
     echo "SDK on Linux: not found here ($(uname); dotnet SDKs: $(dotnet --list-sdks 2>/dev/null | cut -d' ' -f1 | tr '\n' ' '))."
     echo "Install it (https://dotnet.microsoft.com/download/dotnet/10.0) and run this again, or put a spirv_harness"
-    echo "built on Linux with acnh-universal dev shader-tool linux-bionic-arm64 <dest> into $TOOLS/shaders/."
+    echo "built on Linux with acnh-universal dev shader-tool linux-bionic-arm64 <dest> into $TOOLS/shaders/, with the two"
+    echo "licence texts it leaves beside it (LICENSE-dotnet.txt, THIRD-PARTY-NOTICES-dotnet.txt)."
     exit 1
   fi
   ANDROID_NDK_ROOT=$NDK PATH="$NDK/toolchains/llvm/prebuilt/$HOST/bin:$PATH" \
@@ -216,6 +219,11 @@ fi
 
 . tools/build_version.sh
 . tools/versions.env # VK_HEADERS: one list of tool versions for CI, Prepare and the scripts (#328)
+# The movies' VP9 decoder, linked in when it was built (CMakeLists.txt, NX_VPX_ANDROID).
+VPX=private/third_party/libvpx-android
+[ -f "$VPX/lib/libvpx.a" ] ||
+  echo "WARNING: no libvpx in $VPX: the game's movies will be BLACK in this app (tools/build_libvpx_android.sh builds it)"
+
 echo "== configure ($BUILD) [version $VNAME ($VCODE)]"
 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_STL=c++_shared \
@@ -259,7 +267,7 @@ javac -nowarn -Xlint:-options -source 8 -target 8 -bootclasspath "$PLATFORM" -cl
 cp $(find "$BUILD/_deps" -name "lib*hook*.so") "$OUT/lib/arm64-v8a/"
 TURNIP=private/third_party/mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so
 [ -f "$TURNIP" ] && cp "$TURNIP" "$OUT/lib/arm64-v8a/" || echo "(no Turnip: tools/build_turnip.sh; the phone's driver is used)"
-# The launcher icons are committed in git (make_icons.sh writes the computers' artwork).
+# The launcher icons are in git; the build does not draw them (that would need Python, M13).
 "$BT/aapt2" compile --dir android/res -o "$OUT/res.zip"
 # VNAME and VCODE come from tools/build_version.sh (sourced before configure so CMake's NX_VERSION_STRING matches).
 echo "APK version $VNAME ($VCODE)"
@@ -276,6 +284,11 @@ mkdir -p "$OUT/assets/licenses" && cp "$BUILD/_deps/mbedtls-src/LICENSE" "$OUT/a
 # without them).
 cp third_party/save-relay/LICENSE "$OUT/assets/licenses/LICENSE-save-relay.txt"
 cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev rust-licenses "$OUT/assets/licenses" || { echo "the Rust crates' licence notices were not made"; exit 1; }
+# libvpx (BSD 3-clause) and its patent grant, when it is linked in
+if [ -f "$VPX/lib/libvpx.a" ]; then
+  cp "$VPX/LICENSE" "$OUT/assets/licenses/LICENSE-libvpx.txt"
+  cp "$VPX/PATENTS" "$OUT/assets/licenses/PATENTS-libvpx.txt"
+fi
 # Capstone (BSD 3-clause, LLVM's licence for its tables) and tmouh's SpeedFix (CC BY-NC 4.0: its attribution) are built
 # into libacnh_prepare.so (the recompiler): their notices
 cp third_party/capstone/LICENSE.TXT "$OUT/assets/licenses/LICENSE-capstone.txt"
@@ -286,11 +299,37 @@ if [ "${PHONE_PREPARE:-1}" = 1 ]; then
   cp "$TOOLS/zig/LICENSE" "$OUT/assets/licenses/LICENSE-zig.txt"
   cp "$TOOLS/zig-lib.zip" "$OUT/assets/zig-lib.zip"
 fi
+# The fonts built into libacnh.so (the menus'): their licences ask for their text in the package
+cp assets/fonts/*.txt "$OUT/assets/licenses/"
+# This project's and SuperMarioWonderRecomp's; the shader tool's (and a part of libacnh.so); what is linked into
+# libacnh.so (Dear ImGui, when it is, and zstd); libadrenotools' and its linkernsbypass'; the NDK's (libc++_shared.so)
+cp LICENSE "$OUT/assets/licenses/LICENSE.txt"
+cp third_party/licenses/*.txt "$OUT/assets/licenses/"
+IMGUI=private/third_party/imgui
+[ ! -f "$IMGUI/imgui.cpp" ] || cp "$IMGUI/LICENSE.txt" "$OUT/assets/licenses/LICENSE-imgui.txt"
+cp "$BUILD/_deps/zstd-src/LICENSE" "$OUT/assets/licenses/LICENSE-zstd.txt"
+cp "$BUILD/_deps/adrenotools-src/LICENSE" "$OUT/assets/licenses/LICENSE-adrenotools.txt"
+cp "$BUILD/_deps/adrenotools-src/lib/linkernsbypass/LICENSE" "$OUT/assets/licenses/LICENSE-linkernsbypass.txt"
+cp "$NDK/NOTICE.toolchain" "$OUT/assets/licenses/NOTICE-ndk-toolchain.txt"
+# .NET's, from the runtime package the shader tool was built with (acnh-universal dev shader-tool leaves them beside it)
+for f in LICENSE-dotnet.txt THIRD-PARTY-NOTICES-dotnet.txt; do
+  [ -s "$TOOLS/shaders/$f" ] && cp "$TOOLS/shaders/$f" "$OUT/assets/licenses/" ||
+    { echo "ERROR: no $f beside the shader tool in $TOOLS/shaders"; exit 1; }
+done
+# Turnip: Mesa's own licence documents, of the release the driver says it is (no list of what each of its files has)
+if [ -f "$OUT/lib/arm64-v8a/libvulkan_freedreno.so" ]; then
+  MESA_VER=$(sed -n 's/^TAG=mesa-//p' tools/build_turnip.sh)
+  grep -aqF "Mesa $MESA_VER " "$TURNIP" && [ -f "third_party/licenses/mesa-$MESA_VER/license.rst" ] ||
+    { echo "ERROR: no licence documents of this Turnip's Mesa: put docs/license.rst and licenses/ of the release it was"
+      echo "built from in third_party/licenses/mesa-<version> (tools/build_turnip.sh: $MESA_VER)"; exit 1; }
+  cp -r "third_party/licenses/mesa-$MESA_VER" "$OUT/assets/licenses/mesa"
+fi
 (cd "$OUT" && zip -q -r base.apk lib classes.dex && zip -q -r -0 base.apk assets)
 "$BT/zipalign" -f -P 16 4 "$OUT/base.apk" "$OUT/aligned.apk"
 ACNH_KEY_PASS=$KEY_PASS "$BT/apksigner" sign --ks "$KEY" --ks-key-alias "$KEY_ALIAS" --ks-pass env:ACNH_KEY_PASS \
   --out "$OUT/$GAME.apk" "$OUT/aligned.apk"
 ls -la "$OUT/$GAME.apk"
+[ -f "$VPX/lib/libvpx.a" ] || echo "WARNING: built without libvpx: the game's movies are BLACK (tools/build_libvpx_android.sh)"
 
 if [ $INSTALL = 1 ]; then
   echo "== install"
