@@ -295,7 +295,7 @@ void write_back_before_read(const uint8_t* p, uint64_t size, const char* why) {
     retire_through(serial);
 }
 
-// The game's CPU about to read guest bytes a late write-back fills (the JPEG encoder's pixels, hle_jpeg.cpp): those
+// The game's CPU about to read guest bytes a late write-back fills (the JPEG encoder's pixels, services/mod.rs): those
 // submits are retired now, under the GPU lock (as the replay thread retires them), so the bytes are in guest memory.
 // The submits must have been replayed already (wait_submits_so_far, worker_finish). True when it waited.
 bool cpu_read_after_write_backs(const uint8_t* p, uint64_t size) {

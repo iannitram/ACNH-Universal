@@ -1,6 +1,6 @@
 // Windows host (x86-64): memory (VirtualAlloc at fixed addresses), Win32 threads, high-resolution sleeps, files with
 // UTF-8 paths, the crash handler, hardware watchpoints (NX_WATCH) and main(). The window, input (every controller SDL
-// knows), audio, the settings screen and the event loop are platform_sdl.cpp's.
+// knows), audio, the settings screen and the event loop are platform_sdl_wrapper.cpp's.
 //
 // main() starts the game (nx::boot) on its own thread with a 64 MiB stack and then
 // runs the SDL event loop.
@@ -142,7 +142,7 @@ uint64_t wait_vblank() {
             if (found) {
                 if (output) {
                     output->Release();
-                    display_changed();  // seen here first: what was measured is another monitor's (hle_vi.cpp)
+                    display_changed();  // seen here first: what was measured is another monitor's (services/mod.rs)
                     generation = display_generation();
                 }
                 output = found, monitor = m;
@@ -344,9 +344,9 @@ int main() {
     SDL_RegisterApp(cls.c_str(), 0, nullptr);
     if (!nx::plat::sdl_start()) return 1;
 
-    nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memguard_win.cpp)
+    nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine (memory.rs)
 #ifdef NX_GAME_DYNAMIC
-    if (!nx::plat::load_game_or_explain()) return 1;  // game_folder.cpp
+    if (!nx::plat::load_game_or_explain()) return 1;  // files/mod.rs
 #endif
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps the event

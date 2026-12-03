@@ -19,7 +19,7 @@ struct ConfigEntry {
 };
 
 void config_load();                    // reads <data root>/config.ini (once; later calls re-read)
-void mods_fetch();  // mod_fetch.cpp: copy bundled SpeedFix parameters after opt-in
+void mods_fetch();  // files/mod.rs: copy bundled SpeedFix parameters after opt-in
 void config_apply();                   // settings -> NX_* environment defaults (call once, early in startup)
 bool config_save();                    // writes the file back
 std::string config_get(const std::string& key, const std::string& fallback = "");

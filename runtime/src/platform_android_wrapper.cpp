@@ -2,7 +2,7 @@
 // Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
-//   <files>/analysis/{main,sdk}.bin   module images (tools/nso2bin.py)
+//   <files>/analysis/{main,sdk}.bin   module images (nso2bin.rs)
 //   <files>/extract/romfs/...         the RomFS
 //   <files>/user/...                  saves
 //   <files>/config.txt                optional: resolution=WxH
@@ -764,7 +764,7 @@ void* create_window() {
 void release_window(void* w) { ANativeWindow_release(static_cast<ANativeWindow*>(w)); }
 // The window is shown from the start here (the launcher's hand-over, NX_WINDOW_RECT, is Windows only).
 void picture_shown() { driver_trial_picture(); }
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
+uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/mod.rs keeps its timed tick
 uint64_t display_generation() { return 0; }
 
 uint64_t window_generation() { return g_window_gen; }
@@ -1197,7 +1197,7 @@ std::atomic<int> g_refresh_hz{60};
 
 void show_fatal(const char*) {}  // the app's own screens explain (Home.java reads nx.log's FATAL line)
 void set_master_volume(float) {}
-// controller_name, controller_kind: platform_android_input.cpp (the controllers set_gamepads gets)
+// controller_name, controller_kind: platform_android_input_wrapper.cpp (the controllers set_gamepads gets)
 // rumble: platform_android_rumble.cpp
 // The folder picker and "open folder" (the settings screen's Saves page) are android/java Picker: NativeActivity gets
 // no activity results, so each request's answer comes back through a file of its own in the app's own folder,
@@ -1406,7 +1406,7 @@ void keep_signal_handlers() {
 }
 
 void crash(int sig, siginfo_t* info, void* uc) {
-    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
+    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // memory.rs
     nx::log("CRASH: signal %d, fault address %p", sig, info->si_addr);
     if (nx::self_thread()) {
         nx::CPU& c = nx::current_cpu();
@@ -1865,7 +1865,7 @@ extern "C" void android_main(android_app* app) {
             if (ours && eq != std::string::npos)
                 setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 0);
         }
-        // NX_HANDHELD=0 in config.txt (the launcher's TV mode): docked, 1080p. svc_am.cpp tests only whether the variable
+        // NX_HANDHELD=0 in config.txt (the launcher's TV mode): docked, 1080p. services/am_set.rs tests only whether the variable
         // exists, so "0" must remove it.
         if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
             unsetenv("NX_HANDHELD");
@@ -1887,7 +1887,7 @@ extern "C" void android_main(android_app* app) {
     }
     start_memory_guard();
     gpu_turbo();
-    thermal_start();  // thermal.cpp: the thermal mode, and the clock caps on a rooted phone (NX_ROOT_CLOCKS=1)
+    thermal_start();  // platform/thermal.rs: the thermal mode, and the clock caps on a rooted phone (NX_ROOT_CLOCKS=1)
     app->onAppCmd = on_cmd;
     app->onInputEvent = on_input;
     // NX_SHOW_WHEN_LOCKED=1 (unattended test runs, tools/wonder_phone_course.sh): shown over the lock screen and turning

@@ -2,7 +2,7 @@
 // Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
-//   <files>/analysis/{main,sdk}.bin   module images (tools/nso2bin.py)
+//   <files>/analysis/{main,sdk}.bin   module images (nso2bin.rs)
 //   <files>/extract/romfs/...         the RomFS
 //   <files>/user/...                  saves
 //   <files>/config.txt                optional: resolution=WxH
@@ -47,7 +47,7 @@
 #include "platform.h"
 #include "platform_android.h"
 
-// Android audio out: AAudio (split from platform_android.cpp).
+// Android audio out: AAudio (split from platform_android_wrapper.cpp).
 namespace nx::plat {
 
 // ---- audio: AAudio (callback pulls from a queue of submitted buffers) ------------------------------------------

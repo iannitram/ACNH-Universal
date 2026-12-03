@@ -1,4 +1,4 @@
-// The SDL3 half of the PC hosts (platform_sdl.cpp), used by platform_win.cpp: the window and
+// The SDL3 half of the PC hosts (platform_sdl_wrapper.cpp), used by platform_win_wrapper.cpp: the window and
 // its Vulkan surface, input, audio, the settings screen's hooks and the main thread's event loop.
 #pragma once
 

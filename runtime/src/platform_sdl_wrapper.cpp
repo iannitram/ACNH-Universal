@@ -1,6 +1,6 @@
 // The SDL3 half of the PC hosts (Linux, Windows): the game window with an SDL-made Vulkan surface, every gamepad SDL
 // knows + keyboard + mouse, SDL3 audio, the settings screen's hooks (fullscreen, volume, controller, pickers) and the
-// main thread's event loop. platform_win.cpp adds memory, threads, time, files, the crash
+// main thread's event loop. platform_win_wrapper.cpp adds memory, threads, time, files, the crash
 // handler and main(), which calls sdl_start() and then sdl_main_loop() (platform_sdl.h).
 //
 // Anything that touches the window (creating it, its Vulkan surface) is done on the main thread; the game's threads
@@ -51,7 +51,7 @@
 
 namespace nx {
 void olsc_backup_on_exit();  // hle_olsc.cpp
-void game_clock_save();     // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();     // time.rs: a faster clock's gained time into config.ini
 }
 
 namespace nx::plat {
@@ -123,7 +123,7 @@ void* create_window() {
         int w = 1280, h = 720;
         std::string r = setting("resolution");
         if (!r.empty()) std::sscanf(r.c_str(), "%dx%d", &w, &h);
-        // NX_WINDOW_RECT=x,y,w,h[,max]: the launcher's window, which this one replaces in place (launcher/pipeline.cpp).
+        // NX_WINDOW_RECT=x,y,w,h[,max]: the launcher's window, which this one replaces in place (recipe.rs).
         int x = int(SDL_WINDOWPOS_CENTERED), y = int(SDL_WINDOWPOS_CENTERED);
         bool maximized = false;
         g_held_back = false;
@@ -220,7 +220,8 @@ const InputOptions& input_options() {
     if (uint64_t g = nx::config_generation(); g != gen) {
         gen = g;
         // "auto" (the default): confirm on the bottom face button unless the pad is Nintendo's own (controller_kind);
-        // see platform_android_input.cpp's xbox_layout. Resolved where the buttons are read (the pad can change).
+        // see platform_android_input_wrapper.cpp's xbox_layout.
+        // Resolved where the buttons are read (the pad can change).
         const std::string layout = nx::config_get("input.layout", "auto");
         o.layout_auto = layout != "xbox" && layout != "console";
         o.xbox_layout = layout == "xbox";

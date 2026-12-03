@@ -1,4 +1,4 @@
-// The kernel's own state, shared by kernel.cpp (handles, threads, waits, svc dispatch) and kernel_watch.cpp (hang
+// The kernel's own state, shared by kernel/mod.rs (handles, threads, waits, svc dispatch) and kernel/diag.rs (hang
 // report, stall sampler, backtraces). Not for the rest of the runtime: kernel.h is the interface.
 #pragma once
 

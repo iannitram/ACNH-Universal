@@ -1,5 +1,5 @@
-// What the log and the Online page say about an online visit that failed (hle_hostnet.cpp, hle_net.cpp). Players post
-// their logs: no whole address goes in, nor anything of a datagram but the counts.
+// What the log and the Online page say about an online visit that failed (hle_hostnet.cpp, services/net.rs).
+// Players post their logs: no whole address goes in, nor anything of a datagram but the counts.
 #pragma once
 
 #include <algorithm>
@@ -390,6 +390,6 @@ inline OnlineProblem online_problem(const std::string& code) {
     return OnlineProblem::Other;
 }
 
-std::string online_last_error();  // hle_net.cpp: the last code the game showed while online, "" without one
+std::string online_last_error();  // services/net.rs: the last code the game showed while online, "" without one
 
 }  // namespace nx

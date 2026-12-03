@@ -1,4 +1,4 @@
-// The launcher's texts (launcher/pages.cpp, files.cpp), included by i18n.cpp inside its anonymous namespace. Same
+// The launcher's texts (app/src/vm/), included by i18n.cpp inside its anonymous namespace. Same
 // rules as the settings screen's tables: one table per language, a missing key falls back to English. The launcher
 // also uses some of the settings screen's keys (common.*, game.language, video.*).
 

@@ -92,7 +92,7 @@ void cpu_profile_register(const char* name);  // cpu_profile.cpp
 
 namespace nx {
 void olsc_backup_on_exit();  // hle_olsc.cpp
-void game_clock_save();     // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();     // time.rs: a faster clock's gained time into config.ini
 }
 
 namespace nx::plat {
@@ -345,7 +345,7 @@ void* create_window() {
 void release_window(void*) {}
 // The window is shown from the start here (the launcher's hand-over, NX_WINDOW_RECT, is Windows only).
 void picture_shown() {}
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
+uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/mod.rs keeps its timed tick
 uint64_t display_generation() { return 0; }
 uint64_t window_generation() { return 1; }
 uint64_t window_shown_count() { return g_shown_count; }
@@ -449,7 +449,7 @@ static void cache_pad_info(SDL_Gamepad* pad) {
     g_pad_info_set = true;
 }
 
-// ---- several controllers, one per player (hle_hid.cpp reads players 2.. through read_player_pad) ---------------
+// ---- several controllers, one per player (input/ reads players 2.. through read_player_pad) ---------------
 
 namespace {
 SDL_Gamepad* g_pads[kMaxPlayers] = {};  // the controller that holds each player
@@ -588,7 +588,7 @@ static void sample_input() {
     PadState& p = players[0];  // player 1: its controller, the keyboard and the settings screen
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
-    // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
+    // The keys also go to the game as a USB keyboard (input/). While its text entry takes them, they type and
     // only the arrows, Enter and Backspace stay on the pad (cursor, confirm, delete); otherwise they drive the pad, a
     // button with a key that types only once it cannot be a first letter typed there (pad_keys.h).
     uint8_t usb[32] = {};
@@ -1123,7 +1123,7 @@ static void relay_terminate() {}
 namespace {
 
 void crash_handler(int sig, siginfo_t* info, void* uc) {
-    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
+    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // memory.rs
     const auto* m = static_cast<ucontext_t*>(uc)->uc_mcontext;
     Dl_info d{};
     uint64_t pc = m->__ss.__pc;
@@ -1247,7 +1247,7 @@ int main(int argc, char** argv) {
 
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
 #ifdef NX_GAME_DYNAMIC
-    if (!nx::plat::load_game_or_explain()) return 1;  // game_folder.cpp
+    if (!nx::plat::load_game_or_explain()) return 1;  // files/mod.rs
 #endif
     thread_cpu_watch();              // NX_THREAD_CPU
 

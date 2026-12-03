@@ -8,7 +8,7 @@
 // NookKit hooks the game's loaders (MessageFile::findText, BcsvMgr::loadResource, FileCache::insert), at addresses
 // known for 3.0.3 only. Here nothing of the game is hooked and no file is written: when the RomFS mounts, each file a
 // patch touches is rebuilt in memory from the game's own (or a LayeredFS mod's) and served instead as a virtual file
-// (hle_fs.cpp), on every version of the game. The game sizes the buffers of these files from
+// (files/mod.rs), on every version of the game. The game sizes the buffers of these files from
 // System/Resource/ResourceSizeTable.srsizetable (a few hundred bytes to spare), so the entry of a file that grew is
 // raised the same way, in memory.
 //
@@ -591,7 +591,7 @@ bool sarc_files(const std::string& d, std::vector<SarcFile>& out, size_t& data_o
 }
 
 // The archive with some files' contents replaced; files keep their order and the original's alignment
-// (tools/msg_rewrap.py, sarc_replace).
+// (msg.rs, sarc_replace).
 std::string sarc_replace(const std::string& d, const std::vector<SarcFile>& files, size_t data_off,
                          const std::map<std::string, std::string>& repl) {
     size_t align = 0x2000;

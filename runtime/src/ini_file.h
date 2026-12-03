@@ -1,4 +1,4 @@
-// Reading a settings file that is going to be written back (config.cpp, the launcher's Ini, mod_manager.cpp): one that
+// Reading a settings file that is going to be written back (config.rs, the launcher's Ini, mod_manager.cpp): one that
 // is there but can't be read isn't an empty one. Writing that back would lose the player's other settings.
 #pragma once
 

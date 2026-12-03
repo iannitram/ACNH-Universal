@@ -1,4 +1,4 @@
-// A finger's touches on their way to the game's touch screen (hle_hid.cpp; Android). The game samples its screen once a
+// A finger's touches on their way to the game's touch screen (input/; Android). The game samples its screen once a
 // frame and fingers come and go faster: what begins, ends and cancels a touch waits here, and each sample takes one in
 // order. Only moves merge. One touch at a time: each ends, or is cancelled, before the next begins.
 // What waits gets old when the game stops sampling (a stall): it would press what is on the screen by then. A touch

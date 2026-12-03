@@ -97,7 +97,7 @@ HdrOutput hdr_requested();  // nvn_present.cpp: the setting, read once (a restar
 void hdr_unavailable();      // nvn_present.cpp: the surface offers no HDR format: HDR off for the session
 // nvn_screenshot.cpp: F12 asks for the next presented frame (HDR PNG with an HDR swapchain); the present records it
 void screenshot_request(const std::string& stem = std::string());  // stem: the PNG's name, empty for acnh_<time>
-void album_capture(uint64_t texture, const std::string& stem);      // the camera's photo texture (hle_album.cpp)
+void album_capture(uint64_t texture, const std::string& stem);      // the camera's photo texture (services/mod.rs)
 void screenshot_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D extent);
 extern HdrOutput g_hdr;     // the swapchain's: what the surface gave (make_surface)
 // nvn_present.cpp: the window texture drawn into the swapchain (rotated, fit, alpha 1) instead of blitted.

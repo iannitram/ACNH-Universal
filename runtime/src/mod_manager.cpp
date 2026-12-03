@@ -340,7 +340,7 @@ bool ends_with_zip(const std::string& s) {
     return s.size() >= 4 && lower(s.substr(s.size() - 4)) == ".zip";
 }
 
-// ---- zip (slim copy of saves.cpp helpers; launcher-safe) --------------------
+// ---- zip (slim copy of saves/mod.rs helpers; launcher-safe) --------------------
 
 uint16_t rd16(const unsigned char* p) { return uint16_t(p[0] | p[1] << 8); }
 uint32_t rd32(const unsigned char* p) { return uint32_t(p[0] | p[1] << 8 | p[2] << 16) | uint32_t(p[3]) << 24; }

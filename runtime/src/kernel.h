@@ -1,4 +1,4 @@
-// Kernel objects shared by kernel.cpp and ipc.cpp.
+// Kernel objects shared by kernel/mod.rs and kernel/ipc.rs.
 #pragma once
 
 #include <atomic>
@@ -27,7 +27,7 @@ struct KThread : KObject {
     int64_t host_tid = 0;
     uint64_t last_yield = 0;  // svcSleepThread(0) back-off
     uint32_t yields = 0;
-    uint64_t yb_run = 0;  // yield back-off (crates/runtime/src/kernel.rs): start of the current run of yields, 0 = none
+    uint64_t yb_run = 0;  // yield back-off (kernel/mod.rs): start of the current run of yields, 0 = none
     uint64_t yb_regs[10] = {};  // x19..x28 at the run's last progress
     uint64_t last_tick_call = 0;  // nn::os::GetSystemTick back-off
     uint32_t tick_spins = 0;
@@ -69,7 +69,7 @@ KThread* self_thread();
 void backtrace(CPU& c);
 uint64_t heap_size();  // svcSetHeapSize's current size
 
-// svc_process.cpp
+// services/process.rs
 uint64_t get_info(uint32_t type, uint32_t handle, uint64_t sub, uint32_t& rc);
 uint32_t set_thread_core_mask(uint32_t handle, int32_t ideal, uint64_t mask);
 uint32_t map_transfer_memory(uint32_t handle, uint64_t addr, uint64_t size);
@@ -78,7 +78,7 @@ uint32_t unmap_transfer_memory(uint32_t handle, uint64_t addr, uint64_t size);
 void set_tls_template(uint64_t start, uint64_t end);
 void init_tls_block(uint64_t block);
 
-// ipc.cpp
+// kernel/ipc.rs
 uint32_t ipc_connect(const char* port, uint64_t* out_handle);
 uint32_t ipc_request(CPU& c, uint32_t handle, uint64_t buf, uint64_t size);
 uint32_t map_shared_memory(KSharedMemory& s, uint64_t addr, uint64_t size);

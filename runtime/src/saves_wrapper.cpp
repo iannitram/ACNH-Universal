@@ -1,5 +1,5 @@
 // Thin C++ wrapper forwarding nx::saves::*, nx::user_*, and acc:u0/acc:u1
-// to the Rust implementation in crates/runtime/src/saves.rs.
+// to the Rust implementation in saves/mod.rs.
 #include "saves.h"
 #include "users.h"
 

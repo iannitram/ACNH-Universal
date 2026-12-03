@@ -1,5 +1,5 @@
 // F12: the presented frame (before the settings screen is drawn over it) to <data root>/screenshots/acnh_<time>.png.
-// The phone camera (hle_album.cpp): the texture the game drew the photo into, read back the same way, to <stem>.png.
+// The phone camera (services/mod.rs): the texture the game drew the photo into, read back the same way, to <stem>.png.
 // With an HDR swapchain the PNG is HDR: 16 bits a channel, BT.2020 primaries, PQ, and the cICP chunk saying so (9, 16,
 // 0, 1), which Chrome and Discord show in HDR. scRGB (RGBA16F, linear BT.709, 1 = 80 nits) is converted; HDR10
 // (A2B10G10R10, already BT.2020 PQ) is widened. An SDR swapchain gives an 8-bit sRGB PNG. Compressed with zlib when

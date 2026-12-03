@@ -225,7 +225,7 @@ bool read_whole(const std::string& path, std::string& out) {
     return ok;
 }
 
-// spirv.pak (tools/pack_spirv.py): the spirv folder's .spv files in one file, opened once. On Android the game folder
+// spirv.pak (pack.rs): the spirv folder's .spv files in one file, opened once. On Android the game folder
 // is on shared storage (FUSE), where opening each of ~9,000 small files took milliseconds: shaders met for the first
 // time while playing stalled the replay. Header "SPK1", the count, then per file 16 bytes of hash, its offset and
 // size (u64 each), then the data. A .spv missing from it is read from the folder. The folder's results.tsv is in it

@@ -38,8 +38,8 @@ bool frame_profile_on();
 void cpu_profile_register(const char* name);  // cpu_profile.cpp (NX_CPU_PROFILE; not on Android or Windows)
 void svc_frame_take(uint64_t& total, uint64_t& top_ns, uint32_t& top_imm, uint64_t& top_pc);
 uint64_t display_period_ns();
-uint64_t tick_period_ns();               // the display's measured 60 Hz tick (hle_vi.cpp)
-void set_present_interval(int interval);  // for vblank_hold (hle_vi.cpp)
+uint64_t tick_period_ns();               // the display's measured 60 Hz tick (services/mod.rs)
+void set_present_interval(int interval);  // for vblank_hold (services/mod.rs)
 void kernel_counters(uint64_t& tick_calls, uint64_t& yield_calls, uint64_t& yield_naps, uint64_t& sleep_calls);  // kernel_wrapper.cpp
 }
 namespace nx::nvn {
@@ -169,7 +169,7 @@ void SyncWait(CPU& c) {
 void QueueInitialize(CPU& c) { c.x[0] = 1; }  // NVNboolean (NVNqueue*, const NVNqueueBuilder*)
 void QueueFinalize(CPU&) {}
 void QueueSubmitCommands(CPU& c) {  // (NVNqueue*, int count, const NVNcommandHandle*)
-    plat::perf_hint_thread();  // this thread replays: part of every frame (perf_hint.cpp)
+    plat::perf_hint_thread();  // this thread replays: part of every frame (platform/perf_hint.rs)
     {   // NX_TRACE_SUBMITS=<presented frame>: the next 60 submits, with their queue, thread and handles
         static const char* e = std::getenv("NX_TRACE_SUBMITS");
         static const uint64_t from = e ? std::strtoull(e, nullptr, 10) : 0;
@@ -585,7 +585,8 @@ void pace_present(int interval) {
     static uint64_t next = 0;
     if (off || interval <= 0) return;
     if (g_frame < fast_until) interval = 1;
-    set_present_interval(interval);  // also when paced by vsync: vblank_hold (hle_vi.cpp) holds each image this long
+    // also when paced by vsync: vblank_hold (services/mod.rs) holds each image this long
+    set_present_interval(interval);
     uint64_t now = plat::monotonic_ns();
     if (present_vsync_paced()) {
         const uint64_t at = vsync_frame_cap(now, uint64_t(interval) * tick_period_ns());
@@ -602,7 +603,7 @@ void pace_present(int interval) {
 }
 
 void QueuePresentTexture(CPU& c) {
-    // The frame's work, from the end of the last present's pacing to now (perf_hint.cpp: ADPF on Android).
+    // The frame's work, from the end of the last present's pacing to now (platform/perf_hint.rs: ADPF on Android).
     static uint64_t work_from = 0;
     uint64_t t_in = plat::monotonic_ns();
     static uint64_t last_in = 0, prev_in_present = 0;
@@ -626,7 +627,7 @@ void QueuePresentTexture(CPU& c) {
         cpu_from = cpu;
     }
     if (auto* w = get<Window>(c.x[1])) {
-        plat::frame_period(int64_t(std::max(w->interval, 1)) * int64_t(tick_period_ns()));  // thermal.cpp, ADPF
+        plat::frame_period(int64_t(std::max(w->interval, 1)) * int64_t(tick_period_ns()));  // platform/thermal.rs, ADPF
         // At most two presents queued: the game runs at most two frames ahead of the replay.
         static uint64_t queued[2] = {};
         static int next_slot = 0;
