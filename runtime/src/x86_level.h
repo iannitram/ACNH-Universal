@@ -2,7 +2,7 @@
 // library: x86-64-v3 (AVX2, FMA, BMI1/2, F16C, LZCNT, MOVBE: Intel Haswell, AMD Zen and newer) where the CPU has it,
 // x86-64-v2 (SSE4.2, SSSE3, POPCNT, CX16: Intel Nehalem, AMD Bulldozer and newer, the Ivy Bridge of ACNHRecomp #46)
 // otherwise. Header only, read with cpuid: the launcher (level_rule.rs), the preparation (gamelib.cpp), the player
-// (files/mod.rs, cpu_guard.cpp). Every function is static: an inline one is a single copy for the whole program,
+// (files/ffi_extra.rs, cpu_guard.cpp). Every function is static: an inline one is a single copy for the whole program,
 // and the linker may keep the one of a file built for x86-64-v3, which cpu_guard.cpp would then run on any CPU.
 #pragma once
 

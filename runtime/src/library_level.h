@@ -1,5 +1,5 @@
 // The x86-64 level of a game library, from the files beside it (game/<platform>/, written by gamelib.cpp): the one
-// rule the launcher (level_rule.rs), the preparation (gamelib.cpp) and the player (files/mod.rs) share.
+// rule the launcher (level_rule.rs), the preparation (gamelib.cpp) and the player (files/ffi_extra.rs) share.
 #pragma once
 
 #include <filesystem>

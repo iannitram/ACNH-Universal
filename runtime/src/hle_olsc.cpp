@@ -103,7 +103,7 @@ void save_state(const State& s) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
     fs::path tmp = p;
-    tmp += ".new";  // not ".tmp": saves/mod.rs deletes those there as abandoned backups
+    tmp += ".new";  // not ".tmp": saves/backup.rs deletes those there as abandoned backups
     {
         std::ofstream out(tmp, std::ios::trunc);
         out << "setting=" << s.setting << "\ncustom=" << s.custom << "\nbackup=" << s.backup << "\ntime=" << s.time

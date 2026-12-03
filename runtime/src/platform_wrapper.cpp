@@ -1,5 +1,5 @@
 // Thin C++ wrapper forwarding thermal, performance hints, window/picker state, volume, and
-// platform helpers to platform/mod.rs (`acnh_platform_*`).
+// platform helpers to platform/ (mod.rs, thermal.rs, perf_hint.rs, sdl/) (`acnh_platform_*`).
 #include "platform.h"
 
 #include <algorithm>

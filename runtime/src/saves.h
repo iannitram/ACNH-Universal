@@ -1,4 +1,5 @@
-// Save data management for the settings screen: the device save (ACNH keeps one island per console, see files/mod.rs),
+// Save data management for the settings screen: the device save (ACNH keeps one island per
+// console, see crates/core/src/saves.rs),
 // finding the saves of emulators on this computer and of Switch backup tools (JKSV, Checkpoint) on a mounted SD card,
 // importing and exporting them, and timestamped backups. Paths are UTF-8. Nothing here throws.
 //

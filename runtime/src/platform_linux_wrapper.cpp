@@ -687,7 +687,7 @@ int main(int argc, char** argv) {
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
 
 #ifdef NX_GAME_DYNAMIC
-    if (!nx::plat::load_game_or_explain()) return 1;  // files/mod.rs
+    if (!nx::plat::load_game_or_explain()) return 1;  // files_wrapper.cpp
 #endif
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps the event

@@ -35,7 +35,8 @@ namespace nx::plat {
 void set_window_icon(SDL_Window* window);  // app_icon.cpp (computers)
 
 #ifdef NX_GAME_DYNAMIC
-// ---- the game's code from the game folder (files/mod.rs on desktop, platform_android_wrapper.cpp on Android) ----
+// ---- the game's code from the game folder (files_wrapper.cpp on desktop,
+//      platform_android_wrapper.cpp on Android) ----
 const nx::ModuleInfo* game_module(const char* name);
 [[noreturn]] void game_longjmp(uint64_t buf, uint64_t val);
 #ifndef __ANDROID__

@@ -686,7 +686,7 @@ elseif(IOS)
         "-framework CoreFoundation" "-framework Foundation" "-framework UIKit" "-framework IOSurface"
         "-framework CoreVideo" "-framework GameController" "-framework AVFoundation"
         "-framework Security")  # Security: the Keychain holds the save sync app password (crates/runtime, relay_ios.rs)
-    # iOS code signing refuses to load a library copied into Documents (files/mod.rs): the game's
+    # iOS code signing refuses to load a library copied into Documents: the game's
     # code is linked in, as the macOS default.
     target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_LIBS})
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
