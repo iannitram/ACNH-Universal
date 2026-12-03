@@ -105,7 +105,6 @@ static void test_nso() {
     CHECK(nso_to_flat(nn, img).error == NsoError::NotNso);
     CHECK(nso_to_flat(Bytes(nso.begin(), nso.begin() + 0x80), img).error == NsoError::NotNso);
 }
-}
 
 static void test_good_and_versions() {
     // Parent folder, names in other cases (ExeFS/, RomFS/).
@@ -715,7 +714,6 @@ static void test_spirv_pak() {
     }
     CHECK(got.size() == 5 && got["results.tsv"] == want["results.tsv"] && got["0123456789abcdef"] == want["0123456789abcdef.spv"]);
     CHECK(got["dead"].empty() && got["Beef"] == want["Beef.spv"] && got["00ff"] == want["00ff.spv"]);
-}
 }
 
 int main(int argc, char** argv) {
