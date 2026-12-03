@@ -23,6 +23,16 @@ pub struct SdlGamepad {
     _private: [u8; 0],
 }
 
+/// `SDL_AudioStream` (`SDL_audio.h`): opaque here.
+#[repr(C)]
+pub struct SdlAudioStream {
+    _private: [u8; 0],
+}
+
+/// `SDL_AudioStreamCallback` (`SDL_audio.h`): called on the audio thread for more data.
+pub type SdlAudioStreamCallback =
+    extern "C" fn(*mut c_void, *mut SdlAudioStream, additional: i32, total: i32);
+
 /// `SDL_GUID` (`SDL_guid.h`): a 128-bit input-device id.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -48,6 +58,9 @@ unsafe impl Sync for SdlDialogFileFilter {}
 pub const SDL_INIT_AUDIO: u32 = 0x10; // SDL_init.h
 pub const SDL_INIT_VIDEO: u32 = 0x20; // SDL_init.h
 pub const SDL_INIT_GAMEPAD: u32 = 0x2000; // SDL_init.h
+
+pub const SDL_AUDIO_S16LE: u32 = 0x8010; // SDL_audio.h (SDL_AudioFormat)
+pub const SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK: u32 = 0xFFFFFFFF; // SDL_audio.h
 
 pub const SDL_WINDOW_FULLSCREEN: u64 = 0x1; // SDL_video.h
 pub const SDL_WINDOW_HIDDEN: u64 = 0x8;
@@ -161,6 +174,16 @@ pub struct SdlDisplayMode {
     pub internal: *mut c_void,
 }
 
+/// `SDL_AudioSpec` (`SDL_audio.h`): format, channels and sample rate (SDL3's channels is an int).
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub struct SdlAudioSpec {
+    pub format: u32,
+    pub channels: i32,
+    pub freq: i32,
+}
+
 /// `SDL_Rect` (`SDL_rect.h`): four ints.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -245,6 +268,9 @@ pub struct VkMetalSurfaceCreateInfoEXT {
 
 const _: () = assert!(std::mem::size_of::<SdlEvent>() == 128);
 const _: () = assert!(std::mem::align_of::<SdlEvent>() == 8);
+const _: () = assert!(std::mem::size_of::<SdlAudioSpec>() == 12);
+const _: () = assert!(std::mem::offset_of!(SdlAudioSpec, channels) == 4);
+const _: () = assert!(std::mem::offset_of!(SdlAudioSpec, freq) == 8);
 const _: () = assert!(std::mem::size_of::<SdlDisplayMode>() == 40);
 const _: () = assert!(std::mem::size_of::<SdlRect>() == 16);
 const _: () = assert!(std::mem::size_of::<SdlWindowEvent>() == 32);
@@ -291,6 +317,21 @@ extern "C" {
         name: *const c_char,
         default_value: *mut c_void,
     ) -> *mut c_void;
+
+    // Audio (`SDL_audio.h`).
+    pub fn SDL_OpenAudioDeviceStream(
+        devid: u32,
+        spec: *const SdlAudioSpec,
+        callback: Option<SdlAudioStreamCallback>,
+        userdata: *mut c_void,
+    ) -> *mut SdlAudioStream;
+    pub fn SDL_ResumeAudioStreamDevice(stream: *mut SdlAudioStream) -> bool;
+    pub fn SDL_PauseAudioStreamDevice(stream: *mut SdlAudioStream) -> bool;
+    pub fn SDL_PutAudioStreamData(
+        stream: *mut SdlAudioStream,
+        buf: *const c_void,
+        len: i32,
+    ) -> bool;
 
     pub fn SDL_GetDisplayForWindow(window: *mut SdlWindow) -> u32;
     pub fn SDL_GetCurrentDisplayMode(display: u32) -> *const SdlDisplayMode;
@@ -455,6 +496,27 @@ mod stubs {
         _default_value: *mut c_void,
     ) -> *mut c_void {
         std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_OpenAudioDeviceStream(
+        _devid: u32,
+        _spec: *const SdlAudioSpec,
+        _callback: Option<SdlAudioStreamCallback>,
+        _userdata: *mut c_void,
+    ) -> *mut SdlAudioStream {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_ResumeAudioStreamDevice(_stream: *mut SdlAudioStream) -> bool {
+        false
+    }
+    pub unsafe fn SDL_PauseAudioStreamDevice(_stream: *mut SdlAudioStream) -> bool {
+        false
+    }
+    pub unsafe fn SDL_PutAudioStreamData(
+        _stream: *mut SdlAudioStream,
+        _buf: *const c_void,
+        _len: i32,
+    ) -> bool {
+        false
     }
     pub unsafe fn SDL_GetDisplayForWindow(_window: *mut SdlWindow) -> u32 {
         0

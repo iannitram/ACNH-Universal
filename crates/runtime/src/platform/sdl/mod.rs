@@ -13,6 +13,7 @@ use std::thread::ThreadId;
 
 use crate::sync::LockExt;
 
+mod audio;
 mod event_loop;
 mod input;
 #[cfg(not(target_os = "windows"))]
@@ -22,6 +23,10 @@ mod pick;
 mod sys;
 mod window;
 
+pub use audio::{
+    acnh_platform_audio_open, acnh_platform_audio_pause, acnh_platform_audio_queued,
+    acnh_platform_audio_submit,
+};
 pub use event_loop::{
     acnh_platform_sdl_main_loop, acnh_platform_sdl_start, acnh_platform_vulkan_create_surface,
     acnh_platform_vulkan_get_instance_proc_addr, acnh_platform_vulkan_surface_extension,
