@@ -5,7 +5,7 @@
 # 3. Home is the only MAIN/LAUNCHER activity and holds the app shortcuts; LauncherActivity (Slint) is not exported (#363).
 # 4. Home takes nothing from outside beyond the icon (#364): NativeActivity is not exported, only SignInReturn holds the
 #    acnhrecomp filter, and Home takes the game folder from Prepare in-process, never from an intent extra.
-# 5. runtime/src/platform_android_wrapper.cpp (and platform.rs) does not reference data_root.txt or /storage/emulated/0/.
+# 5. runtime/src/platform_android_wrapper.cpp (and the Rust platform module) does not reference data_root.txt or /storage/emulated/0/.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -14,7 +14,7 @@ root="$here/.."
 manifest="$root/android/AndroidManifest.xml"
 rules="$root/android/res/xml/data_extraction_rules.xml"
 plat="$root/runtime/src/platform_android_wrapper.cpp"
-plat_rs="$root/crates/runtime/src/platform.rs"
+plat_rs="$root/crates/runtime/src/platform"  # a folder since f4f7bc86 split platform.rs
 
 python3 - "$manifest" "$rules" <<'PY'
 import sys
@@ -122,7 +122,19 @@ if "pendingInstall" not in home or "Home.pendingInstall" not in prepare:
     sys.exit("Home.java/Prepare.java: the prepared folder must be handed over in-process (Home.pendingInstall) (#364)")
 PY
 
-if bad=$(grep -nE 'data_root\.txt|/storage/emulated/0/' "$plat" "$plat_rs"); then
+for path in "$plat" "$plat_rs"; do
+    [ -e "$path" ] || { printf 'android_app_check: %s is missing; point check 5 at where it moved\n' "$path" >&2; exit 1; }
+done
+# grep exits 2 on a read error, which `if` would take as "no match": keep 0 (match) and 1 (none) apart from it.
+set +e
+bad=$(grep -rnE 'data_root\.txt|/storage/emulated/0/' "$plat" "$plat_rs")
+rc=$?
+set -e
+if [ "$rc" -gt 1 ]; then
+    printf 'android_app_check: grep failed (%s) on the platform files\n' "$rc" >&2
+    exit 1
+fi
+if [ "$rc" -eq 0 ]; then
     printf 'platform Android files still reference outside storage:\n%s\n' "$bad" >&2
     exit 1
 fi
