@@ -1,11 +1,11 @@
 // The Linux, macOS and iOS host glue shared by the Unix players: the C++ the Rust SDL loop and the
 // Rust entry point call. The window, input sampling, audio and the event loop live in Rust
 // (crates/runtime/src/platform/sdl); the OS calls in crates/runtime/src/platform/unix.rs. Here is
-// what must stay C++: the settings-screen and touch hooks, the config/loader/boot calls, and the
-// crash dump (dladdr, the guest registers, nx::backtrace).
+// what must stay C++: the settings-screen and touch hooks, the config/loader/boot calls, the iPad's
+// `game_root` (choose_game_root) and the crash dump (dladdr, the guest registers, nx::backtrace).
 //
-// The per-OS entry point and crash handler are in crates/runtime/src/platform/unix_main.rs (Linux and
-// macOS); iOS keeps its C++ main and crash handler in platform_mac_wrapper.cpp.
+// The per-OS entry point and crash handler are in crates/runtime/src/platform/unix_main.rs (Linux,
+// macOS and iOS).
 #include <dlfcn.h>
 #include <signal.h>
 #if defined(__APPLE__)
@@ -22,6 +22,9 @@
 #include <string>
 
 #include <SDL3/SDL.h>
+#if TARGET_OS_IPHONE
+#include <SDL3/SDL_main.h>  // the UIKit main, which runs the Rust player as SDL_main
+#endif
 
 #include <nx/runtime.h>
 
@@ -49,8 +52,10 @@ void game_clock_save();                       // time.rs: a faster clock's gaine
 }  // namespace nx
 
 #if TARGET_OS_IPHONE
-// The iPad's final save-sync push (platform_mac_wrapper.cpp): the relay code stays with the iOS host.
-extern "C" void acnh_platform_host_relay_after_game();
+// The Rust half's final save-sync push (crates/runtime/src/relay_ios.rs).
+extern "C" void acnh_relay_after_game(const char* data_root);
+// The small .ipa's downloaded game (runtime/src/appgame_ios.mm, issue #231).
+extern "C" const char* nx_appgame_game_dir();
 #endif
 
 namespace nx::plat {
@@ -77,8 +82,9 @@ void log_line(const char* line) { std::fprintf(stderr, "%s\n", line); }
 
 std::string device_locale() { return ""; }
 
-// The game inside the app (Contents/Resources/game on the Mac), or NX_GAME_ROOT from the launcher; the data root
-// otherwise (a development build). The iPad keeps its own game_root (with the downloaded game) in the Mac file.
+// The game inside the app (Contents/Resources/game on the Mac, ACNH.app/game on the iPad), or NX_GAME_ROOT from the
+// launcher; the iPad falls back to the game it downloaded at first start, and the data root otherwise (a development
+// build).
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
 std::string game_root() {
     const char* base = SDL_GetBasePath();
@@ -88,6 +94,33 @@ std::string game_root() {
     };
     return choose_game_root(std::getenv("NX_GAME_ROOT"), true, base ? base : "", is_file, data_root());
 }
+#elif TARGET_OS_IPHONE
+std::string game_root() {
+    const char* base = SDL_GetBasePath();
+    const auto is_file = [](const std::string& path) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(std::filesystem::u8path(path), ec);
+    };
+    // The game the app downloaded at first start, when the .ipa has none (appgame_ios.mm, issue #231).
+    return choose_game_root(std::getenv("NX_GAME_ROOT"), true, base ? base : "", is_file, data_root(),
+                            nx_appgame_game_dir());
+}
+#endif
+
+#if TARGET_OS_IPHONE
+// The iPad's pre-boot check in Rust reads the root (crates/runtime/src/platform/unix_main.rs).
+extern "C" size_t acnh_platform_host_game_root(char* out, size_t cap) {
+    const std::string root = game_root();
+    if (out && cap) {
+        const size_t n = root.size() < cap - 1 ? root.size() : cap - 1;
+        if (n) std::memcpy(out, root.data(), n);
+        out[n] = '\0';
+    }
+    return root.size();
+}
+
+// The iPad's pre-boot failure, in the same words the player always used (nx::fatal logs and exits).
+extern "C" void acnh_platform_host_fatal(const char* text) { nx::fatal("%s", text ? text : ""); }
 #endif
 
 // ---- window ---------------------------------------------------------------------------------------------------
@@ -99,7 +132,8 @@ uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: serv
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
 #if !TARGET_OS_IPHONE
-// No save sync inside the game on the Mac: the launcher syncs (platform.h, SaveSync). The iPad's is in the Mac file.
+// No save sync inside the game on the Mac: the launcher syncs (platform.h, SaveSync). The iPad's is in
+// platform_wrapper.cpp, over the relay's Rust exports.
 SaveSync save_sync_status() { return {}; }
 bool save_sync_now() { return false; }
 bool save_sync_set_up() { return false; }
@@ -120,6 +154,9 @@ void sample_touch_state() {
     nx::plat::touch_input_set_controllers(SDL_HasGamepad() ? 1 : 0);
     if (nx::ui::ui_visible()) nx::plat::touch_input_clear();
 }
+
+// The drawn touch controls over the picture (touch_input.cpp).
+size_t touch_overlay(OverlayShape* out, size_t max) { return touch_input_overlay(out, max); }
 #endif
 
 // ---- the per-host callbacks the Rust SDL loop uses ------------------------------------------------------------
@@ -141,7 +178,8 @@ extern "C" void acnh_platform_host_on_quit() {
     nx::olsc_backup_on_exit();
     nx::game_clock_save();
 #if TARGET_OS_IPHONE
-    acnh_platform_host_relay_after_game();
+    // The final push, once the game's clock is saved (the Rust half claims it once).
+    if (const char* root = std::getenv("NX_DATA_ROOT")) acnh_relay_after_game(root);
 #endif
 }
 
@@ -242,7 +280,7 @@ extern "C" void acnh_platform_host_after_sdl_start() {
 }
 
 extern "C" void acnh_platform_host_main_thread_named() {
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if defined(__APPLE__)
     nx::cpu_profile_register("events");  // NX_CPU_PROFILE (cpu_profile.cpp)
 #endif
 }

@@ -1,13 +1,13 @@
-//! The plain OS calls of the Linux and macOS hosts, moved from the former C++ host wrappers
+//! The plain OS calls of the Linux, macOS and iOS hosts, moved from the former C++ host wrappers
 //! (the shared leftovers now live in `platform_unix_host.cpp`): fixed-address memory,
-//! whole-host-page commit/decommit, pthreads, time, positional reads, the data root, and (on the
-//! Mac) the per-thread CPU watch.
+//! whole-host-page commit/decommit, pthreads, time, positional reads, the data root, and the
+//! per-thread CPU watch.
 //!
-//! Android has its own host (`platform_android_wrapper.cpp`) and is not built here. On iOS the C++
-//! keeps `reserve` and `game_root` (their `TARGET_OS_IPHONE` branches); everything else here is the
-//! same POSIX/Mach code the Mac runs and is correct on the iPad too.
+//! Android has its own host (`platform_android_wrapper.cpp`) and is not built here. The iPad keeps
+//! `game_root` in C++ (it uses `choose_game_root`); everything else here is the same POSIX/Mach
+//! code the Mac runs and is correct on the iPad too.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 use std::ffi::CStr;
 use std::ffi::{c_char, c_void};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 use libc::{c_int, c_long, size_t};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::ffi::host_log;
 
 // ---- bindings libc 0.2.191 does not expose -----------------------------------------------------
@@ -45,7 +45,8 @@ extern "C" {
 #[cfg(target_os = "linux")]
 const MAP_FIXED_NOREPLACE: c_int = 0x100000;
 
-// <mach/mach_vm.h>: the Mach VM calls on the Mac (the iPad uses the `vm_allocate` family, kept in C++).
+// <mach/mach_vm.h>: the Mach VM calls on the Mac (the iPad refuses `mach_vm.h` and uses the
+// `vm_*` family below).
 /// cbindgen:ignore
 #[allow(unused_doc_comments)]
 #[cfg(target_os = "macos")]
@@ -53,6 +54,26 @@ extern "C" {
     fn mach_vm_allocate(target: u32, address: *mut u64, size: u64, flags: c_int) -> c_int;
     fn mach_vm_deallocate(target: u32, address: u64, size: u64) -> c_int;
     fn mach_vm_region(
+        target: u32,
+        address: *mut u64,
+        size: *mut u64,
+        flavor: c_int,
+        info: *mut c_int,
+        info_count: *mut u32,
+        object_name: *mut u32,
+    ) -> c_int;
+    // <mach/mach_init.h>: the task's own port, a variable the C macro `mach_task_self()` names.
+    static mut mach_task_self_: u32;
+}
+
+// <mach/vm_map.h>: the iPad's VM calls (`vm_address_t` and `vm_size_t` are `uintptr_t` on arm64).
+/// cbindgen:ignore
+#[allow(unused_doc_comments)]
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn vm_allocate(target: u32, address: *mut u64, size: u64, flags: c_int) -> c_int;
+    fn vm_deallocate(target: u32, address: u64, size: u64) -> c_int;
+    fn vm_region_64(
         target: u32,
         address: *mut u64,
         size: *mut u64,
@@ -77,20 +98,21 @@ extern "C" {
 // <mach/mach_port.h>: release the send right task_threads gave us for each thread.
 /// cbindgen:ignore
 #[allow(unused_doc_comments)]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 extern "C" {
     fn mach_port_deallocate(task: u32, name: u32) -> c_int;
 }
 
 // <mach/vm_region.h>: the region description the overlap log prints (constants and layout below).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const VM_REGION_BASIC_INFO_64: c_int = 9;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const VM_FLAGS_FIXED: c_int = 0;
 
 /// `struct vm_region_basic_info_64` from `<mach/vm_region.h>` (the 64-bit variant: `mach_vm_region`
-/// with `VM_REGION_BASIC_INFO_64`). The header packs it to 4 bytes (36 bytes, count 9).
-#[cfg(target_os = "macos")]
+/// or `vm_region_64` with `VM_REGION_BASIC_INFO_64`). The header packs it to 4 bytes (36 bytes,
+/// count 9).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[repr(C, packed(4))]
 #[derive(Default)]
 struct VmRegionBasicInfo64 {
@@ -104,12 +126,12 @@ struct VmRegionBasicInfo64 {
     user_wired_count: u16,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn vm_region_basic_info_count_64() -> u32 {
     (std::mem::size_of::<VmRegionBasicInfo64>() / std::mem::size_of::<c_int>()) as u32
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn mach_task_self() -> u32 {
     // SAFETY: `mach_task_self_` is a process-wide send right the kernel sets at startup; reading the
     // copy is all this does.
@@ -164,7 +186,7 @@ fn decommit_span(addr: u64, size: u64, page: u64) -> (u64, u64) {
 // ---- memory ------------------------------------------------------------------------------------
 
 /// Reserve exactly `[addr, addr + size)` with no access.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 #[no_mangle]
 pub extern "C" fn acnh_platform_reserve(addr: u64, size: u64) -> bool {
     #[cfg(target_os = "linux")]
@@ -231,6 +253,48 @@ pub extern "C" fn acnh_platform_reserve(addr: u64, size: u64) -> bool {
             // SAFETY: `a` was allocated just above and is the range to give back.
             unsafe {
                 mach_vm_deallocate(mach_task_self(), addr, size);
+            }
+            return false;
+        }
+        true
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let mut a: u64 = addr;
+        // SAFETY: `a` is a valid address variable; VM_FLAGS_FIXED takes the exact range or fails.
+        if unsafe { vm_allocate(mach_task_self(), &mut a, size, VM_FLAGS_FIXED) }
+            != libc::KERN_SUCCESS
+        {
+            let mut r = addr;
+            let mut rs = 0u64;
+            let mut info = VmRegionBasicInfo64::default();
+            let mut n = vm_region_basic_info_count_64();
+            let mut object = 0u32;
+            // SAFETY: every out-pointer is a valid stack variable and `info` is sized for the flavor.
+            if unsafe {
+                vm_region_64(
+                    mach_task_self(),
+                    &mut r,
+                    &mut rs,
+                    VM_REGION_BASIC_INFO_64,
+                    (&mut info as *mut VmRegionBasicInfo64).cast(),
+                    &mut n,
+                    &mut object,
+                )
+            } == libc::KERN_SUCCESS
+            {
+                host_log(&format!(
+                    "memory: {:x} (+{:x}) overlaps a mapping at {:x} (+{:x})",
+                    addr, size, r, rs
+                ));
+            }
+            return false;
+        }
+        // SAFETY: the range is now owned by this task; mprotect only touches it.
+        if unsafe { libc::mprotect(addr as *mut c_void, size as size_t, libc::PROT_NONE) } != 0 {
+            // SAFETY: `a` was allocated just above and is the range to give back.
+            unsafe {
+                vm_deallocate(mach_task_self(), addr, size);
             }
             return false;
         }
@@ -573,6 +637,43 @@ pub extern "C" fn acnh_platform_data_root(
     super::copy_str_to_buf(&val, out, cap)
 }
 
+// ---- the iPad's data root and log path (platform/unix_main.rs) ---------------------------------
+
+/// What `main` sets before the config is read on the iPad. `None` leaves a variable as it is.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct IosEnv {
+    pub data_root: Option<String>,
+    pub log: Option<String>,
+    pub logs_dir: Option<String>,
+}
+
+/// The iPad's steps: with `NX_DATA_ROOT` unset it is `$HOME/Documents` (visible in the Files app);
+/// with `NX_LOG` unset it is `<root>/logs/nx.log`, and the folder is made first. Takes the current
+/// environment values in, so the rule is pure and tested on the Mac.
+pub fn ios_environment_plan(
+    data_root: Option<&str>,
+    log: Option<&str>,
+    home: Option<&str>,
+) -> IosEnv {
+    let mut root = data_root.map(str::to_string);
+    let mut plan = IosEnv::default();
+    if root.is_none() {
+        if let Some(home) = home.filter(|home| !home.is_empty()) {
+            let docs = format!("{home}/Documents");
+            root = Some(docs.clone());
+            plan.data_root = Some(docs);
+        }
+    }
+    if log.is_none() {
+        if let Some(root) = &root {
+            let dir = format!("{root}/logs");
+            plan.log = Some(format!("{dir}/nx.log"));
+            plan.logs_dir = Some(dir);
+        }
+    }
+    plan
+}
+
 // ---- the Mac's Vulkan loader and ICD lookup (platform/unix_main.rs) -----------------------------
 
 /// For an `SDL_GetBasePath()` base, the Vulkan loader and MoltenVK ICD paths to try. Inside a
@@ -600,12 +701,12 @@ pub fn macos_vulkan_paths(base: &str, loader_exists: impl Fn(&str) -> bool) -> (
     )
 }
 
-// ---- the Mac's per-thread CPU watch (NX_THREAD_CPU=<seconds>) -----------------------------------
+// ---- the per-thread CPU watch (NX_THREAD_CPU=<seconds>) ----------------------------------------
 
 /// Every `NX_THREAD_CPU` seconds, log the threads that used the most CPU over the interval, by name,
 /// as a share of one core: what the process spends, where (the replay, the game's threads, Metal's,
-/// the audio...), to cut its heat.
-#[cfg(target_os = "macos")]
+/// the audio...), to cut its heat. The Mach calls it uses exist on iOS too.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[no_mangle]
 pub extern "C" fn acnh_platform_thread_cpu_watch() {
     let every = std::env::var("NX_THREAD_CPU")
@@ -622,7 +723,7 @@ pub extern "C" fn acnh_platform_thread_cpu_watch() {
 }
 
 /// C `atoi` for the seconds: optional blanks and sign, then the leading digits ("5s" is 5, garbage is 0).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn atoi(s: &str) -> i32 {
     let s = s.trim_start();
     let (neg, digits) = match s.as_bytes().first() {
@@ -643,7 +744,7 @@ fn atoi(s: &str) -> i32 {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn thread_cpu_loop(every: i32) {
     use std::collections::HashMap;
 
@@ -888,6 +989,41 @@ mod tests {
                 assert_eq!(*b, pattern(i), "untouched byte {i} lost its data");
             }
         }
+    }
+
+    #[test]
+    fn ios_environment_plan_fills_only_what_is_unset() {
+        let plan = ios_environment_plan(None, None, Some("/var/mobile"));
+        assert_eq!(
+            plan,
+            IosEnv {
+                data_root: Some("/var/mobile/Documents".into()),
+                log: Some("/var/mobile/Documents/logs/nx.log".into()),
+                logs_dir: Some("/var/mobile/Documents/logs".into()),
+            }
+        );
+
+        // An existing data root is kept; only the log path is filled.
+        let plan = ios_environment_plan(Some("/data"), None, Some("/var/mobile"));
+        assert_eq!(
+            plan,
+            IosEnv {
+                data_root: None,
+                log: Some("/data/logs/nx.log".into()),
+                logs_dir: Some("/data/logs".into()),
+            }
+        );
+
+        // Both set: nothing to do. No HOME and no root: nothing can be filled.
+        assert_eq!(
+            ios_environment_plan(Some("/data"), Some("/log"), Some("/var/mobile")),
+            IosEnv::default()
+        );
+        assert_eq!(ios_environment_plan(None, None, None), IosEnv::default());
+        assert_eq!(
+            ios_environment_plan(None, None, Some("")),
+            IosEnv::default()
+        );
     }
 
     #[test]
