@@ -3,7 +3,7 @@
 //!
 //! Ported from the `// ---- audio: SDL3 stream ...` block in `platform_sdl_wrapper.cpp` (Windows)
 //! and the former Linux, macOS and iOS host wrappers (the C++ hooks now in
-//! `platform_unix_host.cpp`, iOS's remainder in `platform_mac_wrapper.cpp`). The pure parts (the
+//! `platform_unix_host.cpp`). The pure parts (the
 //! frame chunk and the ring) carry the same behaviour as `sdl_audio_frame.h` and
 //! `sdl_audio_queue.h`.
 

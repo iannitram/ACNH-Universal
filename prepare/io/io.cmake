@@ -26,11 +26,9 @@ if(nx_io_opts)
 endif()
 
 if(NX_TESTS)
-    # Synthetic ExeFS and RomFS only. The packs are compared with tools/pack_romfs.py's and tools/pack_spirv.py's, and
-    # the flat images with tools/nso2bin.py's (it needs Python's lz4), when Python is there.
-    find_package(Python3 COMPONENTS Interpreter QUIET)
+    # Synthetic ExeFS and RomFS only.
     add_executable(prepare_io_test prepare/io/prepare_io_test.cpp)
     target_link_libraries(prepare_io_test PRIVATE nx_prepare_io)
     target_include_directories(prepare_io_test PRIVATE runtime/src)
-    add_test(NAME prepare_io_test COMMAND prepare_io_test "${CMAKE_SOURCE_DIR}" "$<$<BOOL:${Python3_FOUND}>:${Python3_EXECUTABLE}>")
+    add_test(NAME prepare_io_test COMMAND prepare_io_test "${CMAKE_SOURCE_DIR}")
 endif()

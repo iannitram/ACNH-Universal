@@ -355,7 +355,7 @@ void input_script(PadState& p) {
     acnh_input_script(reinterpret_cast<AcnhPadState*>(&p));
 }
 
-// Android draws them in platform_android_input_wrapper.cpp, iOS in platform_mac_wrapper.cpp (touch_input.cpp).
+// Android draws them in platform_android_input_wrapper.cpp, iOS in platform_unix_host.cpp (touch_input.cpp).
 #if !defined(__ANDROID__) && !NX_TOUCH_IOS
 size_t touch_overlay(OverlayShape* out, size_t max) {
     ensure_host();
