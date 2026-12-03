@@ -183,6 +183,48 @@ pub(super) fn run_logged(
     remove_env: &[&str],
     log_path: Option<&Path>,
 ) -> Result<()> {
+    run_logged_inner(
+        stage,
+        program,
+        args,
+        cwd,
+        env,
+        remove_env,
+        log_path.map(|p| (p, false)),
+    )
+}
+
+/// Like `run_logged`, but appends the output to `log_path` instead of replacing the file.
+pub(super) fn run_logged_append(
+    stage: Stage,
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    remove_env: &[&str],
+    log_path: &Path,
+) -> Result<()> {
+    run_logged_inner(
+        stage,
+        program,
+        args,
+        cwd,
+        env,
+        remove_env,
+        Some((log_path, true)),
+    )
+}
+
+/// The log is `(path, append)`: a plain run replaces the file, an appending run adds to it.
+fn run_logged_inner(
+    stage: Stage,
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    remove_env: &[&str],
+    log: Option<(&Path, bool)>,
+) -> Result<()> {
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(cwd).stdin(Stdio::null());
     for key in remove_env {
@@ -202,17 +244,28 @@ pub(super) fn run_logged(
         }
         combined.push_str(&stderr);
     }
-    if let Some(path) = log_path {
+    if let Some((path, append)) = log {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(path, &combined);
+        if append {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = file.write_all(combined.as_bytes());
+            }
+        } else {
+            let _ = std::fs::write(path, &combined);
+        }
     }
     if !output.status.success() {
         let lines: Vec<&str> = combined.lines().collect();
         let tail = lines[lines.len().saturating_sub(20)..].join("\n");
-        let log_note = log_path
-            .map(|p| format!(" (log: {})", p.display()))
+        let log_note = log
+            .map(|(p, _)| format!(" (log: {})", p.display()))
             .unwrap_or_default();
         return Err(stage_err(
             stage,
@@ -421,7 +474,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
     if !harness.exists() && !alt.exists() {
         let proj = "tools/maxwell/spirv_harness/SpirvHarness.csproj";
         let hlog = logs.join("harness.log");
-        let parallel = run_logged(
+        // Both attempts append to this one log, so a failed parallel build's output survives the retry.
+        let _ = std::fs::remove_file(&hlog);
+        let parallel = run_logged_append(
             stage,
             &dotnet,
             &[
@@ -434,11 +489,11 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
             root,
             &dotnet_env,
             &["Platform", "PLATFORM"],
-            Some(&hlog),
+            &hlog,
         );
         let parallel_ok = parallel.is_ok();
         if translator_next_step(parallel_ok, harness.exists()) == TranslatorStep::RetrySerial {
-            let serial = run_logged(
+            let serial = run_logged_append(
                 stage,
                 &dotnet,
                 &[
@@ -454,7 +509,7 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
                 root,
                 &dotnet_env,
                 &["Platform", "PLATFORM"],
-                Some(&hlog),
+                &hlog,
             );
             if !translator_serial_ok(serial.is_ok(), alt.exists()) {
                 return Err(translator_failure(
