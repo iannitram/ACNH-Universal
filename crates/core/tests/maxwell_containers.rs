@@ -2,7 +2,9 @@
 // here is built up from made-up headers, offsets and tiny fake shader bytes. No game file is
 // used. The `.list.txt` fixtures are recorded once from
 // `python tools/maxwell/containers.py target/maxwell-fixtures/<name>.fixture --list`; the
-// normal test compares the Rust output to those files byte for byte.
+// normal test compares the Rust output to those files byte for byte. The recorded extract
+// blocks (`extract/*/*.hex`) are lowercase hex text, 64 characters per line, because the
+// game-data guard (M14) refuses binary files whatever their name; the test decodes them.
 use acnh_core::error::Error;
 use acnh_core::maxwell::containers;
 use std::fs;
@@ -366,6 +368,47 @@ fn files_in(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The file names the Rust extract must write for a recorded directory. The repository's
+/// game-data guard (SPEC.md M14) refuses binary files, so each recorded block is kept as
+/// `<output name>.hex` (lowercase hex, 64 characters per line, LF); `manifest.tsv` is text and
+/// is kept as it is. Anything else in a recorded directory is a mistake.
+fn expected_output_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = files_in(dir)
+        .into_iter()
+        .map(|file| match file.strip_suffix(".hex") {
+            Some(output) => output.to_string(),
+            None if file == "manifest.tsv" => file,
+            None => panic!(
+                "{} holds a recorded file not named *.hex: {file}",
+                dir.display()
+            ),
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Decodes a recorded `.hex` file back to the exact bytes it stands for.
+fn decode_hex(path: &Path) -> Vec<u8> {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    assert!(
+        digits.len().is_multiple_of(2),
+        "{}: odd number of hex digits",
+        path.display()
+    );
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => panic!("{}: not lowercase hex: {:?}", path.display(), b as char),
+    };
+    digits
+        .chunks(2)
+        .map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1]))
+        .collect()
+}
+
 fn check_extract_against_the_oracle(unique: bool) {
     let mode = if unique { "unique" } else { "plain" };
     for (name, data) in fixtures() {
@@ -379,7 +422,7 @@ fn check_extract_against_the_oracle(unique: bool) {
             containers::extract_in(&repo, &data, &format!("{name}.fixture"), &out, unique)
                 .unwrap_or_else(|error| panic!("{name} ({mode}): {error}"));
 
-        let want_files = files_in(&want_dir);
+        let want_files = expected_output_names(&want_dir);
         let got_files = files_in(&out);
         assert_eq!(
             got_files,
@@ -389,9 +432,9 @@ fn check_extract_against_the_oracle(unique: bool) {
         );
         let mut blocks = 0;
         for file in &want_files {
-            let want = fs::read(want_dir.join(file)).unwrap();
             let got = fs::read(out.join(file)).unwrap();
             if file == "manifest.tsv" {
+                let want = fs::read(want_dir.join(file)).unwrap();
                 assert_eq!(
                     to_lf(got),
                     to_lf(want),
@@ -399,11 +442,13 @@ fn check_extract_against_the_oracle(unique: bool) {
                     want_dir.display()
                 );
             } else {
+                let hex_path = want_dir.join(format!("{file}.hex"));
+                let want = decode_hex(&hex_path);
                 assert_eq!(
                     got,
                     want,
                     "fixture {name} ({mode}): {file} differs from {}",
-                    want_dir.display()
+                    hex_path.display()
                 );
                 blocks += 1;
             }
