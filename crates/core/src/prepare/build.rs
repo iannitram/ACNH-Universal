@@ -18,7 +18,11 @@ const PLAYER_FILES: [&str; 3] = ["CMakeLists.txt", "Cargo.toml", "Cargo.lock"];
 
 /// A build folder or a private folder: no input of the player, and slow to walk.
 fn is_build_folder(name: &str) -> bool {
-    matches!(name, "target" | "private" | ".git") || name.starts_with("build")
+    // `relative-prepared-*`: the relative-out test in `tests/prepare_runner_ios.rs` makes and
+    // removes one under `crates/core/` while other tests walk `crates/`.
+    matches!(name, "target" | "private" | ".git")
+        || name.starts_with("build")
+        || name.starts_with("relative-prepared")
 }
 
 /// `player_hash` for an in-memory list of `(path, bytes)`: the same style as `recomp_hash_with`
@@ -67,7 +71,12 @@ pub fn player_hash(root: &Path, target: Os) -> Result<String> {
 fn push_player_file(path: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
     let relative = path.strip_prefix(root).unwrap_or(path);
     let relative = relative.to_string_lossy().replace('\\', "/");
-    let bytes = std::fs::read(path)?;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        // Deleted between the folder listing and the read (an editor saving, a test cleaning up).
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     out.push((relative, bytes));
     Ok(())
 }
@@ -374,7 +383,23 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
 
 #[cfg(test)]
 mod player_hash_tests {
-    use super::{player_hash, player_hash_with, Os};
+    use super::{player_hash, player_hash_with, push_player_file, Os};
+
+    #[test]
+    fn a_vanished_file_is_skipped_and_relative_prepared_folders_are_not_hashed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut out = Vec::new();
+        push_player_file(&root.join("gone.rs"), root, &mut out).unwrap();
+        assert!(out.is_empty());
+
+        std::fs::create_dir_all(root.join("crates/core")).unwrap();
+        std::fs::write(root.join("crates/core/lib.rs"), "one").unwrap();
+        let base = player_hash(root, Os::Linux).unwrap();
+        std::fs::create_dir_all(root.join("crates/core/relative-prepared-123")).unwrap();
+        std::fs::write(root.join("crates/core/relative-prepared-123/f"), "x").unwrap();
+        assert_eq!(base, player_hash(root, Os::Linux).unwrap());
+    }
 
     #[test]
     fn the_player_hash_walks_the_inputs_and_skips_outputs_and_finder_files() {
