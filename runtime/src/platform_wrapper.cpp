@@ -456,6 +456,73 @@ bool sdl_start() { return acnh_platform_sdl_start(); }
 }
 void* sdl_native_window() { return acnh_platform_sdl_native_window(); }
 
+// ---- audio, moved to crates/runtime/src/platform/sdl/audio.rs (all SDL hosts; Android keeps its own) ----
+
+bool audio_open(AudioDone done, int channels) { return acnh_platform_audio_open(done, channels); }
+
+bool audio_submit(const void* data, size_t bytes, void* ctx) {
+    return acnh_platform_audio_submit(data, bytes, ctx);
+}
+
+uint32_t audio_queued() { return acnh_platform_audio_queued(); }
+
+void audio_pause(bool paused) { acnh_platform_audio_pause(paused); }
+
+// ---- memory, threads, time and files, moved to crates/runtime/src/platform/unix.rs ----
+// The Linux and macOS hosts keep their Windows counterparts; iOS keeps reserve and game_root.
+
+#if (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+bool reserve(uint64_t addr, uint64_t size) { return acnh_platform_reserve(addr, size); }
+#endif
+
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+bool commit(uint64_t addr, uint64_t size) { return acnh_platform_commit(addr, size); }
+
+void decommit(uint64_t addr, uint64_t size) { acnh_platform_decommit(addr, size); }
+
+void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
+    acnh_platform_start_thread(fn, arg, stack_size);
+}
+
+[[noreturn]] void exit_thread() {
+    acnh_platform_exit_thread();
+    std::abort();  // not reached
+}
+
+[[noreturn]] void exit_process(int code) {
+    acnh_platform_exit_process(code);
+    std::abort();  // not reached
+}
+
+void sleep_ns(int64_t ns) { acnh_platform_sleep_ns(ns); }
+
+void yield() { acnh_platform_yield(); }
+
+void set_thread_name(const char* name) { acnh_platform_set_thread_name(name); }
+
+int64_t current_thread_id() { return acnh_platform_current_thread_id(); }
+
+uint64_t monotonic_ns() { return acnh_platform_monotonic_ns(); }
+
+uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
+    return acnh_platform_read_at(f, off, buf, size);
+}
+
+std::string data_root() {
+    std::array<char, 512> buf{};
+    size_t n = acnh_platform_data_root(nx::game::kInfo.pc_data_root, buf.data(), buf.size());
+    if (n < buf.size()) return std::string(buf.data(), n);
+    std::string out(n + 1, '\0');
+    acnh_platform_data_root(nx::game::kInfo.pc_data_root, out.data(), out.size());
+    out.resize(n);
+    return out;
+}
+#endif
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+void thread_cpu_watch() { acnh_platform_thread_cpu_watch(); }  // NX_THREAD_CPU
+#endif
+
 // ---- the host callbacks the Rust SDL loop uses (each host adds its own sample_input and quit) ----
 
 extern "C" void acnh_platform_host_ui_event(const void* event) {
@@ -481,6 +548,39 @@ extern "C" void acnh_platform_host_set_app_metadata() {
 }
 
 extern "C" [[noreturn]] void acnh_platform_host_exit_process(int code) { exit_process(code); }
+
+#if !defined(_WIN32)
+// Linux and macOS/iOS input (crates/runtime/src/platform/sdl/pads.rs). Windows keeps its own in platform_sdl_wrapper.cpp.
+void read_pad(PadState& p) { acnh_platform_read_pad(reinterpret_cast<AcnhPadState*>(&p)); }
+
+bool read_player_pad(int index, PadState& p) {
+    return acnh_platform_read_player_pad(index, reinterpret_cast<AcnhPadState*>(&p));
+}
+
+void rumble(float low_freq, float high_freq, uint32_t duration_ms) {
+    acnh_platform_rumble(low_freq, high_freq, duration_ms);
+}
+
+std::string controller_name() {
+    std::array<char, 512> buf{};
+    size_t n = acnh_platform_controller_name(buf.data(), buf.size());
+    if (n < buf.size()) return std::string(buf.data(), n);
+    std::string out(n + 1, '\0');
+    acnh_platform_controller_name(out.data(), out.size());
+    out.resize(n);
+    return out;
+}
+
+std::string controller_kind() {
+    std::array<char, 512> buf{};
+    size_t n = acnh_platform_controller_kind(buf.data(), buf.size());
+    if (n < buf.size()) return std::string(buf.data(), n);
+    std::string out(n + 1, '\0');
+    acnh_platform_controller_kind(out.data(), out.size());
+    out.resize(n);
+    return out;
+}
+#endif
 #endif
 
 int thermal_mode() {

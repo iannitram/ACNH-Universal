@@ -2,11 +2,11 @@
 //! input/controller helpers, and window/path state, ported from `runtime/src/platform_*.cpp`,
 //! `runtime/src/thermal.cpp`, and `runtime/src/perf_hint.cpp`.
 //!
-//! `runtime/src/platform_wrapper.cpp` and the thin per-OS wrappers (`platform_linux_wrapper.cpp`,
-//! `platform_mac_wrapper.cpp`, `platform_win_wrapper.cpp`, `platform_sdl_wrapper.cpp`,
-//! `platform_android_wrapper.cpp`, `platform_android_input_wrapper.cpp`,
-//! `platform_android_audio_wrapper.cpp`) provide the OS/SDL3/JNI/NDK host callbacks and forward
-//! `nx::plat::*` entry points here.
+//! `runtime/src/platform_wrapper.cpp`, `runtime/src/platform_unix_host.cpp` (Linux, macOS and
+//! iOS) and the thin per-OS wrappers (`platform_mac_wrapper.cpp` for iOS, `platform_win_wrapper.cpp`,
+//! `platform_sdl_wrapper.cpp`, `platform_android_wrapper.cpp`,
+//! `platform_android_input_wrapper.cpp`, `platform_android_audio_wrapper.cpp`) provide the
+//! OS/SDL3/JNI/NDK host callbacks and forward `nx::plat::*` entry points here.
 
 use crate::sync::LockExt;
 use std::collections::HashSet;
@@ -27,6 +27,13 @@ mod perf_hint;
 #[cfg(not(target_os = "android"))]
 pub mod sdl;
 mod thermal;
+/// Linux and macOS plain OS calls (memory, threads, time, files, the Mac's thread CPU watch).
+#[cfg(all(unix, not(target_os = "android")))]
+pub mod unix;
+
+/// The Linux and macOS player's `main` and crash handler (only in the SDL-host player build).
+#[cfg(all(acnh_sdl_host, any(target_os = "linux", target_os = "macos")))]
+mod unix_main;
 
 use thermal::*;
 
@@ -145,18 +152,6 @@ pub extern "C" fn acnh_platform_setting(key: *const c_char, out: *mut c_char, ca
         env_key.push(ch.to_ascii_uppercase());
     }
     let val = std::env::var(&env_key).unwrap_or_default();
-    copy_str_to_buf(&val, out, cap)
-}
-
-/// Resolve `data_root`: `NX_DATA_ROOT` if set, else `default_root`.
-#[no_mangle]
-pub extern "C" fn acnh_platform_data_root(
-    default_root: *const c_char,
-    out: *mut c_char,
-    cap: usize,
-) -> usize {
-    let val =
-        std::env::var("NX_DATA_ROOT").unwrap_or_else(|_| cstr_or_empty(default_root).to_string());
     copy_str_to_buf(&val, out, cap)
 }
 

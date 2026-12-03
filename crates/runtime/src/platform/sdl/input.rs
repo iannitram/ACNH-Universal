@@ -2,16 +2,16 @@
 //! the keyboard bindings, the USB keyboard report, and the `PadKeys` debounce for typing keys.
 //!
 //! Ported from `read_gamepad`, `sample_input`'s keyboard part, `InputOptions`/`kKeyNames` and
-//! `pad_keys.h` as they are in `platform_mac_wrapper.cpp`, `platform_linux_wrapper.cpp` and
-//! `platform_sdl_wrapper.cpp` (Windows). Nothing here calls SDL and nothing here is wired into the
-//! loop yet.
+//! `pad_keys.h` as they were in the former host wrappers (`platform_unix_host.cpp` and
+//! `platform_mac_wrapper.cpp` now hold the C++ hooks) and `platform_sdl_wrapper.cpp` (Windows).
+//! Nothing here calls SDL and nothing here is wired into the loop yet.
 
 // #630 wires these items into the SDL host's input loop; until then nothing calls them.
 #![allow(dead_code)]
 
 use crate::input::{
-    key_types, K_A, K_B, K_DOWN, K_L, K_LEFT, K_MINUS, K_PLUS, K_R, K_RIGHT, K_STICK_L,
-    K_STICK_MAX, K_STICK_R, K_UP, K_X, K_Y, K_ZL, K_ZR,
+    key_types, AcnhPadState, K_A, K_B, K_DOWN, K_L, K_LEFT, K_MAX_PLAYERS, K_MINUS, K_PLUS, K_R,
+    K_RIGHT, K_STICK_L, K_STICK_MAX, K_STICK_R, K_UP, K_X, K_Y, K_ZL, K_ZR,
 };
 
 // ---- SDL's gamepad positions -------------------------------------------------------------------
@@ -178,6 +178,76 @@ pub fn deadzone_from_percent(pct: i32) -> i32 {
     pct.clamp(5, 50) * 32767 / 100
 }
 
+// ---- the pad-info cache and the join rule -------------------------------------------------------
+
+/// `nx::nintendo_pad_by`: Nintendo's own pad, by SDL's name for its type ("switchpro", "joyconleft",
+/// ...) or Nintendo's USB vendor id (`0x057e`, for adapters and licensed pads typed "standard").
+pub fn nintendo_pad_by(type_name: &str, vendor: u16) -> bool {
+    type_name.starts_with("switch") || type_name.starts_with("joycon") || vendor == 0x057e
+}
+
+// `SDL_GamepadType` (`SDL_gamepad.h`): only the values the kind looks at.
+const GAMEPAD_TYPE_XBOX360: i32 = 2;
+const GAMEPAD_TYPE_XBOXONE: i32 = 3;
+const GAMEPAD_TYPE_PS3: i32 = 4;
+const GAMEPAD_TYPE_PS4: i32 = 5;
+const GAMEPAD_TYPE_PS5: i32 = 6;
+
+/// `kind_of_type`: "switch" (Nintendo's own), "xbox", "playstation" or "generic", from SDL's type id
+/// and its name for the type (`nintendo_pad_by`).
+pub fn kind_of_type(type_name: &str, type_id: i32, vendor: u16) -> &'static str {
+    if nintendo_pad_by(type_name, vendor) {
+        return "switch";
+    }
+    match type_id {
+        GAMEPAD_TYPE_XBOX360 | GAMEPAD_TYPE_XBOXONE => "xbox",
+        GAMEPAD_TYPE_PS3 | GAMEPAD_TYPE_PS4 | GAMEPAD_TYPE_PS5 => "playstation",
+        _ => "generic",
+    }
+}
+
+/// The first free player slot a waiting pad's press claims (`0` = player 1), or `None` when the pad
+/// pressed nothing or every slot is taken.
+pub fn join_slot(occupied: [bool; K_MAX_PLAYERS], pressed: u64) -> Option<usize> {
+    if pressed == 0 {
+        return None;
+    }
+    occupied.iter().position(|&on| !on)
+}
+
+/// The press that joins is kept from the game until it is released: `(suppress, joining)`, where
+/// `suppress` hides the sample and `joining` is the state the next sample keeps.
+pub fn hold_joined_press(joining: bool, buttons: u64) -> (bool, bool) {
+    if joining && buttons != 0 {
+        (true, true)
+    } else {
+        (false, false)
+    }
+}
+
+/// One rumble strength: the 0..1 setting clamped and scaled to SDL's 16 bits.
+pub fn rumble_value(freq: f32) -> u16 {
+    (freq.clamp(0.0, 1.0) * 65535.0) as u16
+}
+
+/// `read_pad`'s merge into the caller's pad: the sample's buttons are added and its non-zero sticks
+/// replace the caller's.
+pub fn merge_pad(sample: AcnhPadState, p: &mut AcnhPadState) {
+    p.buttons |= sample.buttons;
+    if sample.lx != 0 {
+        p.lx = sample.lx;
+    }
+    if sample.ly != 0 {
+        p.ly = sample.ly;
+    }
+    if sample.rx != 0 {
+        p.rx = sample.rx;
+    }
+    if sample.ry != 0 {
+        p.ry = sample.ry;
+    }
+}
+
 // ---- keyboard on the pad ------------------------------------------------------------------------
 
 /// What the keyboard adds to player 1's pad.
@@ -206,6 +276,33 @@ pub fn keyboard_pad(
     typing: bool,
     ui_text_field: bool,
 ) -> KeyboardPad {
+    let mut buttons = 0u64;
+    let mut pad = keyboard_pad_with(
+        held_key,
+        button_key,
+        |_, bit| buttons |= bit,
+        keys,
+        keys2,
+        typing,
+        ui_text_field,
+    );
+    pad.buttons = buttons;
+    pad
+}
+
+/// [`keyboard_pad`] with `press` seeing each `(scancode, button bit)` the keys add, so the caller can
+/// keep the bits the settings screen acts on by itself (`ui_key_buttons`) apart from the pad's.
+/// The returned pad's `buttons` is zero: `press` decides where each bit goes.
+#[allow(clippy::too_many_arguments)]
+pub fn keyboard_pad_with(
+    held_key: impl Fn(usize) -> bool,
+    button_key: impl Fn(usize) -> bool,
+    mut press: impl FnMut(usize, u64),
+    keys: &[usize; 22],
+    keys2: &[usize; 22],
+    typing: bool,
+    ui_text_field: bool,
+) -> KeyboardPad {
     let mut pad = KeyboardPad::default();
     if typing {
         for (key, bits) in [
@@ -218,7 +315,7 @@ pub fn keyboard_pad(
             (SCANCODE_BACKSPACE, K_B),
         ] {
             if button_key(key) {
-                pad.buttons |= bits;
+                press(key, bits);
             }
         }
     } else if !ui_text_field {
@@ -248,12 +345,14 @@ pub fn keyboard_pad(
             pad.ry = -K_STICK_MAX;
         }
         for (i, &bit) in KEY_BUTTONS.iter().enumerate() {
-            if button_key(keys[8 + i]) || button_key(keys2[8 + i]) {
-                pad.buttons |= bit;
+            for key in [keys[8 + i], keys2[8 + i]] {
+                if button_key(key) {
+                    press(key, bit);
+                }
             }
         }
         if button_key(SCANCODE_BACKSPACE) && keys[17] == SCANCODE_ESCAPE {
-            pad.buttons |= K_MINUS;
+            press(SCANCODE_BACKSPACE, K_MINUS);
         }
     }
     pad
@@ -753,7 +852,7 @@ mod tests {
 
     /// The platform loop samples each 2 ms and the game reads input once a frame, right after it
     /// presented the last. Its text entry types from the first key turned into a character until
-    /// 250 ms after one that was not, as `hle_hid.cpp` sees it.
+    /// 250 ms after one that was not, as `input/` sees it.
     struct Host {
         keys: PadKeys,
         game: Game,
@@ -1040,5 +1139,80 @@ mod tests {
         // Counted from now.
         assert!(h.keys.held(KEY_SPACE) && !h.keys.button(KEY_SPACE));
         assert!(!h.keys.held(0) && !h.keys.button(PAD_KEYS));
+    }
+
+    // ---- the kinds, the join rule, rumble and the merge ----
+
+    #[test]
+    fn nintendo_pad_by_type_name_and_vendor() {
+        assert!(nintendo_pad_by("switchpro", 0));
+        assert!(nintendo_pad_by("joyconleft", 0));
+        assert!(nintendo_pad_by("standard", 0x057e));
+        assert!(!nintendo_pad_by("xbox360", 0x045e));
+        assert!(!nintendo_pad_by("", 0));
+    }
+
+    #[test]
+    fn kind_of_type_by_sdl_type() {
+        // Nintendo first: its vendor id wins over the type.
+        assert_eq!(kind_of_type("switchpro", 7, 0x057e), "switch");
+        assert_eq!(kind_of_type("standard", 1, 0x057e), "switch");
+        assert_eq!(kind_of_type("xbox360", 2, 0x045e), "xbox");
+        assert_eq!(kind_of_type("xboxone", 3, 0x045e), "xbox");
+        assert_eq!(kind_of_type("ps3", 4, 0x054c), "playstation");
+        assert_eq!(kind_of_type("ps4", 5, 0x054c), "playstation");
+        assert_eq!(kind_of_type("ps5", 6, 0x054c), "playstation");
+        assert_eq!(kind_of_type("standard", 1, 0), "generic");
+    }
+
+    #[test]
+    fn join_rule_first_free_slot_on_a_press() {
+        assert_eq!(join_slot([false; K_MAX_PLAYERS], K_A), Some(0));
+        assert_eq!(join_slot([true, false, false, false], K_A), Some(1));
+        assert_eq!(join_slot([true, true, false, false], K_A), Some(2));
+        // Nothing pressed: no join. All slots taken: no join.
+        assert_eq!(join_slot([false; K_MAX_PLAYERS], 0), None);
+        assert_eq!(join_slot([true; K_MAX_PLAYERS], K_A), None);
+    }
+
+    #[test]
+    fn a_joining_press_is_held_until_released() {
+        // Just joined with a press: the game sees nothing, and the pad keeps joining.
+        assert_eq!(hold_joined_press(true, K_A), (true, true));
+        // Still held: still hidden.
+        assert_eq!(hold_joined_press(true, K_A | K_B), (true, true));
+        // Released: shown, and no longer joining; the next press is a real one.
+        assert_eq!(hold_joined_press(true, 0), (false, false));
+        assert_eq!(hold_joined_press(false, K_A), (false, false));
+    }
+
+    #[test]
+    fn rumble_clamps_to_sixteen_bits() {
+        assert_eq!(rumble_value(-1.0), 0);
+        assert_eq!(rumble_value(0.0), 0);
+        assert_eq!(rumble_value(0.5), 32767);
+        assert_eq!(rumble_value(1.0), 65535);
+        assert_eq!(rumble_value(2.0), 65535);
+    }
+
+    #[test]
+    fn read_pad_merges_buttons_and_nonzero_sticks() {
+        let sample = AcnhPadState {
+            buttons: K_A | K_PLUS,
+            lx: 0,
+            ly: 100,
+            rx: -5,
+            ry: 0,
+        };
+        let mut p = AcnhPadState {
+            buttons: K_B,
+            lx: 10,
+            ly: 0,
+            rx: 0,
+            ry: 0,
+        };
+        merge_pad(sample, &mut p);
+        assert_eq!(p.buttons, K_A | K_B | K_PLUS);
+        assert_eq!((p.lx, p.ly, p.rx, p.ry), (10, 100, -5, 0));
     }
 }
