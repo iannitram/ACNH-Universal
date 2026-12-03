@@ -2,6 +2,7 @@
 //! This pass follows the C++ syntax produced by the emitter, and rewrites it in place.
 
 use super::{Error, Result};
+use crate::clobbers::{Clobbers, KEPT};
 use regex::{Captures, Regex};
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -35,6 +36,7 @@ pattern!(
     r"\bvr(\d+)(?:\.\w+\[[^\]]*\])?\s*([-+*/|&^]?=|\+\+|--)|memcpy\(&vr(\d+)\b"
 );
 pattern!(RETURN, r"\breturn;");
+pattern!(DIRECT, r"^[A-Za-z_][\w:]*_([0-9A-Fa-f]{8,})$");
 const RESTORE: &str = "js_[jr_].restore(c);";
 const FLAGS: u32 = 32;
 const VECTOR_BASE: u32 = 33;
@@ -374,13 +376,17 @@ impl Locals {
         }
     }
 
-    fn fill(&self) -> String {
+    fn fill(&self, kept: Option<u64>) -> String {
         let mut out = String::new();
         for n in &self.general {
-            out.push_str(&format!(" x{n} = c.x[{n}];"));
+            if kept.is_none_or(|mask| mask & (1 << n) == 0) {
+                out.push_str(&format!(" x{n} = c.x[{n}];"));
+            }
         }
         for n in &self.vectors {
-            out.push_str(&format!(" vr{n} = c.v[{n}];"));
+            if kept.is_none_or(|mask| mask & (1 << (VECTOR_BASE + n)) == 0) {
+                out.push_str(&format!(" vr{n} = c.v[{n}];"));
+            }
         }
         if self.flags {
             out.push_str(" fl_ = {c.nf, c.zf, c.cf, c.vf};");
@@ -407,7 +413,27 @@ impl Locals {
     }
 }
 
+/// The registers still equal to their locals after a call, `None` when everything must be reloaded.
+fn kept_after(call: &str, clobbers: Option<&Clobbers>) -> Option<u64> {
+    let name = CALL.captures(call)?.get(1)?.as_str();
+    if name == "nx::call" {
+        return Some(KEPT);
+    }
+    let address = DIRECT.captures(name)?;
+    let address = u64::from_str_radix(address.get(1)?.as_str(), 16).ok()?;
+    clobbers.map(|map| KEPT & !map.get(&address).copied().unwrap_or(0))
+}
+
+#[cfg(test)]
 pub(super) fn apply(lines: &[String], options: &CacheOptions) -> Result<Vec<String>> {
+    apply_with(lines, options, None)
+}
+
+pub(super) fn apply_with(
+    lines: &[String],
+    options: &CacheOptions,
+    clobbers: Option<&Clobbers>,
+) -> Result<Vec<String>> {
     if !options.enabled {
         return Ok(lines.to_vec());
     }
@@ -418,14 +444,13 @@ pub(super) fn apply(lines: &[String], options: &CacheOptions) -> Result<Vec<Stri
     let lines: Vec<_> = lines.iter().map(|line| locals.rewrite(line)).collect();
     let info = line_info(&lines)?;
     let dirty = writes_at_entry(&info);
-    let fill = locals.fill();
     let mut out = Vec::new();
     for (k, line) in lines.into_iter().enumerate() {
         if k == 0 {
             out.push(line);
             locals.declarations(&mut out);
         } else if line.contains(RESTORE) {
-            out.push(line + &fill);
+            out.push(line + &locals.fill(None));
         } else {
             let stmt = code(&line);
             let comment = &line[stmt.len()..];
@@ -436,11 +461,13 @@ pub(super) fn apply(lines: &[String], options: &CacheOptions) -> Result<Vec<Stri
                 match action {
                     Action::Write(n) => dirty |= 1 << n,
                     Action::Sync(end) => {
+                        let call = &stmt[start..end];
                         synced.push_str(&stmt[at..start]);
                         synced.push_str(&format!(
-                            "{{ {}{}{fill} }}",
+                            "{{ {}{}{} }}",
                             locals.spill(dirty),
-                            &stmt[start..end]
+                            call,
+                            locals.fill(kept_after(call, clobbers))
                         ));
                         at = end;
                         if !info[k].conditional {
@@ -465,7 +492,8 @@ pub(super) fn apply(lines: &[String], options: &CacheOptions) -> Result<Vec<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{apply, CacheOptions};
+    use super::{apply, apply_with, CacheOptions};
+    use std::collections::BTreeMap;
 
     const SPILL: &str = "c.nf = fl_.nf; c.zf = fl_.zf; c.cf = fl_.cf; c.vf = fl_.vf; ";
     const FILL: &str = "fl_ = {c.nf, c.zf, c.cf, c.vf};";
@@ -516,6 +544,49 @@ mod tests {
         assert!(
             ret.contains(&format!("{SPILL}return;")),
             "flags are stored before the return: {ret}"
+        );
+    }
+
+    #[test]
+    fn a_register_is_kept_when_the_callee_does_not_change_it() {
+        let mut clobbers = BTreeMap::new();
+        clobbers.insert(0x18, 1u64 << 19); // changes x19
+        clobbers.insert(0x20, 1u64 << 20); // changes only x20
+        let lines: Vec<String> = [
+            "void t(nx::CPU& c) {",
+            "    c.x[19] = c.x[0];",
+            "    t_00000018(c);",
+            "    t_00000020(c);",
+            "    return;",
+            "}",
+        ]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect();
+        let out =
+            apply_with(&lines, &CacheOptions::default(), Some(&clobbers)).expect("cache apply");
+        let after = |name: &str| {
+            let call = out
+                .iter()
+                .find(|line| line.contains(name))
+                .expect("the call line");
+            call.split_once(&format!("{name}(c);"))
+                .expect("the call")
+                .1
+                .to_owned()
+        };
+        assert!(
+            after("t_00000018").contains("x19 = c.x[19];"),
+            "x19 is reloaded after the callee that changes it"
+        );
+        let kept = after("t_00000020");
+        assert!(
+            !kept.contains("x19 = c.x[19];"),
+            "x19 is kept after a callee that only changes x20: {kept}"
+        );
+        assert!(
+            kept.contains("x0 = c.x[0];"),
+            "the caller-saved x0 is still reloaded: {kept}"
         );
     }
 }

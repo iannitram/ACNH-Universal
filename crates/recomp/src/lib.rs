@@ -6,6 +6,7 @@
 //! enters this repo or a bundle (M14).
 
 pub mod analyse;
+pub mod clobbers;
 pub mod decode;
 pub mod driver;
 pub mod ehframe;
