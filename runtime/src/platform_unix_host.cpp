@@ -35,6 +35,7 @@
 #include "ui/ui.h"
 #include "bug_report.h"
 #include "platform.h"
+#include "host_guard.h"
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
 #include "test_virtual_pad.h"  // TEST ONLY: the scripted gamepad (test_virtual_pad.cpp)
 #endif
@@ -109,7 +110,7 @@ std::string game_root() {
 
 #if TARGET_OS_IPHONE
 // The iPad's pre-boot check in Rust reads the root (crates/runtime/src/platform/unix_main.rs).
-extern "C" size_t acnh_platform_host_game_root(char* out, size_t cap) {
+extern "C" size_t acnh_platform_host_game_root(char* out, size_t cap) try {
     const std::string root = game_root();
     if (out && cap) {
         const size_t n = root.size() < cap - 1 ? root.size() : cap - 1;
@@ -117,7 +118,7 @@ extern "C" size_t acnh_platform_host_game_root(char* out, size_t cap) {
         out[n] = '\0';
     }
     return root.size();
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_game_root")
 
 // The iPad's pre-boot failure, in the same words the player always used (nx::fatal logs and exits).
 extern "C" void acnh_platform_host_fatal(const char* text) { nx::fatal("%s", text ? text : ""); }
@@ -165,40 +166,40 @@ extern "C" void acnh_platform_host_set_sdl_window(void* window) {
     g_window = static_cast<SDL_Window*>(window);
 }
 
-extern "C" void acnh_platform_host_drain_main_work() {
+extern "C" void acnh_platform_host_drain_main_work() try {
     std::deque<std::function<void()>> work;
     {
         std::lock_guard lk(g_main_lock);
         work.swap(g_main_work);
     }
     for (auto& fn : work) fn();
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_drain_main_work")
 
-extern "C" void acnh_platform_host_on_quit() {
+extern "C" void acnh_platform_host_on_quit() try {
     nx::olsc_backup_on_exit();
     nx::game_clock_save();
 #if TARGET_OS_IPHONE
     // The final push, once the game's clock is saved (the Rust half claims it once).
     if (const char* root = std::getenv("NX_DATA_ROOT")) acnh_relay_after_game(root);
 #endif
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_on_quit")
 
 // Before the pads are read each turn: the scripted test gamepad's due steps (TEST ONLY, test_virtual_pad.cpp). SDL
 // sends their events at the next pump. The Linux host has no pre-input work.
-extern "C" void acnh_platform_host_before_input() {
+extern "C" void acnh_platform_host_before_input() try {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     test_virtual_pad_poll();
 #endif
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_before_input")
 
-extern "C" uint64_t acnh_platform_host_ui_key_buttons(int32_t key) { return nx::ui::ui_key_buttons(key); }
+extern "C" uint64_t acnh_platform_host_ui_key_buttons(int32_t key) try { return nx::ui::ui_key_buttons(key); } NX_HOST_GUARD_CATCH("acnh_platform_host_ui_key_buttons")
 
-extern "C" bool acnh_platform_host_ui_text_field() { return nx::ui::ui_text_field(); }
+extern "C" bool acnh_platform_host_ui_text_field() try { return nx::ui::ui_text_field(); } NX_HOST_GUARD_CATCH("acnh_platform_host_ui_text_field")
 
 // Player 1's settings-screen tail of the sample (and, on the iPad, the drawn touch controls). The keyboard, its USB
 // report and the modifiers come from Rust; this takes the screen's input and says whether it took it.
 extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys, uint8_t* usb, uint64_t* mods,
-                                              bool* controls) {
+                                              bool* controls) try {
     PadState& p = *reinterpret_cast<PadState*>(p1);
     const bool focused = g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
     if (focused && nx::ui::ui_visible()) nx::ui::amiibo_importer_poll();
@@ -232,36 +233,36 @@ extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys
     *controls = false;
 #endif
     return ui;
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_input_tail")
 
 #if TARGET_OS_IPHONE
 // Fingers: the drawn touch controls take them (a finger goes to the settings screen as the mouse SDL makes of it).
-extern "C" void acnh_platform_host_touch_down(int64_t finger, float x, float y) {
+extern "C" void acnh_platform_host_touch_down(int64_t finger, float x, float y) try {
     sample_touch_state();
     if (!nx::ui::ui_visible()) touch_input_down(finger, x, y);
-}
-extern "C" void acnh_platform_host_touch_move(int64_t finger, float x, float y) { touch_input_move(finger, x, y); }
-extern "C" void acnh_platform_host_touch_up(int64_t finger) { touch_input_up(finger); }
+} NX_HOST_GUARD_CATCH("acnh_platform_host_touch_down")
+extern "C" void acnh_platform_host_touch_move(int64_t finger, float x, float y) try { touch_input_move(finger, x, y); } NX_HOST_GUARD_CATCH("acnh_platform_host_touch_move")
+extern "C" void acnh_platform_host_touch_up(int64_t finger) try { touch_input_up(finger); } NX_HOST_GUARD_CATCH("acnh_platform_host_touch_up")
 // No end of a finger comes for the app that left the screen.
-extern "C" void acnh_platform_host_touch_clear() { touch_input_clear(); }
+extern "C" void acnh_platform_host_touch_clear() try { touch_input_clear(); } NX_HOST_GUARD_CATCH("acnh_platform_host_touch_clear")
 #endif
 
 // ---- entry calls the Rust main makes ----------------------------------------------------------------------------
 
-extern "C" bool acnh_platform_host_config_apply() {
+extern "C" bool acnh_platform_host_config_apply() try {
     nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     return true;
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_config_apply")
 
-extern "C" bool acnh_platform_host_report_mode() { return nx::report_mode(); }
+extern "C" bool acnh_platform_host_report_mode() try { return nx::report_mode(); } NX_HOST_GUARD_CATCH("acnh_platform_host_report_mode")
 
-extern "C" bool acnh_platform_host_load_game() {
+extern "C" bool acnh_platform_host_load_game() try {
 #ifdef NX_GAME_DYNAMIC
     return load_game_or_explain();  // files_wrapper.cpp
 #else
     return true;
 #endif
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_load_game")
 
 extern "C" void acnh_platform_host_game_thread() {
     try {
@@ -273,22 +274,22 @@ extern "C" void acnh_platform_host_game_thread() {
     }
 }
 
-extern "C" void acnh_platform_host_after_sdl_start() {
+extern "C" void acnh_platform_host_after_sdl_start() try {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     test_virtual_pad_start();  // TEST ONLY: NX_TEST_VIRTUAL_PAD, a scripted gamepad (test_virtual_pad.cpp)
 #endif
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_after_sdl_start")
 
-extern "C" void acnh_platform_host_main_thread_named() {
+extern "C" void acnh_platform_host_main_thread_named() try {
 #if defined(__APPLE__)
     nx::cpu_profile_register("events");  // NX_CPU_PROFILE (cpu_profile.cpp)
 #endif
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_main_thread_named")
 
-extern "C" void acnh_platform_host_start_memory_guard() { start_memory_guard(); }
+extern "C" void acnh_platform_host_start_memory_guard() try { start_memory_guard(); } NX_HOST_GUARD_CATCH("acnh_platform_host_start_memory_guard")
 
 // A write-watch fault handled; otherwise the crash logged, exactly as the old host handlers did.
-extern "C" bool acnh_platform_host_crash_dump(int sig, uint64_t pc, uint64_t data_addr) {
+extern "C" bool acnh_platform_host_crash_dump(int sig, uint64_t pc, uint64_t data_addr) try {
     if ((sig == SIGSEGV || sig == SIGBUS) && write_watch_fault(reinterpret_cast<void*>(data_addr))) return true;
     Dl_info d{};
     dladdr(reinterpret_cast<void*>(pc), &d);
@@ -304,6 +305,6 @@ extern "C" bool acnh_platform_host_crash_dump(int sig, uint64_t pc, uint64_t dat
     nx::log_recent_files();
     std::fflush(nullptr);
     return false;
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_crash_dump")
 
 }  // namespace nx::plat

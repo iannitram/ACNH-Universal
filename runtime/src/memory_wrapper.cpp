@@ -10,6 +10,7 @@
 
 #include <acnh_runtime.h>
 
+#include "host_guard.h"
 #include "platform.h"
 
 #if defined(__ANDROID__)
@@ -155,22 +156,22 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhMemoryHost host{};
-        host.reserve = host_reserve;
-        host.commit = host_commit;
-        host.decommit = host_decommit;
-        host.log = host_log;
+        host.reserve = nx::guarded<host_reserve>;
+        host.commit = nx::guarded<host_commit>;
+        host.decommit = nx::guarded<host_decommit>;
+        host.log = nx::guarded<host_log>;
         host.fatal = host_fatal;
-        host.mprotect_ro = host_mprotect_ro;
-        host.mprotect_rw = host_mprotect_rw;
-        host.page_size = host_page_size;
-        host.monotonic_ns = host_monotonic_ns;
-        host.log_flush = host_log_flush;
-        host.memguard_footprint = host_memguard_footprint;
-        host.memguard_total_ram_bytes = host_memguard_total_ram_bytes;
-        host.memguard_ios_available_bytes = host_memguard_ios_available_bytes;
-        host.memguard_terminate = host_memguard_terminate;
-        host.memguard_stderr = host_memguard_stderr;
-        host.memguard_driver_trial_left = host_memguard_driver_trial_left;
+        host.mprotect_ro = nx::guarded<host_mprotect_ro>;
+        host.mprotect_rw = nx::guarded<host_mprotect_rw>;
+        host.page_size = nx::guarded<host_page_size>;
+        host.monotonic_ns = nx::guarded<host_monotonic_ns>;
+        host.log_flush = nx::guarded<host_log_flush>;
+        host.memguard_footprint = nx::guarded<host_memguard_footprint>;
+        host.memguard_total_ram_bytes = nx::guarded<host_memguard_total_ram_bytes>;
+        host.memguard_ios_available_bytes = nx::guarded<host_memguard_ios_available_bytes>;
+        host.memguard_terminate = nx::guarded<host_memguard_terminate>;
+        host.memguard_stderr = nx::guarded<host_memguard_stderr>;
+        host.memguard_driver_trial_left = nx::guarded<host_memguard_driver_trial_left>;
         acnh_memory_set_host(&host);
     });
 }

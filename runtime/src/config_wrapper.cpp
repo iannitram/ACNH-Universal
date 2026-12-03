@@ -1,4 +1,5 @@
 // Thin C++ wrapper forwarding nx::config_* calls to the Rust implementation in crates/runtime/src/config.rs.
+#include "host_guard.h"
 #include "config.h"
 
 #include <algorithm>
@@ -49,12 +50,12 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhConfigHost host{};
-        host.data_root = host_data_root;
-        host.device_locale = host_device_locale;
+        host.data_root = nx::guarded<host_data_root>;
+        host.device_locale = nx::guarded<host_device_locale>;
         host.version_string = NX_VERSION_STRING;
-        host.log = host_log;
-        host.mods_fetch = host_mods_fetch;
-        host.game_clock_apply_config = host_game_clock_apply_config;
+        host.log = nx::guarded<host_log>;
+        host.mods_fetch = nx::guarded<host_mods_fetch>;
+        host.game_clock_apply_config = nx::guarded<host_game_clock_apply_config>;
         acnh_config_set_host(&host);
     });
 }

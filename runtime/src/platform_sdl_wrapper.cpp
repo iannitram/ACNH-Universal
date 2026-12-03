@@ -14,6 +14,7 @@
 #include <nx/runtime.h>
 
 #include "platform.h"
+#include "host_guard.h"
 
 #include <acnh_runtime.h>
 
@@ -44,19 +45,19 @@ extern "C" void acnh_platform_host_set_sdl_window(void* window) {
     g_window = static_cast<SDL_Window*>(window);
 }
 
-extern "C" void acnh_platform_host_drain_main_work() {
+extern "C" void acnh_platform_host_drain_main_work() try {
     std::deque<std::function<void()>> work;
     {
         std::lock_guard lk(g_main_lock);
         work.swap(g_main_work);
     }
     for (auto& fn : work) fn();
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_drain_main_work")
 
-extern "C" void acnh_platform_host_on_quit() {
+extern "C" void acnh_platform_host_on_quit() try {
     nx::olsc_backup_on_exit();
     nx::game_clock_save();
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_on_quit")
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
@@ -67,14 +68,14 @@ bool save_sync_set_up() { return false; }
 
 // ---- the per-host input callbacks the Rust SDL loop uses ------------------------------------------------------
 
-extern "C" uint64_t acnh_platform_host_ui_key_buttons(int32_t key) { return nx::ui::ui_key_buttons(key); }
+extern "C" uint64_t acnh_platform_host_ui_key_buttons(int32_t key) try { return nx::ui::ui_key_buttons(key); } NX_HOST_GUARD_CATCH("acnh_platform_host_ui_key_buttons")
 
-extern "C" bool acnh_platform_host_ui_text_field() { return nx::ui::ui_text_field(); }
+extern "C" bool acnh_platform_host_ui_text_field() try { return nx::ui::ui_text_field(); } NX_HOST_GUARD_CATCH("acnh_platform_host_ui_text_field")
 
 // Player 1's settings-screen tail of the sample. The keyboard, its USB report and the modifiers come from Rust; this
 // takes the screen's input and says whether it took it.
 extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys, uint8_t* usb, uint64_t* mods,
-                                              bool* controls) {
+                                              bool* controls) try {
     PadState& p = *reinterpret_cast<PadState*>(p1);
     const bool focused = g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
     if (focused && nx::ui::ui_visible()) nx::ui::amiibo_importer_poll();
@@ -90,6 +91,6 @@ extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys
     }
     *controls = false;
     return ui;
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_input_tail")
 
 }  // namespace nx::plat

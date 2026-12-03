@@ -82,6 +82,7 @@ extern "C" NX_GAME_EXPORT void nx_game_set_variant(bool on, uint64_t lo, uint64_
 
 #include <acnh_runtime.h>
 
+#include "host_guard.h"
 #include "kernel.h"
 #include "platform.h"
 #include "saves.h"
@@ -214,27 +215,27 @@ void ensure_host() {
         acnh_loader_set_layout(&lay);
 
         AcnhLoaderHost h{};
-        h.data_root = host_data_root;
-        h.game_root = host_game_root;
-        h.setting = host_setting;
-        h.log_line = host_log_line;
+        h.data_root = nx::guarded<host_data_root>;
+        h.game_root = nx::guarded<host_game_root>;
+        h.setting = nx::guarded<host_setting>;
+        h.log_line = nx::guarded<host_log_line>;
         h.show_fatal = host_show_fatal;
         h.exit_process = host_exit_process;
-        h.backtrace = host_backtrace;
-        h.commit = host_commit;
-        h.vm_set = host_vm_set;
-        h.memory_init = host_memory_init;
-        h.kernel_init = host_kernel_init;
-        h.set_tls_template = host_set_tls_template;
-        h.create_main_thread = host_create_main_thread;
-        h.current_cpu = host_current_cpu;
-        h.system_tick = host_system_tick;
-        h.game_module = host_game_module;
+        h.backtrace = nx::guarded<host_backtrace>;
+        h.commit = nx::guarded<host_commit>;
+        h.vm_set = nx::guarded<host_vm_set>;
+        h.memory_init = nx::guarded<host_memory_init>;
+        h.kernel_init = nx::guarded<host_kernel_init>;
+        h.set_tls_template = nx::guarded<host_set_tls_template>;
+        h.create_main_thread = nx::guarded<host_create_main_thread>;
+        h.current_cpu = nx::guarded<host_current_cpu>;
+        h.system_tick = nx::guarded<host_system_tick>;
+        h.game_module = nx::guarded<host_game_module>;
         h.game_longjmp = host_game_longjmp;
-        h.game_set_variant = host_game_set_variant;
-        h.after_init = host_after_init;
-        h.sync_variant = host_sync_variant;
-        h.sync_trace = host_sync_trace;
+        h.game_set_variant = nx::guarded<host_game_set_variant>;
+        h.after_init = nx::guarded<host_after_init>;
+        h.sync_variant = nx::guarded<host_sync_variant>;
+        h.sync_trace = nx::guarded<host_sync_trace>;
         acnh_loader_set_host(&h);
     });
 }
