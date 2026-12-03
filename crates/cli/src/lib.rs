@@ -985,6 +985,20 @@ fn fleet_command(_options: &Options) -> Result<i32> {
     Ok(0)
 }
 
+/// Show a dev command's message where its user looks: the library returns them, never prints.
+fn print_dev_note(note: acnh_core::prepare::DevNote) {
+    use acnh_core::prepare::DevNote;
+    match note {
+        DevNote::Line(text) => println!("{text}"),
+        DevNote::Warning(text) => println!("WARNING: {text}"),
+        DevNote::Annotation(text) => {
+            if std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| !value.is_empty()) {
+                println!("::warning::{text}");
+            }
+        }
+    }
+}
+
 /// The hidden `dev` commands the build scripts call (the old tools' replacements).
 fn dev_command(options: &Options) -> Result<i32> {
     let usage = "usage: acnh-universal dev fetch-zig <host> <dest> [--android] | fetch-zig --sizes <zig folder> | shader-tool <rid> <dest> | rust-licenses <out> [--target <t>] [--package <p>]...";
@@ -1012,6 +1026,7 @@ fn dev_command(options: &Options) -> Result<i32> {
             acnh_core::prepare::dev_shader_tool(
                 argument(0, "<rid>")?,
                 Path::new(argument(1, "<dest>")?),
+                &mut print_dev_note,
             )?;
         }
         Some("rust-licenses") => {

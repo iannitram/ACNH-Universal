@@ -9,6 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// A message a dev command raises for its caller to show: the library never prints.
+pub enum DevNote {
+    /// A line of progress, printed as it is.
+    Line(String),
+    /// A warning the user must act on, printed as `WARNING: <text>`.
+    Warning(String),
+    /// A GitHub Actions annotation, printed as `::warning::<text>` only under GITHUB_ACTIONS.
+    Annotation(String),
+}
+
 /// The zig the preparation compiles the game's libraries with (`dev fetch-zig`'s pin).
 pub const ZIG_VERSION: &str = "0.17.0";
 
@@ -213,11 +223,11 @@ fn write_sizes(root: &Path) -> Result<()> {
 }
 
 /// Build `spirv_harness` for `rid` into `dest`, reusing the tools stage's Ryubing fetch and
-/// pin.
-pub fn dev_shader_tool(rid: &str, dest: &Path) -> Result<()> {
+/// pin. Its messages go to `notes`.
+pub fn dev_shader_tool(rid: &str, dest: &Path, notes: &mut dyn FnMut(DevNote)) -> Result<()> {
     let root = repo_root();
     let dest = absolute_path(dest)?;
-    fetch_ryubing(&root)?;
+    fetch_ryubing(&root, notes)?;
     let out = root
         .join("private/build")
         .join(format!("shader-tool-{rid}"));
@@ -285,14 +295,19 @@ pub fn dev_shader_tool(rid: &str, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(&dest)?;
     let target = dest.join(exe);
     std::fs::copy(&built, &target)?;
-    copy_dotnet_notices(&root, rid, &dest)?;
+    copy_dotnet_notices(&root, rid, &dest, notes)?;
     Ok(())
 }
 
 /// The licence and third-party notices of .NET's NativeAOT runtime, compiled into the tool:
 /// from the NuGet package ILC's response file says it was taken from
 /// (`microsoft.netcore.app.runtime.nativeaot.<rid>/<version>`).
-fn copy_dotnet_notices(repo: &Path, rid: &str, dest: &Path) -> Result<()> {
+fn copy_dotnet_notices(
+    repo: &Path,
+    rid: &str,
+    dest: &Path,
+    notes: &mut dyn FnMut(DevNote),
+) -> Result<()> {
     let rsp = repo
         .join("private/build/spirv_harness/obj/SpirvHarness/Release/net10.0")
         .join(rid)
@@ -319,7 +334,7 @@ fn copy_dotnet_notices(repo: &Path, rid: &str, dest: &Path) -> Result<()> {
                 let src = Path::new(pack).join(name);
                 if src.is_file() {
                     std::fs::copy(&src, dest.join(to))?;
-                    println!("licence of .NET: {}", src.display());
+                    notes(DevNote::Line(format!("licence of .NET: {}", src.display())));
                 } else {
                     missing.push(src.display().to_string());
                 }
@@ -335,13 +350,13 @@ fn copy_dotnet_notices(repo: &Path, rid: &str, dest: &Path) -> Result<()> {
             missing.join(", ")
         )));
     }
-    if std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| !value.is_empty()) {
-        println!("::warning::the shader tool is packaged without .NET's licence texts");
-    }
-    println!(
-        "WARNING: .NET's licence texts were not found, add them before a release: {}",
+    notes(DevNote::Annotation(
+        "the shader tool is packaged without .NET's licence texts".to_owned(),
+    ));
+    notes(DevNote::Warning(format!(
+        ".NET's licence texts were not found, add them before a release: {}",
         missing.join(", ")
-    );
+    )));
     Ok(())
 }
 
@@ -406,19 +421,20 @@ fn runtime_pack_in(body: &str, marker: &str) -> Option<String> {
     None
 }
 
-/// Run `fetch` up to three times, printing its error and waiting 10 s then 20 s between
-/// attempts. The wait is injected so tests do not sleep.
+/// Run `fetch` up to three times, reporting its error to `notes` and waiting 10 s then 20 s
+/// between attempts. The wait is injected so tests do not sleep.
 fn retry<T>(
     url: &str,
     mut fetch: impl FnMut() -> Result<T>,
     mut wait: impl FnMut(u64),
+    notes: &mut dyn FnMut(DevNote),
 ) -> Result<T> {
     let mut attempt = 0u64;
     loop {
         match fetch() {
             Ok(value) => return Ok(value),
             Err(error) if attempt < 2 => {
-                println!("{url}: {error}, trying again");
+                notes(DevNote::Line(format!("{url}: {error}, trying again")));
                 attempt += 1;
                 wait(10 * attempt);
             }
@@ -427,7 +443,7 @@ fn retry<T>(
     }
 }
 
-fn fetch_ryubing(root: &Path) -> Result<()> {
+fn fetch_ryubing(root: &Path, notes: &mut dyn FnMut(DevNote)) -> Result<()> {
     let dest = root.join("private/third_party/ryubing");
     if dest.join("Ryujinx.sln").exists() {
         return Ok(());
@@ -439,6 +455,7 @@ fn fetch_ryubing(root: &Path) -> Result<()> {
         &url,
         || super::tools::download_file(Stage::Tools, &url, &tmp),
         |seconds| std::thread::sleep(std::time::Duration::from_secs(seconds)),
+        notes,
     );
     let result = result.and_then(|()| {
         crate::archive::extract(crate::archive::Kind::of(&url), &tmp, &dest, true)
@@ -966,7 +983,7 @@ mod tests {
         .unwrap();
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        copy_dotnet_notices(&repo, rid, &dest).unwrap();
+        copy_dotnet_notices(&repo, rid, &dest, &mut |_| {}).unwrap();
         assert_eq!(
             std::fs::read_to_string(dest.join("LICENSE-dotnet.txt")).unwrap(),
             "dotnet licence\n"
@@ -991,7 +1008,7 @@ mod tests {
         .unwrap();
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        let error = copy_dotnet_notices(&repo, rid, &dest).unwrap_err();
+        let error = copy_dotnet_notices(&repo, rid, &dest, &mut |_| {}).unwrap_err();
         let message = error.to_string();
         assert!(
             message.contains("ERROR: .NET's licence texts were not found:"),
@@ -1020,7 +1037,7 @@ mod tests {
         .unwrap();
         let dest = dir.join("dest");
         std::fs::create_dir_all(&dest).unwrap();
-        let error = copy_dotnet_notices(&repo, "linux-x64", &dest).unwrap_err();
+        let error = copy_dotnet_notices(&repo, "linux-x64", &dest, &mut |_| {}).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("(2 found)"), "{message}");
         assert!(!dest.join("LICENSE-dotnet.txt").exists());
@@ -1035,8 +1052,20 @@ mod tests {
             ),
         )
         .unwrap();
-        copy_dotnet_notices(&repo, "win-x64", &dest).unwrap();
+        let mut warned = Vec::new();
+        copy_dotnet_notices(&repo, "win-x64", &dest, &mut |note| {
+            if let DevNote::Warning(text) = note {
+                warned.push(text);
+            }
+        })
+        .unwrap();
         assert!(!dest.join("LICENSE-dotnet.txt").exists());
+        assert!(
+            warned
+                .iter()
+                .any(|text| text.contains("licence texts were not found")),
+            "{warned:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1044,6 +1073,7 @@ mod tests {
     fn the_ryubing_download_retries_twice_then_succeeds() {
         let mut calls = 0;
         let mut waits = Vec::new();
+        let mut retried = Vec::new();
         let value = retry(
             "https://example.invalid/ryubing.tar.gz",
             || {
@@ -1055,11 +1085,20 @@ mod tests {
                 }
             },
             |seconds| waits.push(seconds),
+            &mut |note| {
+                if let DevNote::Line(text) = note {
+                    retried.push(text);
+                }
+            },
         )
         .unwrap();
         assert_eq!(value, "downloaded");
         assert_eq!(calls, 3);
         assert_eq!(waits, vec![10, 20]);
+        assert!(
+            retried.iter().any(|text| text.ends_with(", trying again")),
+            "{retried:?}"
+        );
     }
 
     #[test]
