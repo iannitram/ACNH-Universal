@@ -211,7 +211,7 @@ RUNTIME_HEADER=$(newest_runtime_header "$CARGO_OUT/aarch64-linux-android/release
 [ -n "$RUNTIME_HEADER" ] || { echo "acnh_runtime.h was not generated"; exit 1; }
 
 # libvpx for the movies (#253, #366): built once when missing; without it the movies would be black.
-if [ ! -f "$VPX/lib/libvpx.a" ] || [ ! -f "$VPX/include/vpx/vpx_decoder.h" ]; then
+if [ ! -f "$VPX/lib/libvpx.a" ] || [ ! -f "$VPX/include/vpx/vpx_decoder.h" ] || [ ! -f "$VPX/PATENTS" ]; then
   echo "== libvpx for the movies (tools/build_libvpx.sh android, once)"
   ANDROID_SDK_ROOT=$SDK PATH=$PATH:$NDK/prebuilt/$HOST/bin tools/build_libvpx.sh android > "$OUT.libvpx.log" 2>&1 ||
     { tail -20 "$OUT.libvpx.log"; echo "error: libvpx could not be built (needs git, make, perl and the network, once): the movies would be black (log: $OUT.libvpx.log)" >&2; exit 1; }

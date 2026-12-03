@@ -38,6 +38,9 @@ namespace {
 
 bool wanted() {
 #if defined(__ANDROID__)
+    // Memory pools are made before Vulkan is set up (the game's first pool comes ahead of it): with
+    // no physical device yet the answer is no, and it is not kept, so a later call asks again.
+    if (!vk_physical() || !p_vkGetPhysicalDeviceProperties) return false;
     static const bool on = [] {
         const char* e = std::getenv("NX_ZERO_COPY");
         if (e) return e[0] != '0';  // an explicit value always wins
@@ -71,7 +74,7 @@ void zero_copy_pool(MemoryPool& p) {
         const char* e = std::getenv("NX_ZERO_COPY_FLAGS");
         return e ? unsigned(std::strtoul(e, nullptr, 16)) : 4u;
     }();
-    if (!wanted() || !p.memory || !p.size || !(p.flags & only) || (p.flags & 0x309) || !vk_device()) return;
+    if (!vk_device() || !wanted() || !p.memory || !p.size || !(p.flags & only) || (p.flags & 0x309)) return;
     const long page = sysconf(_SC_PAGESIZE);
     if (p.memory % page || p.size % page) return;
     static int logged = 0;
