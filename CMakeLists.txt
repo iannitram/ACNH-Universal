@@ -189,7 +189,7 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(mod_import_test tests/mod_import_test.cpp)
     target_link_libraries(mod_import_test PRIVATE nx_mod_manager)
     add_test(NAME mod_import COMMAND mod_import_test)
-    # Not run: upstream's recomplauncher_test reads launcher/files.cpp, which we ported to Rust and deleted (#496, 34c20dd).
+    # Not run: upstream's recomplauncher_test reads the launcher's file code, which we ported to Rust and deleted (#496, 34c20dd).
     # Not built: upstream's nookkit_test needs the game's RomFS and the player configure's zstd (below the return()).
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
@@ -325,7 +325,7 @@ if(APPLE AND NOT IOS)
     endif()
 endif()
 
-# Dear ImGui: the settings screen and the launcher. tools/setup_acnh.py downloads it into private/third_party/imgui.
+# Dear ImGui: the settings screen and the launcher. Prepare downloads it into private/third_party/imgui.
 set(NX_IMGUI_DIR "${CMAKE_SOURCE_DIR}/private/third_party/imgui" CACHE PATH "Dear ImGui sources")
 
 add_library(nx_save_storage STATIC runtime/src/save_storage.cpp runtime/src/save_profiles.cpp
@@ -364,7 +364,7 @@ endif()
 # The game folder's preparation (prepare/README.md): the recompiler (nx_recomp, acnh_recomp), the game library's build
 # and the stages (nx_gamelib, nx_prepare) and the command line acnh_prepare, on desktop; on Android the app's own
 # libacnh_prepare.so (prepare_jni.cpp), which the APK carries with or without the game set up here. Not in a desktop
-# build with the generated code (NX_GEN_PROBE, used below too: tools/setup_acnh.py's, made by the Python recompiler).
+# build with the generated code (NX_GEN_PROBE, used below too: made by the Rust recompiler (crates/recomp)).
 file(GLOB NX_GEN_PROBE "${NX_GEN_DIR}/main/*.cpp")
 if(ANDROID OR NOT NX_GEN_PROBE)
     include(prepare/recomp/recomp.cmake)
@@ -561,7 +561,7 @@ if(ANDROID)
     if(NOT NX_RUNTIME_ARCHIVE)
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE is not set: run tools/build_android.sh (it builds libacnh_runtime.a)")
     endif()
-    # Our ANativeActivity_onCreate (platform_android.cpp) runs first, on the UI thread, then calls the glue's.
+    # Our ANativeActivity_onCreate (platform_android_wrapper.cpp) runs first, on the UI thread, then calls the glue's.
     set_source_files_properties("${GLUE}/android_native_app_glue.c" PROPERTIES
         COMPILE_DEFINITIONS "ANativeActivity_onCreate=glue_ANativeActivity_onCreate")
     target_link_libraries(${NX_GAME} PRIVATE android log aaudio)
@@ -590,7 +590,8 @@ if(ANDROID)
     # The runtime (not the game's code) with ThinLTO and, when a profile is given, profile-guided optimization: the
     # replay is spread over many functions and misses the instruction cache (~9 refills per 1000 instructions on the
     # S20 FE), what code layout by use helps with. NX_PGO=generate: an instrumented build that writes
-    # <data folder>/acnh.profraw after NX_PGO_SECONDS of play (platform_android.cpp); NX_PGO=<file.profdata>: used.
+    # <data folder>/acnh.profraw after NX_PGO_SECONDS of play (platform_android_wrapper.cpp);
+    # NX_PGO=<file.profdata>: used.
     set(NX_PGO "" CACHE STRING "Android runtime PGO: generate, or a .profdata file")
     target_compile_options(${NX_GAME} PRIVATE -flto=thin)
     target_link_options(${NX_GAME} PRIVATE -flto=thin -Wl,--lto-O3)
@@ -647,14 +648,15 @@ elseif(IOS)
     endif()
     # save-relay in the player (issue #172): the Rust runtime library, built by tools/build_ios.sh
     # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
-    # acnh_relay_after_game (platform_mac.cpp calls them); the generic block below links it.
+    # acnh_relay_after_game (platform_mac_wrapper.cpp calls them); the generic block below links it.
     if(NOT NX_RUNTIME_ARCHIVE)
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE is not set: run tools/build_ios.sh <sdk> (it builds libacnh_runtime.a)")
     endif()
     # The small .ipa's first-start download (issue #231): Objective-C++ beside the player, a background URLSession and
     # its screens; its plan, checks and Dropbox sign-in are in the Rust runtime library above (appgame_ios.rs).
     enable_language(OBJCXX)
-    add_executable(${NX_GAME} MACOSX_BUNDLE ${NX_RUNTIME_SOURCES} runtime/src/platform_mac_wrapper.cpp
+    add_executable(${NX_GAME} MACOSX_BUNDLE ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp
+                   runtime/src/platform_mac_wrapper.cpp
                    runtime/src/cpu_profile.cpp runtime/src/app_icon.cpp runtime/src/appgame_ios.mm)
     set_source_files_properties(runtime/src/appgame_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
     target_compile_definitions(${NX_GAME} PRIVATE NX_APPGAME_ABI="${NX_GAME_ABI}")
@@ -682,7 +684,7 @@ elseif(IOS)
         "-framework CoreFoundation" "-framework Foundation" "-framework UIKit" "-framework IOSurface"
         "-framework CoreVideo" "-framework GameController" "-framework AVFoundation"
         "-framework Security")  # Security: the Keychain holds the save sync app password (crates/runtime, relay_ios.rs)
-    # iOS code signing refuses to load a library copied into Documents (runtime/src/game_folder.cpp): the game's
+    # iOS code signing refuses to load a library copied into Documents: the game's
     # code is linked in, as the macOS default.
     target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_LIBS})
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
@@ -691,7 +693,8 @@ elseif(APPLE)
     # (brew install sdl3 vulkan-headers vulkan-loader molten-vk).
     find_package(SDL3 REQUIRED CONFIG)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS /opt/homebrew/include /usr/local/include)
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_mac_wrapper.cpp runtime/src/cpu_profile.cpp
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp
+                   runtime/src/platform_mac_wrapper.cpp runtime/src/cpu_profile.cpp
                    runtime/src/app_icon.cpp runtime/src/test_virtual_pad.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
     target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3)
@@ -713,14 +716,14 @@ elseif(APPLE)
     endif()
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
     # The executable loads near 0x1_0000_0000, below the guest ranges (0x40_0000_0000 and up). The game runs on its
-    # own thread with a 64 MiB stack (platform_mac.cpp), so the main thread's stack size does not matter.
+    # own thread with a 64 MiB stack (platform_mac_wrapper.cpp), so the main thread's stack size does not matter.
 elseif(UNIX)
     # Linux: SDL3 (window, input, audio) and the system Vulkan loader, as on macOS. SDL3 from the distribution or a
     # local build (-DCMAKE_PREFIX_PATH=<its install prefix>).
     find_package(SDL3 REQUIRED CONFIG)
     find_package(Threads REQUIRED)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS "${NX_VULKAN_SDK}/include" /usr/include /usr/local/include)
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_linux_wrapper.cpp runtime/src/cpu_profile.cpp
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp runtime/src/cpu_profile.cpp
                    runtime/src/app_icon.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
     target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
@@ -746,10 +749,10 @@ elseif(UNIX)
         nx_add_soft_fma(${NX_GAME})
     endif()
     # The executable (PIE) loads near 0x55_5555_0000_0000, far above the guest ranges (0x40_0000_0000 and up). The
-    # game runs on its own thread with a 64 MiB stack (platform_linux.cpp).
+    # game runs on its own thread with a 64 MiB stack (platform_linux_wrapper.cpp).
 else()
-    # Windows: SDL3 (window, input, audio, pickers: platform_sdl.cpp) from SDL's VC development package
-    # (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, tools/setup_acnh.py fetches it), the OS part in platform_win.cpp, and the
+    # Windows: SDL3 (window, input, audio, pickers: platform_sdl_wrapper.cpp) from SDL's VC development package
+    # (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the OS part in platform_win_wrapper.cpp, and the
     # Vulkan loader of the GPU driver. Vulkan headers: NX_VULKAN_INCLUDE (the setup's Vulkan-Headers) or the LunarG SDK.
     find_package(SDL3 REQUIRED CONFIG)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS "${NX_VULKAN_SDK}/Include")
@@ -770,7 +773,7 @@ else()
     nx_add_cpu_guard(${NX_GAME})
     if(NX_GAME_FROM_FOLDER)
         # The game's code from game/windows-x64/<game>_game.dll, which the player hands its runtime calls to
-        # (game_abi.cpp: nx_game_bind).
+        # (loader/: nx_game_bind).
         target_compile_definitions(${NX_GAME} PRIVATE NX_GAME_DYNAMIC NX_GAME_ABI="${NX_GAME_ABI}")
     else()
         target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_LIBS})
@@ -780,7 +783,7 @@ else()
     add_custom_command(TARGET ${NX_GAME} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
                        $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:${NX_GAME}>)
     # Temporal AA (nvn_temporal.cpp): AMD's FidelityFX SDK 2.4 API headers and its signed Vulkan DLLs (loader,
-    # upscaler: FSR 3.1 / 4; frame generation), which tools/setup_acnh.py fetches into private/third_party/ffx. Loaded
+    # upscaler: FSR 3.1 / 4; frame generation), which Prepare fetches into private/third_party/ffx. Loaded
     # at run time from beside the exe; without them the setting does nothing.
     set(NX_FFX_DIR "${CMAKE_SOURCE_DIR}/private/third_party/ffx")
     if(EXISTS "${NX_FFX_DIR}/api/include/ffx_api.h")  # the SDK's own layout (its headers include ../../api/include)
@@ -794,7 +797,7 @@ else()
         endforeach()
     endif()
     # Temporal AA's DLAA (nvn_temporal_dlss.cpp): NVIDIA's DLSS SDK (NGX headers, its static library for the /MD
-    # runtime, nvngx_dlss.dll beside the exe), which tools/setup_acnh.py fetches into private/third_party/dlss.
+    # runtime, nvngx_dlss.dll beside the exe), which Prepare fetches into private/third_party/dlss.
     set(NX_DLSS_DIR "${CMAKE_SOURCE_DIR}/private/third_party/dlss")
     if(EXISTS "${NX_DLSS_DIR}/include/nvsdk_ngx_vk.h" AND EXISTS "${NX_DLSS_DIR}/lib/nvsdk_ngx_d.lib")
         target_include_directories(${NX_GAME} PRIVATE "${NX_DLSS_DIR}/include")
@@ -831,7 +834,7 @@ endif()
 set(NX_RUNTIME_ARCHIVE "" CACHE FILEPATH "Rust runtime static library")
 set(NX_RUNTIME_INCLUDE "" CACHE PATH "Directory containing cbindgen's acnh_runtime.h")
 if(NX_RUNTIME_ARCHIVE OR NX_RUNTIME_INCLUDE)
-    # The header is optional on iOS, whose player declares the two relay functions itself (platform_mac.cpp).
+    # The header is optional on iOS, whose player declares the two relay functions itself (platform_mac_wrapper.cpp).
     if(NOT EXISTS "${NX_RUNTIME_ARCHIVE}" OR (NOT IOS AND NOT EXISTS "${NX_RUNTIME_INCLUDE}/acnh_runtime.h"))
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE and NX_RUNTIME_INCLUDE must name built runtime artifacts")
     endif()
@@ -893,7 +896,7 @@ else()
 endif()
 target_sources(${NX_GAME} PRIVATE runtime/src/saves_wrapper.cpp)
 target_link_libraries(${NX_GAME} PRIVATE nx_save_storage)
-target_sources(${NX_GAME} PRIVATE runtime/src/hle_olsc.cpp)  # the Island Backup, kept with the saves (saves.cpp)
+target_sources(${NX_GAME} PRIVATE runtime/src/hle_olsc.cpp)  # the Island Backup, kept with the saves (saves/mod.rs)
 
 # Mbed TLS (Apache-2.0): the game's nn::ssl connections (NEX, the island services) and the signed account id_token
 # for Nextendo Online (docs/NEXTENDO.md). Fetched as a release archive on the first configure.
@@ -939,14 +942,14 @@ FetchContent_MakeAvailable(zstd)
 target_sources(${NX_GAME} PRIVATE runtime/src/nookkit.cpp)
 target_link_libraries(${NX_GAME} PRIVATE libzstd_static)
 if(WIN32)
-    set(ZLIB_USE_STATIC_LIBS ON)  # vcpkg's static zlib (tools/setup_acnh.py): zs.lib
+    set(ZLIB_USE_STATIC_LIBS ON)  # vcpkg's static zlib (Prepare): zs.lib
 endif()
 find_package(ZLIB QUIET)
 if(ZLIB_FOUND)
     target_link_libraries(${NX_GAME} PRIVATE ZLIB::ZLIB)
     target_compile_definitions(${NX_GAME} PRIVATE NX_HAVE_ZLIB)
 endif()
-# A release build (.github/workflows/build.yml) names its version: git describe would give the previous tag when the
+# A release build (.github/workflows/release.yml) names its version: git describe would give the previous tag when the
 # packages are built before the release's tag exists, and 0.8.0 then called itself 0.7.0 (issue #76).
 if(NX_BUILD_VERSION)
     set(NX_GIT_DESCRIBE "${NX_BUILD_VERSION}")
@@ -965,7 +968,7 @@ if("subsdk0" IN_LIST NX_MODULES AND NOT NX_GAME_FROM_FOLDER)
     target_compile_definitions(${NX_GAME} PRIVATE NX_HAS_SUBSDK0)
 endif()
 
-# libvpx and libvorbis decode VP8/VP9 + Vorbis movies (runtime/src/hle_movie.cpp; ACNH's opening movie). From the
+# libvpx and libvorbis decode VP8/VP9 + Vorbis movies (services_wrapper.cpp; ACNH's opening movie). From the
 # system: apt install libvpx-dev libvorbis-dev, brew install libvpx libvorbis. Without libvpx the movies play with
 # black frames; without libvorbis the SDK's own Vorbis decoder is used.
 find_package(PkgConfig QUIET)

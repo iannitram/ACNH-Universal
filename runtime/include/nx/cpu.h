@@ -122,7 +122,7 @@ struct JmpState {
 
 // ---- whole registers ------------------------------------------------------------------------------------------
 
-// A register as a Clang vector of T (recomp/emit_neon.py).
+// A register as a Clang vector of T (crates/recomp/src/emit/neon.rs).
 template <typename T>
 using Vec = T __attribute__((vector_size(16)));
 
@@ -238,7 +238,7 @@ NX_INLINE T amo_minmax(T* p, T v) {
 NX_INLINE void barrier() { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
 // ---- flags --------------------------------------------------------------------------------------------------
-// The helpers take the CPU or a function's local copy of the flags (recomp/regcache.py keeps NZCV in a Flags local).
+// The helpers take the CPU or a function's local copy of the flags (emit/regcache.rs keeps NZCV in a Flags local).
 
 struct Flags {
     uint8_t nf, zf, cf, vf;

@@ -1,5 +1,5 @@
 // Texts of the settings screen (Dear ImGui) in the languages it offers. This is the menu's own language, not the
-// game's: the game's language is game.language in config.ini (config.cpp), read once at boot by the am/set services.
+// game's: the game's language is game.language in config.ini (config.rs), read once at boot by the am/set services.
 #pragma once
 
 #include <string>

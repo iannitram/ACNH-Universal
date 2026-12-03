@@ -1,11 +1,8 @@
-// The Windows host's audio and settings-screen half: SDL3 audio and the settings screen's hooks (volume, controller).
-// The window, input (every controller SDL knows), its Vulkan surface and the main thread's event loop live in Rust
-// (crates/runtime/src/platform/sdl); this file only runs the host's main-thread work and the input tail that stays in
-// C++ (the settings screen, NFP and amiibo).
-#include <algorithm>
-#include <array>
+// The Windows host's settings-screen half: the settings screen's hooks (volume, controller) and the
+// input tail that stays in C++ (the settings screen, NFP and amiibo). The window, input (every
+// controller SDL knows), its Vulkan surface and the main thread's event loop live in Rust
+// (crates/runtime/src/platform/sdl); this file only runs the host's main-thread work.
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -20,15 +17,13 @@
 
 #include <acnh_runtime.h>
 
-#include "sdl_audio_frame.h"
-#include "sdl_audio_queue.h"
 #include "nfp_host.h"
 #include "ui/amiibo_importer.h"
 #include "ui/ui.h"
 
 namespace nx {
 void olsc_backup_on_exit();  // hle_olsc.cpp
-void game_clock_save();     // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();     // time.rs: a faster clock's gained time into config.ini
 }
 
 namespace nx::plat {
@@ -95,91 +90,6 @@ extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys
     }
     *controls = false;
     return ui;
-}
-
-// ---- audio: SDL3 stream, s16 stereo 48 kHz, fed from the queue of submitted buffers ----------------------------
-
-namespace {
-AudioDone g_done = nullptr;
-SDL_AudioStream* g_stream = nullptr;
-std::mutex g_audio;
-SdlAudioQueue g_pending;
-int g_audio_frame_bytes = 4;
-
-// Master volume (settings screen, live) and the mute while the window is in the background (audio.mute_background).
-void apply_gain(int16_t* pcm, int count) {
-    const bool focused = !g_window || (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
-    acnh_platform_apply_gain(pcm, size_t(count), focused);
-}
-
-void SDLCALL audio_cb(void*, SDL_AudioStream* s, int additional, int) {
-    uint8_t buf[4096];
-    // SDL rejects partial source frames; S16 5.1 frames are 12 bytes, not 4096-byte aligned.
-    const int max_chunk = int(sizeof buf) - int(sizeof buf) % g_audio_frame_bytes;
-    while (additional > 0) {
-        int n = sdl_audio_frame_chunk(additional, max_chunk, g_audio_frame_bytes);
-        int filled = 0;
-        std::array<void*, SdlAudioQueue::kCapacity> finished;
-        size_t finished_count = 0;
-        {
-            std::lock_guard lk(g_audio);
-            while (filled < n && !g_pending.empty()) {
-                AudioPending& p = g_pending.front();
-                size_t take = std::min(size_t(n - filled), p.size - p.pos);
-                std::memcpy(buf + filled, p.data + p.pos, take);
-                filled += int(take);
-                p.pos += take;
-                if (p.pos == p.size) {
-                    finished[finished_count++] = p.ctx;
-                    g_pending.pop_front();
-                }
-            }
-        }
-        if (filled < n) std::memset(buf + filled, 0, size_t(n - filled));  // underrun: silence
-        apply_gain(reinterpret_cast<int16_t*>(buf), n / 2);
-        if (!SDL_PutAudioStreamData(s, buf, n)) log("audio: SDL_PutAudioStreamData: %s", SDL_GetError());
-        for (size_t i = 0; i < finished_count; i++) g_done(finished[i]);
-        additional -= n;
-    }
-}
-}  // namespace
-
-bool audio_open(AudioDone done, int channels) {
-    g_done = done;
-    // Headless test runs (and NX_MUTE=1) are silent: no device, the callers pace themselves with a timer.
-    if (headless() || std::getenv("NX_MUTE")) return false;
-    g_audio_frame_bytes = channels * int(sizeof(int16_t));
-    SDL_AudioSpec spec{SDL_AUDIO_S16LE, Uint8(channels), 48000};
-    g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_cb, nullptr);
-    if (!g_stream) {
-        log("audio: %s", SDL_GetError());
-        return false;
-    }
-    SDL_ResumeAudioStreamDevice(g_stream);
-    return true;
-}
-
-bool audio_submit(const void* data, size_t bytes, void* ctx) {
-    if (!g_stream) return false;
-    std::lock_guard lk(g_audio);
-    if (!g_pending.push_back({static_cast<const uint8_t*>(data), bytes, 0, ctx})) {
-        log("audio: SDL pending queue full");
-        return false;
-    }
-    return true;
-}
-
-uint32_t audio_queued() {
-    std::lock_guard lk(g_audio);
-    return uint32_t(g_pending.size());
-}
-
-void audio_pause(bool paused) {
-    if (!g_stream) return;
-    if (paused)
-        SDL_PauseAudioStreamDevice(g_stream);
-    else
-        SDL_ResumeAudioStreamDevice(g_stream);
 }
 
 }  // namespace nx::plat

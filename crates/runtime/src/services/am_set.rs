@@ -240,7 +240,7 @@ pub unsafe extern "C" fn acnh_svc_am_player_select(
     0x18
 }
 
-// ---- 3. HID Vibration Mixer (svc_hid.cpp) ---------------------------------------------------------------------------
+// ---- 3. HID Vibration Mixer -----------------------------------------------------------------------------------------
 
 pub(crate) const VIB_DURATION_MS: u32 = 60;
 pub(crate) const VIB_STRENGTH: f32 = 3.0;

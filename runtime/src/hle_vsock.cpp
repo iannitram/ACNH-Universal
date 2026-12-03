@@ -5,7 +5,7 @@
 // Errors are the Switch's (Linux numbers), as are the socket options. Stream sockets are not carried yet.
 // The sockets listen on every interface, so a datagram is only taken from a node of the network (ldn_peer_ips): Pia
 // is not meant to face strangers, and on a public network anyone could otherwise send it packets.
-// Outside a local play session every call fails, as on a console with no network (hle_net.cpp).
+// Outside a local play session every call fails, as on a console with no network (services/net.rs).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -285,7 +285,7 @@ int do_send(int fd, const void* buf, uint64_t len, uint64_t to, uint64_t tolen) 
         if (!s->rport) return fail(kEDESTADDRREQ);
         ip = s->rip, port = s->rport;
     }
-    // Where it goes, asked outside g_mu (hle_ldn.cpp's lock). A broadcast (to 255.255.255.255 or to the network's, as the
+    // Where it goes, asked outside g_mu (services/ldn.rs's lock). A broadcast (to 255.255.255.255 or to the network's, as the
     // game made it from its address and mask, even an earlier address) goes to each other node by unicast, as a
     // virtual LAN (Tailscale) carries no broadcast; this computer hears it too. A datagram to this computer's own
     // address stays here: the reader only takes datagrams from the other nodes.

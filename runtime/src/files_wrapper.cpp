@@ -1,5 +1,5 @@
 // Thin C++ wrapper forwarding nn::fs / nn::aoc HLE, mods_fetch, and game_folder
-// helpers to the Rust implementation in crates/runtime/src/files.rs.
+// helpers to the Rust implementation in files/ffi_core.rs and files/ffi_extra.rs.
 #include "config.h"
 #include "nookkit.h"
 #include "platform.h"
@@ -446,7 +446,7 @@ std::vector<std::string> romfs_mod_roots() {
 
 #if defined(NX_GAME_DYNAMIC) && !defined(__ANDROID__)
 #ifdef _WIN32
-void nx_hook(nx::CPU& c, uint64_t pc);  // loader.cpp
+void nx_hook(nx::CPU& c, uint64_t pc);  // loader/
 #endif
 
 namespace nx::plat {

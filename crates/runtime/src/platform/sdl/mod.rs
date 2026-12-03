@@ -1,11 +1,11 @@
 //! The SDL3 window, event loop, pickers and Vulkan surface hand-off, moved from
-//! `runtime/src/platform_sdl_wrapper.cpp`, `platform_linux_wrapper.cpp` and
-//! `platform_mac_wrapper.cpp`.
+//! `runtime/src/platform_sdl_wrapper.cpp` and the former Linux, macOS and iOS host wrappers (the
+//! C++ hooks now in `platform_unix_host.cpp`, iOS's remainder in `platform_mac_wrapper.cpp`).
 //!
 //! The window and its surface are made on the main thread; the game's threads ask for them with
-//! [`run_on_main`] and wait. Input is [`pads`]; audio and the settings-screen hooks stay in C++:
-//! the loop calls the tail of each through the `acnh_platform_host_*` functions the host wrappers
-//! define.
+//! [`run_on_main`] and wait. Input is [`pads`] and audio is [`audio`]; the
+//! settings-screen hooks stay in C++: the loop calls them through the `acnh_platform_host_*`
+//! functions the host wrappers define.
 
 use std::ffi::{c_char, c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize};
@@ -14,6 +14,7 @@ use std::thread::ThreadId;
 
 use crate::sync::LockExt;
 
+mod audio;
 mod event_loop;
 mod input;
 mod pad_choice;
@@ -23,6 +24,10 @@ mod pick;
 mod sys;
 mod window;
 
+pub use audio::{
+    acnh_platform_audio_open, acnh_platform_audio_pause, acnh_platform_audio_queued,
+    acnh_platform_audio_submit,
+};
 pub use event_loop::{
     acnh_platform_sdl_main_loop, acnh_platform_sdl_start, acnh_platform_vulkan_create_surface,
     acnh_platform_vulkan_get_instance_proc_addr, acnh_platform_vulkan_surface_extension,
