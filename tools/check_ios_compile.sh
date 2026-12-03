@@ -47,8 +47,7 @@ if [ -f private/third_party/imgui/imgui.cpp ]; then
     trap 'rm -rf "$ui_fonts_gen"' EXIT
     for font in Fredoka-600 Nunito-700 Lucide-launcher; do
         var="k${font//-/_}"
-        hex=$(od -An -v -tx1 "assets/fonts/${font}.ttf" |
-            sed 's/[[:space:]]//g' | sed 's/\([0-9a-f][0-9a-f]\)/0x\1,/g')
+        hex=$(od -An -v -tx1 "assets/fonts/${font}.ttf" | tr -d ' \n' | sed 's/\([0-9a-f][0-9a-f]\)/0x\1,/g')
         printf 'static const unsigned char %s[] = {%s};\n' "$var" "$hex" > "$ui_fonts_gen/${font}.inc"
     done
     sources+=(runtime/src/ui/ui.cpp runtime/src/ui/settings.cpp runtime/src/ui/amiibo_importer.cpp
