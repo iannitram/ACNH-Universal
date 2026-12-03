@@ -101,7 +101,7 @@ bool raster_command(const Cmd& c) {
             return true;
         }
         case Cmd::SetPolygonOffsetClamp:
-            s.bias_factor = c.f[0], s.bias_units = c.f[1], s.bias_clamp = c.f[2];
+            s.polygon_offset = {c.f[0], c.f[1], c.f[2]};
             return true;
         case Cmd::SetDepthBounds: {
             // Recorded only: MoltenVK has no depthBounds feature (Metal has no depth bounds test), and Wonder keeps
@@ -118,7 +118,7 @@ bool raster_command(const Cmd& c) {
 }
 
 // Before each draw (every pipeline declares these dynamic, nvn_pipeline.cpp, so they must all be set).
-void raster_dynamic(VkCommandBuffer cb, bool slack) {
+void raster_dynamic(VkCommandBuffer cb, bool slack, PolygonOffset offset) {
     const State& s = (*g_state);
     auto set = [&](PFN_vkCmdSetStencilReference fn, const uint8_t* v) {  // the three setters share the signature
         if (v[0] == v[1]) {
@@ -150,8 +150,8 @@ void raster_dynamic(VkCommandBuffer cb, bool slack) {
     static const char* factor_env = std::getenv("NX_DEPTH_BIAS_FACTOR");
     static const float factor_scale = factor_env ? float(std::atof(factor_env)) : kFactorScale;
     // A non-zero clamp needs the depthBiasClamp feature (MoltenVK has it: Metal's setDepthBias clamp).
-    float clamp = vk_features().depthBiasClamp ? s.bias_clamp : 0.0f;
-    float units = s.bias_units * units_scale, factor = s.bias_factor * factor_scale;
+    float clamp = vk_features().depthBiasClamp ? offset.clamp : 0.0f;
+    float units = offset.units * units_scale, factor = offset.factor * factor_scale;
     // When slack is enabled for the EQUAL (taken as LESS_OR_EQUAL) color pass, we apply a tiny constant bias
     // (units -= equal_slack_units(), default 4.0 units = 4 ULPs) toward the camera to cover minor floating-point
     // rounding discrepancies between VS_depth and VS_color.

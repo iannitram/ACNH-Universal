@@ -194,6 +194,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
+    add_executable(polygon_offset_test tests/polygon_offset_test.cpp)
+    target_include_directories(polygon_offset_test PRIVATE runtime/src/nvn)
+    add_test(NAME polygon_offset COMMAND polygon_offset_test)
     if(UNIX)  # Android's import; POSIX calls
         add_executable(amiibo_import_test tests/amiibo_import_test.cpp runtime/src/amiibo_import.cpp
                        runtime/src/amiibo_decode.cpp)
