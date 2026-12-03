@@ -1429,6 +1429,13 @@ fn hub_command(options: &HubOptions, cx: &mut Context<'_>) -> Result<i32> {
                     prepared: options.prepared.clone(),
                     pair: options.pair,
                     announce: true,
+                    on_request: Some(std::sync::Arc::new(
+                        |record: &acnh_core::hub::RequestRecord| {
+                            // A closed stdout must not panic the hub's request thread.
+                            use std::io::Write;
+                            let _ = writeln!(std::io::stdout(), "{record}");
+                        },
+                    )),
                 },
             )?;
             for address in host.addresses() {

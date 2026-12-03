@@ -18,6 +18,17 @@ enum Operation {
     Report = 4,
 }
 
+impl Operation {
+    fn name(self) -> &'static str {
+        match self {
+            Operation::Pair => "pair",
+            Operation::Bundle => "bundle",
+            Operation::Prepared => "prepared",
+            Operation::Report => "report",
+        }
+    }
+}
+
 fn name_ok(name: &str) -> bool {
     !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
 }
@@ -181,10 +192,24 @@ pub fn serve_request(
     prepared_for: &[Os],
     pairing: Option<&Mutex<PairingSession>>,
 ) -> Result<()> {
-    (|| {
+    serve_request_reported(t, dirs, builds, prepared, prepared_for, pairing).1
+}
+
+/// Like [`serve_request`], and also names the operation and device once the route is read.
+pub fn serve_request_reported(
+    t: &mut TcpTransport,
+    dirs: &AppDirs,
+    builds: &Path,
+    prepared: Option<&Path>,
+    prepared_for: &[Os],
+    pairing: Option<&Mutex<PairingSession>>,
+) -> (Option<(&'static str, String)>, Result<()>) {
+    let mut learned = None;
+    let result = (|| {
         t.0.set_read_timeout(Some(REQUEST_TIMEOUT))?;
         t.0.set_write_timeout(Some(REQUEST_TIMEOUT))?;
         let (op, device, target) = read_route(t)?;
+        learned = Some((op.name(), device.clone()));
         if matches!(op, Operation::Bundle | Operation::Prepared) {
             TcpTransport::configure(&t.0)?;
         }
@@ -233,7 +258,20 @@ pub fn serve_request(
         }
         Ok(())
     })()
-    .map_err(transfer_error)
+    .map_err(transfer_error);
+    // The log names a device only when it is paired; anyone else is "unpaired", whatever it claimed.
+    let learned = learned.map(|(op, device)| {
+        let paired = read_peers(dirs).is_ok_and(|peers| peers.iter().any(|p| p.device == device));
+        (
+            op,
+            if paired {
+                device
+            } else {
+                "unpaired".to_owned()
+            },
+        )
+    });
+    (learned, result)
 }
 
 fn connect(addr: SocketAddr, op: Operation, name: &str, target: Os) -> Result<TcpTransport> {
