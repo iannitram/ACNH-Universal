@@ -701,6 +701,83 @@ fn loopback_tcp_streams_a_64_mib_build_with_bounded_buffers() {
     assert_eq!(format!("{:x}", hash.finalize()), expected.files[1].sha256);
 }
 
+// A Linux build: an ELF player and an ELF library, plus a plain text file. Unix only, like its test.
+#[cfg(unix)]
+fn publish_linux_player(folders: &Folders, name: &str) -> Bundle {
+    let root = folders.path("builds").join(name);
+    fs::create_dir_all(&root).unwrap();
+    let elf: &[u8] = b"\x7fELF\x02\x01\x01\x00 synthetic";
+    let contents: [(&str, &[u8]); 3] = [
+        ("acnh", elf),
+        ("libfoo.so.1", elf),
+        ("data.txt", b"plain text\n"),
+    ];
+    let mut files = Vec::new();
+    for (path, data) in contents {
+        fs::write(root.join(path), data).unwrap();
+        files.push(BundleFile {
+            path: path.into(),
+            size: data.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(data)),
+        });
+    }
+    let lines: String = files
+        .iter()
+        .map(|f| format!("file {} {} {}\n", f.size, f.sha256, f.path))
+        .collect();
+    let b = Bundle {
+        target: Os::Linux,
+        version: "3.0.2".into(),
+        commit: "synthetic-pin".into(),
+        build_id: format!("{:x}", Sha256::digest(lines.as_bytes()))[..16].into(),
+        files,
+    };
+    fs::write(root.join("bundle.txt"), bundle::to_text(&b)).unwrap();
+    b
+}
+
+#[cfg(unix)]
+#[test]
+fn loopback_pull_of_a_linux_build_installs_an_executable_player() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folders = Folders::new();
+    let expected = publish_linux_player(&folders, "linux");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let pulled = thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(60)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(60)))
+                .unwrap();
+            stream.set_nodelay(true).unwrap();
+            let mut transport = TcpTransport::from_stream(stream).unwrap();
+            hub::serve(&mut transport, &peer(), &folders.path("builds"), Os::Linux).unwrap()
+        });
+        let mut client = TcpTransport::connect(address).unwrap();
+        let b = hub::pull(&mut client, &peer(), Os::Linux, &folders.path("staged")).unwrap();
+        drop(client);
+        server.join().unwrap();
+        b
+    });
+    assert_eq!(pulled, expected);
+    bundle::install(&pulled, &folders.path("staged"), &folders.path("installed")).unwrap();
+    let mode = |name: &str| {
+        fs::metadata(folders.path("installed").join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode("acnh"), 0o700);
+    assert_eq!(mode("libfoo.so.1"), 0o700);
+    assert_eq!(mode("data.txt"), 0o600);
+}
+
 struct HashWriter<'a>(&'a mut Sha256);
 
 impl Write for HashWriter<'_> {

@@ -68,14 +68,14 @@ pub const IO_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// TCP byte stream whose peer is checked before connecting or accepting it for use.
 /// Every read and write has `IO_TIMEOUT`, so a silent peer cannot hang the other end.
 #[derive(Debug)]
-pub struct TcpTransport(TcpStream);
+pub struct TcpTransport(TcpStream, u64);
 
 impl TcpTransport {
     pub fn connect(addr: SocketAddr) -> Result<Self> {
         connect_home(addr, |addr| {
             let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
             Self::configure(&stream)?;
-            Ok(Self(stream))
+            Ok(Self(stream, 0))
         })
     }
 
@@ -83,13 +83,18 @@ impl TcpTransport {
     pub fn from_stream(stream: TcpStream) -> Result<Self> {
         check_home(stream.peer_addr()?.ip())?;
         Self::configure(&stream)?;
-        Ok(Self(stream))
+        Ok(Self(stream, 0))
     }
 
     fn configure(stream: &TcpStream) -> io::Result<()> {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))
+    }
+
+    /// Bytes written to the peer so far on this connection.
+    pub fn bytes_written(&self) -> u64 {
+        self.1
     }
 }
 
@@ -119,7 +124,9 @@ impl Read for TcpTransport {
 
 impl Write for TcpTransport {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        let written = self.0.write(buf)?;
+        self.1 += written as u64;
+        Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -829,7 +836,7 @@ mod publish;
 mod service;
 pub use host::{
     local_home_address, local_tailnet_address, pick_listen_addresses, HostConfig, HostStatus,
-    HubHost,
+    HubHost, RequestHook, RequestRecord,
 };
 pub use prepared::{
     lock_install_and_sweep, pull_prepared, pull_prepared_app, pull_prepared_app_with,

@@ -33,6 +33,9 @@ pub struct SdlAudioStream {
 pub type SdlAudioStreamCallback =
     extern "C" fn(*mut c_void, *mut SdlAudioStream, additional: i32, total: i32);
 
+/// `SDL_EventFilter` (`SDL_events.h`): an event watch; true keeps the event.
+pub type SdlEventFilter = extern "C" fn(*mut c_void, *mut SdlEvent) -> bool;
+
 /// `SDL_GUID` (`SDL_guid.h`): a 128-bit input-device id.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -347,6 +350,8 @@ extern "C" {
     pub fn SDL_OpenURL(url: *const c_char) -> bool;
 
     pub fn SDL_PollEvent(event: *mut SdlEvent) -> bool;
+    // The iPad's lifecycle watch (`SDL_events.h`): the event constants are the header's.
+    pub fn SDL_AddEventWatch(filter: SdlEventFilter, userdata: *mut c_void) -> bool;
     pub fn SDL_PumpEvents();
     pub fn SDL_PeepEvents(
         events: *mut SdlEvent,
@@ -547,6 +552,9 @@ mod stubs {
         false
     }
     pub unsafe fn SDL_PollEvent(_event: *mut SdlEvent) -> bool {
+        false
+    }
+    pub unsafe fn SDL_AddEventWatch(_filter: SdlEventFilter, _userdata: *mut c_void) -> bool {
         false
     }
     pub unsafe fn SDL_PumpEvents() {}

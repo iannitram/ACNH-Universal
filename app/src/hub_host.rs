@@ -139,6 +139,17 @@ impl HubController {
                 listeners.push(listener);
             }
         }
+        let logs = self.dirs.logs();
+        let on_request = std::sync::Arc::new(move |record: &hub::RequestRecord| {
+            let _ = std::fs::create_dir_all(&logs);
+            let mut line = record.to_string();
+            line.push('\n');
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs.join("hub.log"))
+                .and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+        });
         self.host = Some(HubHost::start(
             self.dirs.clone(),
             listeners,
@@ -149,6 +160,7 @@ impl HubController {
                 prepared: None,
                 pair: true,
                 announce: self.announce,
+                on_request: Some(on_request),
             },
         )?);
         Ok(())
