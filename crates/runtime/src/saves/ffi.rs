@@ -31,12 +31,30 @@ pub extern "C" fn acnh_saves_save_dir(
     emit_string(cb, ctx, &s);
 }
 
+/// Puts `device_save.old` back when a swap was cut short; `false` (and `err_cb` says why) when the island in play
+/// can't be read or put back, so the game must not start and make an empty folder in its place.
+#[no_mangle]
+pub extern "C" fn acnh_saves_recover(
+    err_cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
+    err_ctx: *mut c_void,
+) -> bool {
+    let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let root = host_data_root();
+    let mut err = String::new();
+    let ok = recover(&root, &mut err);
+    if !ok {
+        emit_string(err_cb, err_ctx, &err);
+    }
+    ok
+}
+
 /// Returns `true` when a complete ACNH device save exists.
 #[no_mangle]
 pub extern "C" fn acnh_saves_has_save() -> bool {
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
-    recover(&root);
+    let mut err = String::new();
+    let _ = recover(&root, &mut err);
     flat_save(&device_dir(&root), None)
 }
 
@@ -193,7 +211,8 @@ pub extern "C" fn acnh_saves_export_save(
     };
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
-    recover(&root);
+    let mut rerr = String::new();
+    let _ = recover(&root, &mut rerr);
     let src = device_dir(&root);
     let mut err = String::new();
     if !flat_save(&src, Some(&mut err)) {
@@ -267,7 +286,8 @@ pub extern "C" fn acnh_saves_backup_now(
 ) {
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
-    recover(&root);
+    let mut rerr = String::new();
+    let _ = recover(&root, &mut rerr);
     let mut err = String::new();
     let name = backup_locked(&root, &mut err, automatic);
     if name.is_empty() && !err.is_empty() {

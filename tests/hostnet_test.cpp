@@ -569,6 +569,17 @@ static void reuse_test() {
     CHECK(guest_bind(second, port) == 0);
     guest(hostnet_Close, second);
     guest(hostnet_Close, next);
+#if defined(__APPLE__) && defined(SO_REUSEPORT)
+    // Linux refuses SO_REUSEADDR-only and SO_REUSEPORT-only sockets at one port; macOS must too.
+    const int addr_only = guest_socket();
+    guest_set(addr_only, 0x4, 1);
+    CHECK(guest_bind(addr_only, 0) == 0);
+    const int port_only = guest_socket();
+    guest_set(port_only, 0x200, 1);
+    CHECK(guest_bind(port_only, guest_port(addr_only)) != 0);
+    guest(hostnet_Close, port_only);
+    guest(hostnet_Close, addr_only);
+#endif
 #endif
 }
 

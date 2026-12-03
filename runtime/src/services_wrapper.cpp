@@ -35,6 +35,7 @@
 #include "hle_hostnet.h"
 #include "hle_ldn.h"
 #include "ipc.h"
+#include "jpeg_size.h"
 #include "kernel.h"
 #include "language.h"
 #include "nextendo.h"
@@ -1064,6 +1065,29 @@ void hle_jpeg_set_pixel_data(CPU& c) {
     call(c, real);
 }
 NX_HLE("_ZN2nn5image11JpegEncoder12SetPixelDataEPKvNS0_11PixelFormatERKNS0_9DimensionEi", hle_jpeg_set_pixel_data);
+
+// Result Decode(JpegDecoder*, void* pixels, size_t size, int lineAlignment): Happy Home Paradise decodes each photo
+// straight into a texture's memory, a target it cleared on the GPU first. The CPU's pixels are uploaded over that.
+void hle_jpeg_decode(CPU& c) {
+    static const uint64_t real = find_symbol("_ZN2nn5image11JpegDecoder6DecodeEPvmi");
+    // Dimension GetAnalyzedDimension() const: the decoded picture's size, which may be smaller than the buffer.
+    static const uint64_t dimension = find_symbol("_ZNK2nn5image11JpegDecoder20GetAnalyzedDimensionEv");
+    const uint64_t pixels = c.x[1], buffer = c.x[2];
+    const int32_t align = int32_t(c.x[3]);
+    uint64_t size = buffer;  // without GetAnalyzedDimension: the whole buffer
+    if (dimension) {
+        const uint64_t d = nvn::guest_call(c, dimension, {c.x[0]});  // {int32 width, int32 height} in x0
+        const int32_t w = int32_t(uint32_t(d)), h = int32_t(uint32_t(d >> 32));
+        if (w > 0 && h > 0 && w <= 8192 && h <= 8192) size = decoded_size(buffer, w, h, align);
+    }
+    call(c, real);
+    static int logged = 0;
+    if (logged++ < 8)
+        log("jpeg: Decode %llu bytes (buffer %llu) at %llx: result %#x", (unsigned long long)size,
+            (unsigned long long)buffer, (unsigned long long)pixels, uint32_t(c.x[0]));
+    if (pixels && size && uint32_t(c.x[0]) == 0) textures_written(pixels, size);
+}
+NX_HLE("_ZN2nn5image11JpegDecoder6DecodeEPvmi", hle_jpeg_decode);
 
 // album
 void hle_album_save(CPU& c) {

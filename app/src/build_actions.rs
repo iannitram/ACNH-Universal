@@ -83,6 +83,29 @@ impl BuildActions {
         (installed, local.then_some(prepare_root))
     }
 
+    /// The "Prepare again" note when this machine's prepared folder was built for a newer
+    /// x86-64 CPU than this one (`a150deb`, `bb18f27`): `None` when it runs here (or on ARM).
+    pub fn prepared_level_problem(&self) -> Option<String> {
+        self.prepared_level_problem_for(acnh_core::prepare::host_level())
+    }
+
+    /// [`prepared_level_problem`](Self::prepared_level_problem) with the CPU's level passed
+    /// in, the seam the tests use instead of reading the machine. A machine with no local
+    /// prepared game (a contained app) has no level to check.
+    pub fn prepared_level_problem_for(&self, host: u8) -> Option<String> {
+        let prepared = self.prepare_root();
+        if !prepared.join("analysis/main.bin").is_file() && !prepared.join("cpu.txt").is_file() {
+            return None;
+        }
+        // A CPU below x86-64-v2 runs no build: preparing again here would not help it, and the
+        // player's own CPU check says so (`a150deb`).
+        if host < acnh_core::prepare::V2 {
+            return None;
+        }
+        acnh_core::prepare::level_problem(&prepared, host)
+            .map(|why| format!("{}\n\n{why}", acnh_core::prepare::PREPARE_AGAIN))
+    }
+
     pub fn installed(&self, player: &Path) -> bool {
         if !player.is_file() {
             return false;
@@ -361,7 +384,7 @@ fn prepare_targets(os: Os, report: &dyn Fn(String), run: &mut PrepareTarget<'_>)
                 return Err(Error::Build(format!(
                     "{}: {e}",
                     if stage.is_empty() { "prepare" } else { &stage }
-                )))
+                )));
             }
         }
     }
@@ -390,6 +413,51 @@ mod tests {
         let mut expected: Vec<String> = recipe::STAGES.iter().map(|s| s.key().into()).collect();
         expected.push("ios is not supported yet; skipped".into());
         assert_eq!(*messages.borrow(), expected);
+    }
+
+    #[test]
+    fn a_prepared_folder_from_a_newer_cpu_is_reported_for_prepare_again() {
+        let root = tempfile::tempdir().unwrap();
+        let vars = Vars {
+            home: root.path().into(),
+            data: root.path().join("data"),
+            config: root.path().join("config"),
+        };
+        let actions = BuildActions {
+            dirs: AppDirs::for_os(Os::Linux, &vars),
+            os: Os::Linux,
+        };
+        let prepared = actions.prepare_root();
+        std::fs::create_dir_all(&prepared).unwrap();
+        std::fs::write(prepared.join("cpu.txt"), "x86-64-v3\n").unwrap();
+
+        let why = actions
+            .prepared_level_problem_for(acnh_core::prepare::V2)
+            .expect("a v3 folder on a v2 CPU");
+        assert!(why
+            .starts_with("This game folder's code was built on a computer with a newer processor"));
+        assert!(why.contains("Prepare again"));
+        assert!(why.contains("cpu: the library is built for x86-64-v3"));
+        // Below x86-64-v2 nothing is built that runs: no note to prepare again.
+        assert!(actions
+            .prepared_level_problem_for(acnh_core::prepare::V1)
+            .is_none());
+        assert!(actions
+            .prepared_level_problem_for(acnh_core::prepare::V3)
+            .is_none());
+
+        acnh_core::prepare::write_prepared_level(
+            &prepared,
+            acnh_core::prepare::V2,
+            acnh_core::prepare::REVISION,
+        )
+        .unwrap();
+        assert!(actions
+            .prepared_level_problem_for(acnh_core::prepare::V3)
+            .is_none());
+        assert!(actions
+            .prepared_level_problem_for(acnh_core::prepare::V2)
+            .is_none());
     }
 
     struct Tools(Vec<(&'static str, &'static str)>);

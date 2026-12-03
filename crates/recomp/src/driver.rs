@@ -2,6 +2,7 @@
 
 use crate::{
     analyse::{analyse, Analysis, Function},
+    clobbers,
     emit::{self, CacheOptions, Emitter},
     load::{self, load, Module},
 };
@@ -10,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Reference base address where `--base` addresses are measured from (`NX_BASE` of the reference layout).
@@ -545,6 +547,25 @@ pub fn remove_stale_chunks(out: &Path, keep: usize) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The brs whose jump table is not known to be complete: a target it misses is fatal at run time ("call into the
+/// middle of a function"). Printed too: a prepared game folder keeps no report.txt.
+fn jump_notes(an: &Analysis, name: &str) -> Vec<String> {
+    let mut out = vec![format!(
+        "  {} br with a jump table not fully known",
+        an.jump_notes.len()
+    )];
+    for (&a, note) in &an.jump_notes {
+        let (start, end) = an
+            .function_at(a)
+            .map(|f| (f.start, f.end))
+            .unwrap_or((a, a));
+        out.push(format!(
+            "  {name}+{a:x} (function {start:x}-{end:x}): {note}"
+        ));
+    }
+    out
+}
+
 /// Recompile an NSO module to C++ into `opts.out`.
 pub fn recompile(
     opts: &RecompileOptions,
@@ -559,6 +580,12 @@ pub fn recompile(
         an.jump_tables.len(),
         t.elapsed().as_secs_f64()
     ));
+    // The brs whose jump table is not known to be complete: a target it misses is fatal at run time ("call into
+    // the middle of a function"). Logged too: a prepared game folder keeps no report.txt.
+    let notes = jump_notes(&an, &opts.name);
+    for line in notes.iter().take(200) {
+        log(line);
+    }
 
     std::fs::create_dir_all(&opts.out)?;
     let hooks = match &opts.hooks {
@@ -579,6 +606,28 @@ pub fn recompile(
         }
         None => None,
     };
+
+    let mut clobbers = clobbers::analyze(&m, &an, None);
+    if let Some(v) = variant.as_ref() {
+        // A function either body of which clobbers does.
+        let mut own2: Option<clobbers::Clobbers> = None;
+        loop {
+            let new2 = clobbers::analyze(&v.module, &v.analysis, Some(&clobbers));
+            if own2.as_ref() == Some(&new2) {
+                break;
+            }
+            clobbers = clobbers::analyze(&m, &an, Some(&new2));
+            own2 = Some(new2);
+        }
+        for (address, mask) in own2.unwrap_or_default() {
+            *clobbers.entry(address).or_default() |= mask;
+        }
+    }
+    log(&format!(
+        "  {} functions may change callee-saved registers",
+        clobbers.len()
+    ));
+    let clobbers = Arc::new(clobbers);
 
     let funcs: Vec<Function> = match &opts.only {
         Some(want) => an
@@ -628,6 +677,7 @@ pub fn recompile(
                 emitter.options.hooks = hooks.clone();
                 emitter.options.trace_sp = trace_sp.clone();
                 emitter.options.cache = cache;
+                emitter.clobbers = Some(Arc::clone(&clobbers));
 
                 let mut v_emitter = match variant.as_ref() {
                     Some(v) => {
@@ -635,6 +685,7 @@ pub fn recompile(
                         ve.options.hooks = hooks.clone();
                         ve.options.trace_sp = trace_sp.clone();
                         ve.options.cache = cache;
+                        ve.clobbers = Some(Arc::clone(&clobbers));
                         Some(ve)
                     }
                     None => None,
@@ -711,6 +762,7 @@ pub fn recompile(
         ve.options.hooks = hooks;
         ve.options.trace_sp = trace_sp;
         ve.options.cache = cache;
+        ve.clobbers = Some(Arc::clone(&clobbers));
         let mut bodies = Vec::with_capacity(v.new.len());
         for f in &v.new {
             bodies.push(ve.function(f)?);
@@ -755,11 +807,12 @@ pub fn recompile(
         .unwrap();
         writeln!(
             rpt,
-            "jump tables {}, unresolved br (indirect tail calls) {}\n",
+            "jump tables {}, unresolved br (indirect tail calls) {}",
             an.jump_tables.len(),
             an.unresolved_br.len()
         )
         .unwrap();
+        writeln!(rpt, "{}\n", notes.join("\n")).unwrap();
         for (mn, n) in &unhandled_sorted {
             writeln!(rpt, "{n:8} {mn}").unwrap();
         }

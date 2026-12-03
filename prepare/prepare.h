@@ -43,7 +43,7 @@ struct Options {
     // copy. Taken on its own when the RomFS already is there.
     bool in_place = false;
     std::string zig, zig_lib;  // the toolchain (zig_lib: its lib folder when not beside it, Android)
-    std::string shader_tool;   // spirv_harness, NativeAOT (tools/build_shader_tool.py)
+    std::string shader_tool;   // spirv_harness, NativeAOT (acnh-universal dev shader-tool)
     std::string cache;         // zig's caches; "": <out>/.import/zig-cache, removed as each library is built
     unsigned jobs = 0;         // compile jobs; 0: the cores, as many as the memory holds
     int x86_level = 0;         // x86-64 platforms: their library's level, 2 or 3; 0: this CPU's (gl::default_x86_level)

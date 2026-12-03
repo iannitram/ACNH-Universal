@@ -59,6 +59,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "test_virtual_pad.h"
 #include "touch_input.h"
 #include "touch_layout.h"
 #if TARGET_OS_IPHONE
@@ -940,7 +941,14 @@ extern "C" void acnh_platform_host_drain_main_work() {
     for (auto& fn : work) fn();
 }
 
-extern "C" void acnh_platform_host_sample_input() { sample_input(); }
+// Each turn of the Rust event loop: the scripted test gamepad's due steps (SDL sends their events at the next pump),
+// then the keyboard/gamepad sample.
+extern "C" void acnh_platform_host_sample_input() {
+#if !TARGET_OS_IPHONE
+    test_virtual_pad_poll();  // TEST ONLY: runs the scripted gamepad's due steps
+#endif
+    sample_input();
+}
 
 extern "C" void acnh_platform_host_on_quit() {
     nx::olsc_backup_on_exit();
@@ -1080,6 +1088,9 @@ int main(int argc, char** argv) {
     // The main thread's SDL_Init (app metadata and the background-controller hint included) and its event loop live
     // in Rust.
     if (!nx::plat::sdl_start()) return 1;
+#if !TARGET_OS_IPHONE
+    test_virtual_pad_start();  // TEST ONLY: NX_TEST_VIRTUAL_PAD, a scripted gamepad (test_virtual_pad.cpp)
+#endif
 
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
 #ifdef NX_GAME_DYNAMIC

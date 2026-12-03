@@ -100,6 +100,10 @@ struct Options {
     sync_arg: Option<String>,
     os: Option<String>,
     install: Option<PathBuf>,
+    android: bool,
+    sizes: Option<PathBuf>,
+    packages: Vec<String>,
+    dev_args: Vec<String>,
 }
 
 fn parse(args: &[String]) -> std::result::Result<Options, String> {
@@ -128,11 +132,16 @@ fn parse(args: &[String]) -> std::result::Result<Options, String> {
             continue;
         }
 
-        if matches!(options.command.as_str(), "hub" | "sync")
+        if matches!(options.command.as_str(), "hub" | "sync" | "dev")
             && options.hub_action.is_none()
             && !arg.starts_with('-')
         {
             options.hub_action = Some(arg.clone());
+            index += 1;
+            continue;
+        }
+        if options.command == "dev" && options.hub_action.is_some() && !arg.starts_with('-') {
+            options.dev_args.push(arg.clone());
             index += 1;
             continue;
         }
@@ -171,10 +180,14 @@ fn parse(args: &[String]) -> std::result::Result<Options, String> {
                 options.with_prepared = true;
                 index += 1;
             }
+            "--android" if inline.is_none() => {
+                options.android = true;
+                index += 1;
+            }
             "--game" | "--target" | "--out" | "--profile" | "--address" | "--name" | "--peer"
             | "--hub" | "--prepared" | "--version" | "--commit" | "--build-id" | "--abi"
             | "--last-sync" | "--free" | "--keep" | "--server" | "--user" | "--device" | "--os"
-            | "--install" => {
+            | "--install" | "--package" | "--sizes" => {
                 let value = match inline {
                     Some(value) => {
                         index += 1;
@@ -230,6 +243,8 @@ fn set_value(options: &mut Options, flag: &str, value: String) -> std::result::R
         "--device" => options.device = Some(value),
         "--os" => options.os = Some(value),
         "--install" => options.install = Some(PathBuf::from(value)),
+        "--sizes" => options.sizes = Some(PathBuf::from(value)),
+        "--package" => options.packages.push(value),
         _ => return Err(format!("unknown option {flag}\n{USAGE}")),
     }
     Ok(())
@@ -307,6 +322,7 @@ pub fn run(args: Vec<String>, cx: &mut Context<'_>) -> i32 {
         "steam-add" => steam_add(&options),
         "hub" => hub_command(&options, cx),
         "fleet" => fleet_command(&options),
+        "dev" => dev_command(&options),
         "manifest" => manifest_command(&options, cx),
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         "cloud-upload" => cloud_upload(&options, cx),
@@ -374,7 +390,7 @@ fn build(options: &Options) -> Result<i32> {
     let out = options
         .out
         .clone()
-        .unwrap_or_else(|| default_build_out(&vars));
+        .unwrap_or_else(|| default_build_out(Os::current(), &vars));
     let dirs = AppDirs::new(&vars);
     let request = prepare::local_request(
         &dirs,
@@ -406,8 +422,30 @@ fn build(options: &Options) -> Result<i32> {
 }
 
 /// Where `build` makes its output without `--out`: the data root's `prepared/` folder.
-fn default_build_out(vars: &Vars) -> PathBuf {
-    AppDirs::new(vars).data_root().join("prepared")
+fn default_build_out(os: Os, vars: &Vars) -> PathBuf {
+    AppDirs::for_os(os, vars).data_root().join("prepared")
+}
+
+/// The game folder `play` hands the player: the one `build` made (`default_build_out`), or
+/// the local prepare the app saved, when it holds `analysis/main.bin`. A packed
+/// `<folder>/game` keeps winning, as `player_env`'s order says.
+fn play_game_root(os: Os, vars: &Vars, dirs: &AppDirs, launcher: &Path) -> Option<PathBuf> {
+    if acnh_core::player_env::packed_game(os, launcher).is_some() {
+        return None;
+    }
+    [
+        default_build_out(os, vars),
+        prepare::prepared_folder(os, dirs),
+    ]
+    .into_iter()
+    .find(|folder| folder.join("analysis/main.bin").is_file())
+}
+
+/// The environment `play` starts the player with (`acnh_core::player_env`'s builder).
+pub fn play_env(os: Os, vars: &Vars, launcher: &Path) -> Result<Vec<(String, String)>> {
+    let dirs = AppDirs::for_os(os, vars);
+    let game_root = play_game_root(os, vars, &dirs, launcher);
+    acnh_core::player_env::player_env(os, &dirs, launcher, game_root)
 }
 
 fn play(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
@@ -451,7 +489,7 @@ fn play(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let save_dir = saves::save_dir(&root);
     let backups = saves::backups_dir(&root);
     // The one builder the app uses too (`acnh_core::player_env`).
-    let env = acnh_core::player_env::player_env(os, &dirs, &launcher, None)?;
+    let env = play_env(os, &vars, &launcher)?;
     let guard = Guard {
         inner: relay,
         keep: options.keep,
@@ -969,6 +1007,63 @@ fn fleet_command(_options: &Options) -> Result<i32> {
     Ok(0)
 }
 
+/// Show a dev command's message where its user looks: the library returns them, never prints.
+fn print_dev_note(note: acnh_core::prepare::DevNote) {
+    use acnh_core::prepare::DevNote;
+    match note {
+        DevNote::Line(text) => println!("{text}"),
+        DevNote::Warning(text) => println!("WARNING: {text}"),
+        DevNote::Annotation(text) => {
+            if std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| !value.is_empty()) {
+                println!("::warning::{text}");
+            }
+        }
+    }
+}
+
+/// The hidden `dev` commands the build scripts call (the old tools' replacements).
+fn dev_command(options: &Options) -> Result<i32> {
+    let usage = "usage: acnh-universal dev fetch-zig <host> <dest> [--android] | fetch-zig --sizes <zig folder> | shader-tool <rid> <dest> | rust-licenses <out> [--target <t>] [--package <p>]...";
+    let argument = |index: usize, label: &str| {
+        options
+            .dev_args
+            .get(index)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| Error::Env(format!("{label} is required\n{usage}")))
+    };
+    match options.hub_action.as_deref() {
+        Some("fetch-zig") => {
+            if let Some(root) = options.sizes.as_deref() {
+                acnh_core::prepare::dev_fetch_zig_sizes(root)?;
+            } else {
+                acnh_core::prepare::dev_fetch_zig(
+                    argument(0, "<host>")?,
+                    Path::new(argument(1, "<dest>")?),
+                    options.android,
+                )?;
+            }
+        }
+        Some("shader-tool") => {
+            acnh_core::prepare::dev_shader_tool(
+                argument(0, "<rid>")?,
+                Path::new(argument(1, "<dest>")?),
+                &mut print_dev_note,
+            )?;
+        }
+        Some("rust-licenses") => {
+            let target = options.target.as_deref().unwrap_or("aarch64-linux-android");
+            acnh_core::prepare::dev_rust_licenses(
+                Path::new(argument(0, "<out>")?),
+                target,
+                &options.packages,
+            )?;
+        }
+        _ => return Err(Error::Env(usage.into())),
+    }
+    Ok(0)
+}
+
 /// `manifest`: the one writer of a game folder's `manifest.json` (the staging scripts call it).
 fn manifest_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let folder = options
@@ -1049,8 +1144,11 @@ mod tests {
             _ => None,
         })
         .unwrap();
-        let out = default_build_out(&vars);
-        assert!(out.starts_with(AppDirs::new(&vars).data_root()), "{out:?}");
+        let out = default_build_out(Os::current(), &vars);
+        assert!(
+            out.starts_with(AppDirs::for_os(Os::current(), &vars).data_root()),
+            "{out:?}"
+        );
         assert!(out.ends_with("prepared"));
         assert!(!out.starts_with(env!("CARGO_MANIFEST_DIR")));
     }

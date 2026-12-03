@@ -496,7 +496,7 @@ std::string check_toolchain(const std::string& zig, const std::string& zig_lib) 
            (listed ? " of its " + std::to_string(listed) + " files" : " files") + " missing or changed (" + first +
            "). An antivirus or a cleaner may have removed or emptied them: check that the package's SHA-256 is the "
            "one on its GitHub release page, restore only those files in the antivirus, or put the toolchain back "
-           "(tools/fetch_zig.py, or ACNH Universal's package again)";
+           "(acnh-universal dev fetch-zig, or ACNH Universal's package again)";
 }
 
 // A step that failed only because a toolchain file could not be opened is run again, a little later, a few times.
@@ -743,7 +743,7 @@ int build(const Options& o, std::string& error) {
         return std::string(kToolchainFault) + " (" + lib_dir + ") are damaged or blocked: an antivirus or a cleaner " +
                "is probably removing or changing them. Check that the package's SHA-256 is the one on its GitHub " +
                "release page, restore only those files in the antivirus, or put the toolchain back " +
-               "(tools/fetch_zig.py, or ACNH Universal's package again), then prepare the game again with the same " +
+               "(acnh-universal dev fetch-zig, or ACNH Universal's package again), then prepare the game again with the same " +
                "files and folder.\n" + what;
     };
 

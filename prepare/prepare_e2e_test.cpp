@@ -7,8 +7,8 @@
 //   prepare_e2e_test base <source dir> <work dir> <acnh_prepare> <fake shader tool>
 //   prepare_e2e_test zig <source dir> <work dir> <fake shader tool> <zig folder> <python> <zig host>
 // zig: the Compile stage with a real zig on tools/make_fake_gen.py's stand-in for the recompiled code (fetched with
-// tools/fetch_zig.py into <zig folder> when it is not there; exit 77, skipped, when that cannot be done), the library
-// loaded and its ABI checked against the player's (NX_GAME_ABI).
+// `acnh-universal dev fetch-zig` into <zig folder> when it is not there; exit 77, skipped, when that cannot be
+// done), the library loaded and its ABI checked against the player's (NX_GAME_ABI).
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -945,10 +945,12 @@ static int zig(const fs::path& src, const fs::path& work, const fs::path& tool, 
             std::puts("SKIP: no zig, and no Python or zig host to fetch it with");
             return 77;
         }
-        std::printf("fetching zig into %s (tools/fetch_zig.py)\n", s(zig_dir).c_str());
+        std::printf("fetching zig into %s (acnh-universal dev fetch-zig)\n", s(zig_dir).c_str());
         std::fflush(stdout);
-        if (sh("\"" + python + "\" -I " + q(src / "tools" / "fetch_zig.py") + " " + host + " " + q(zig_dir)) != 0 ||
-            !fs::exists(zig_exe)) {
+        const std::string fetch = "cargo run -q --release --locked --manifest-path " +
+                                  q(src / "Cargo.toml") +
+                                  " -p acnh-cli --bin acnh-universal -- dev fetch-zig " + host + " " + q(zig_dir);
+        if (sh(fetch) != 0 || !fs::exists(zig_exe)) {
             std::puts("SKIP: zig could not be downloaded (no network?): the compile step is not tested");
             return 77;
         }

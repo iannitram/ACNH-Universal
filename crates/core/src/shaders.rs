@@ -4,12 +4,15 @@
 //! adds the blocks embedded in `main` (`exefs`) and the variations only models carry
 //! (`model`), so the SPIR-V harness sees the same tree and writes the same `summary.txt`.
 //!
-//! The Maxwell formats themselves (BNSH, FSHA, VFXB, BAHS, the sample pair) are still read by
-//! the tools under `tools/maxwell/`; this module is the stage driver, as upstream's script
-//! was, and calls them with the same arguments and logs. Its per-container work is behind
-//! [`Tools`], so the grouping and the cleanup can be tested without a game folder.
+//! The Maxwell formats themselves (BNSH, FSHA, VFXB, BAHS, the sample pair) are read by the Rust
+//! port in [`crate::maxwell::containers`], and the blocks embedded in `main` (`exefs`) and the
+//! variations only models carry (`model`) by [`crate::maxwell::exefs`] and
+//! [`crate::maxwell::model`]. This module is the stage driver, as upstream's script was, and
+//! keeps the same logs. Its per-container work is behind [`Tools`], so the grouping and the
+//! cleanup can be tested without a game folder.
 
 use crate::error::{Error, Result};
+use crate::maxwell::{containers, exefs, model};
 use crate::prepare::{find_on_path, has_dotnet_10, repo_root};
 use std::ffi::OsStr;
 use std::fs;
@@ -40,26 +43,22 @@ pub struct Summary {
     pub notes: Vec<String>,
 }
 
-/// Where the tools that read the containers live: the repo root and the Python interpreter.
+/// Where the shader tools live: the repository root, which is also the output guard's repository.
 #[derive(Debug, Clone)]
 pub struct Tools {
     pub root: PathBuf,
-    pub python: String,
 }
 
 impl Default for Tools {
     fn default() -> Tools {
-        Tools {
-            root: repo_root(),
-            python: if cfg!(windows) { "python" } else { "python3" }.to_owned(),
-        }
+        Tools { root: repo_root() }
     }
 }
 
 impl Tools {
-    /// Tools rooted at `root` and run with `python`.
-    pub fn new(root: PathBuf, python: String) -> Tools {
-        Tools { root, python }
+    /// Tools rooted at `root`.
+    pub fn new(root: PathBuf) -> Tools {
+        Tools { root }
     }
 }
 
@@ -129,7 +128,7 @@ pub fn extract(romfs: &Path, main: &Path, out: &Path, jobs: u32, full: bool) -> 
     extract_with(&Tools::default(), romfs, main, out, jobs, full)
 }
 
-/// [`extract`] with the container tools given (`root` and `python`).
+/// [`extract`] with the tools rooted at the given repository `root`.
 pub fn extract_with(
     tools: &Tools,
     romfs: &Path,
@@ -143,22 +142,6 @@ pub fn extract_with(
             "no {}: import the game first",
             romfs.display()
         )));
-    }
-    // The container formats are still read by the tools under `tools/maxwell/`. Without
-    // them (a binary installed away from its checkout) every group would fail and the stage
-    // would carry on with an empty tree: refuse with a plain message instead.
-    for script in [
-        "tools/maxwell/containers.py",
-        "tools/maxwell/exefs_shaders.py",
-        "tools/maxwell/model_shaders.py",
-    ] {
-        let path = tools.root.join(script);
-        if !path.is_file() {
-            return Err(Error::Io(format!(
-                "missing {}: the shaders stage needs a checkout of the repository",
-                path.display()
-            )));
-        }
     }
     fs::create_dir_all(out)?;
 
@@ -210,43 +193,27 @@ pub fn extract_with(
 
     cleanup(out)?;
 
-    let exefs = out.join("exefs");
     let exefs_log = out.join("exefs.log");
-    let exefs_args = [main.as_os_str(), OsStr::new("--extract"), exefs.as_os_str()];
-    match run_script(
-        tools,
-        "tools/maxwell/exefs_shaders.py",
-        &exefs_args,
-        &exefs_log,
-    ) {
-        Ok(true) => {}
-        Ok(false) => report("exefs", out, &mut failed, &mut notes),
+    let exefs_dir = out.join("exefs");
+    match exefs::extract_in(&tools.root, main, &exefs_dir) {
+        Ok(outcome) => write_notes(&exefs_log, &outcome.notes)?,
         Err(error) => {
-            failed += 1;
-            notes.push(format!("FAIL exefs: {error}"));
+            let _ = fs::write(&exefs_log, format!("{error}\n"));
+            report("exefs", out, &mut failed, &mut notes);
         }
     }
 
     let model_log = out.join("model.log");
-    let models = romfs.join("Model");
-    let model_workers = workers(jobs, usize::MAX / 2).to_string();
-    let model_args = [
-        models.as_os_str(),
-        out.as_os_str(),
-        OsStr::new("--jobs"),
-        OsStr::new(model_workers.as_str()),
-    ];
-    match run_script(
-        tools,
-        "tools/maxwell/model_shaders.py",
-        &model_args,
-        &model_log,
+    match model::extract_in(
+        &tools.root,
+        &romfs.join("Model"),
+        out,
+        workers(jobs, usize::MAX / 2),
     ) {
-        Ok(true) => {}
-        Ok(false) => report("model", out, &mut failed, &mut notes),
+        Ok(outcome) => write_notes(&model_log, &outcome.notes)?,
         Err(error) => {
-            failed += 1;
-            notes.push(format!("FAIL model: {error}"));
+            let _ = fs::write(&model_log, format!("{error}\n"));
+            report("model", out, &mut failed, &mut notes);
         }
     }
 
@@ -335,7 +302,7 @@ impl Runner for ProcessRunner {
         out: &Path,
         jobs: u32,
     ) -> Result<()> {
-        let tools = Tools::new(root.to_owned(), Tools::default().python);
+        let tools = Tools::new(root.to_owned());
         let summary = extract_with(&tools, romfs, main, out, jobs, false)?;
         // A run with failures must not stand as the current result: the error keeps the
         // stage's record unwritten, so the next run extracts again.
@@ -502,40 +469,36 @@ pub fn stage_with(
 
 fn run_container(tools: &Tools, group: &Group, out: &Path) -> Result<bool> {
     let log_path = out.join(format!("{}.log", group.name));
-    let log = fs::File::create(&log_path)?;
-    let stderr = log.try_clone().ok();
-    let mut command = Command::new(&tools.python);
-    command
-        .arg(tools.root.join("tools/maxwell/containers.py"))
-        .arg(&group.path)
-        .arg("--extract")
-        .arg(out.join(&group.name))
-        .arg("--unique")
-        .stdout(Stdio::from(log));
-    if let Some(stderr) = stderr {
-        command.stderr(Stdio::from(stderr));
+    let mut log = fs::File::create(&log_path)?;
+    let name = group
+        .path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default();
+    let outdir = out.join(&group.name);
+    let result = crate::sarc::read(&group.path)
+        .and_then(|data| containers::extract_in(&tools.root, &data, name, &outdir, true));
+    match result {
+        Ok(files) => {
+            writeln!(log, "extracted {files} files to {}", outdir.display())?;
+            Ok(true)
+        }
+        Err(error) => {
+            writeln!(log, "{error}")?;
+            Ok(false)
+        }
     }
-    let status = command
-        .status()
-        .map_err(|error| Error::Io(format!("cannot run {}: {error}", tools.python)))?;
-    Ok(status.success())
 }
 
-fn run_script(tools: &Tools, script: &str, args: &[&OsStr], log_path: &Path) -> Result<bool> {
-    let log = fs::File::create(log_path)?;
-    let stderr = log.try_clone().ok();
-    let mut command = Command::new(&tools.python);
-    command
-        .arg(tools.root.join(script))
-        .args(args)
-        .stdout(Stdio::from(log));
-    if let Some(stderr) = stderr {
-        command.stderr(Stdio::from(stderr));
+/// Write the lines a Rust extraction reports to its stage log, as the Python helper's stdout
+/// and stderr used to be.
+fn write_notes(log_path: &Path, notes: &[String]) -> Result<()> {
+    let mut text = notes.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
     }
-    let status = command
-        .status()
-        .map_err(|error| Error::Io(format!("cannot run {}: {error}", tools.python)))?;
-    Ok(status.success())
+    fs::write(log_path, text)?;
+    Ok(())
 }
 
 fn report(name: &str, out: &Path, failed: &mut usize, notes: &mut Vec<String>) {

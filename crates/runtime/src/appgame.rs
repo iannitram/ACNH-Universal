@@ -109,7 +109,7 @@ fn check_expected(manifest: &Manifest, abi: &str, builds: &str) -> Result<(), Er
     };
     // The build was matched above (in any case); `validate` also checks the ABI, every path and
     // every hash.
-    manifest.validate(&manifest.build_id, abi)
+    manifest.validate(&[manifest.build_id.as_str()], abi)
 }
 
 fn parse(manifest: &[u8], abi: &str, builds: &str) -> Result<Manifest, Error> {
