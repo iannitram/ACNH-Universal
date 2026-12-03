@@ -1,0 +1,121 @@
+//! `acnh-universal build --game <folder> [--target <os>] [--out <folder>]`.
+
+use acnh_core::gamefolder;
+use acnh_core::platform::{AppDirs, Os, Vars};
+use acnh_core::prepare;
+use acnh_core::{Error, Result};
+use std::path::PathBuf;
+
+use crate::options::{scan, Accepts};
+
+/// `build --game <folder> [--target <os>] [--out <folder>]`.
+#[derive(Default)]
+pub(crate) struct BuildOptions {
+    pub(crate) game: Option<PathBuf>,
+    pub(crate) target: Option<String>,
+    pub(crate) out: Option<PathBuf>,
+    pub(crate) json: bool,
+    pub(crate) help: bool,
+}
+
+common!(BuildOptions);
+
+pub(crate) fn parse_build(
+    command: &str,
+    args: &[String],
+) -> std::result::Result<BuildOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--game", "--target", "--out"],
+            bools: &[],
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(BuildOptions {
+        game: raw.value("--game").map(PathBuf::from),
+        target: raw.value("--target"),
+        out: raw.value("--out").map(PathBuf::from),
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+pub(crate) fn build(options: &BuildOptions) -> Result<i32> {
+    let game = options
+        .game
+        .as_deref()
+        .ok_or_else(|| Error::Env("--game <folder> is not set".into()))?;
+    let target = match options.target.as_deref() {
+        Some(key) => Os::from_key(key).ok_or_else(|| {
+            Error::Unsupported(format!(
+                "unknown target {key}: linux, windows, mac, ios or android"
+            ))
+        })?,
+        None => Os::current(),
+    };
+    let vars = Vars::from_lookup(Os::current(), |name| std::env::var(name).ok())?;
+    // Every build holds the recompiled game: by default it is made in the data root's
+    // `prepared/` folder, never in a git work tree (nor at a path baked in at compile time).
+    let out = options
+        .out
+        .clone()
+        .unwrap_or_else(|| default_build_out(Os::current(), &vars));
+    let dirs = AppDirs::new(&vars);
+    let request = prepare::local_request(
+        &dirs,
+        &vars.home,
+        gamefolder::check(game)?,
+        target,
+        out,
+        true,
+    )?;
+    let (out, warnings) =
+        prepare::prepare_with_warnings(&request, &mut |stage| println!("== {}", stage.key()))?;
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+    println!("built {} for {}", out.display(), target.key());
+    if target == Os::Mac {
+        println!(
+            "The first open of the new app can take a few minutes with no window while macOS checks it; later opens are quick."
+        );
+    }
+    // The bare player becomes a self-contained one in the install folder (on the Mac, the
+    // one contained app, already in Dropbox), as the launcher's own build does.
+    let launcher = prepare::read_settings(&dirs.config.join("launcher.ini"))?;
+    if let Some(player) = prepare::finish_local_build(&dirs, &vars.home, &launcher, target, &out)? {
+        println!("assembled {}", player.display());
+    }
+    prepare::save_game_folder(&dirs, &request.game.root)?;
+    Ok(0)
+}
+
+/// Where `build` makes its output without `--out`: the data root's `prepared/` folder.
+pub(crate) fn default_build_out(os: Os, vars: &Vars) -> PathBuf {
+    AppDirs::for_os(os, vars).data_root().join("prepared")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_build_folder_is_under_the_data_root() {
+        let vars = Vars::from_lookup(Os::current(), |name| match name {
+            "HOME" | "USERPROFILE" => Some("/home/player".to_owned()),
+            "LOCALAPPDATA" | "APPDATA" => Some("/home/player/AppData".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        let out = default_build_out(Os::current(), &vars);
+        assert!(
+            out.starts_with(AppDirs::for_os(Os::current(), &vars).data_root()),
+            "{out:?}"
+        );
+        assert!(out.ends_with("prepared"));
+        assert!(!out.starts_with(env!("CARGO_MANIFEST_DIR")));
+    }
+}

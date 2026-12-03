@@ -102,6 +102,7 @@ mkdir -p "$build"
 )
 [ -f "$out/lib/libvpx.a" ] || { echo "no $out/lib/libvpx.a"; exit 1; }
 cp "$src/LICENSE" "$out/LICENSE"
+cp "$src/PATENTS" "$out/PATENTS"
 if [ "$staged" = 1 ]; then
     dest=$final${out#"$work"}
     rm -rf "$dest"
