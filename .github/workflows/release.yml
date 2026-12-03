@@ -49,7 +49,7 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           SUDO=$(command -v sudo || true)
-          $SUDO apt-get update -q
+          $SUDO apt-get update -q -o Acquire::Languages=none -o Acquire::Retries=3
           $SUDO apt-get install -yq --no-install-recommends libudev-dev libxkbcommon-dev libfontconfig1-dev
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:

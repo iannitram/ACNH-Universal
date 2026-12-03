@@ -9,7 +9,7 @@
 // (NX_GAME_ABI, from the top CMakeLists.txt): a library and a player of the same checkout always agree.
 //
 // Taken from ACNHRecomp-Importer v1.0.7 (src/gamelib/, MIT, same author). The Importer's repair of its package's
-// toolchain is left out: check_toolchain() compares the zig folder with its sizes.txt (tools/fetch_zig.py) instead.
+// toolchain is left out: check_toolchain() compares the zig folder with its sizes.txt (acnh-universal dev fetch-zig) instead.
 #pragma once
 
 #include <atomic>
@@ -92,7 +92,7 @@ std::string toolchain_lib_dir(const std::string& zig, const std::string& zig_lib
 // error reported in one (an antivirus emptying or removing a libc header: "use of undeclared identifier 'FP_NAN'").
 bool toolchain_broken(const std::string& log, const std::string& lib_dir);
 
-// The zig install against its sizes.txt (written by tools/fetch_zig.py beside lib/, or inside it): every file listed
+// The zig install against its sizes.txt (written by acnh-universal dev fetch-zig beside lib/, or inside it): every file listed
 // there with that size. Without sizes.txt, the executable and a few files every target needs. "" when it is whole,
 // else what is wrong (the first files missing or changed, and how many).
 std::string check_toolchain(const std::string& zig, const std::string& zig_lib);

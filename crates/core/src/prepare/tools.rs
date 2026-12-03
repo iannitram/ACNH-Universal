@@ -55,6 +55,10 @@ pub(super) const CMAKE: &str = tool_version("CMAKE_VERSION");
 pub(super) const NINJA: &str = tool_version("NINJA_VERSION");
 pub(super) const FFX: &str = tool_version("FFX");
 pub(super) const DLSS: &str = tool_version("DLSS");
+/// The pinned sources of the Linux media libraries Prepare builds when the system has none (#532).
+pub(super) const LIBVPX: &str = tool_version("LIBVPX");
+pub(super) const LIBOGG: &str = tool_version("LIBOGG");
+pub(super) const LIBVORBIS: &str = tool_version("LIBVORBIS");
 /// vcpkg is fetched at this commit, never at whatever `HEAD` is on the day (#328).
 const VCPKG_COMMIT: &str = "e6d62cc9ce8f8d9687df14521118f2ec3c10ee6a";
 /// `<sha256>  <url>` per line: every download Prepare makes must be listed here and match (#328).

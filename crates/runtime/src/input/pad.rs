@@ -13,8 +13,8 @@ pub(crate) struct Scripted {
     pub(crate) ly: i32,
     pub(crate) touch: bool,
     pub(crate) move_mouse: bool,
-    pub(crate) tx: u32,
-    pub(crate) ty: u32,
+    pub(crate) tx: i32,
+    pub(crate) ty: i32,
 }
 
 pub(crate) fn parse_script(s: &str, base: u64) -> Vec<Scripted> {
@@ -60,14 +60,14 @@ pub(crate) fn parse_script(s: &str, base: u64) -> Vec<Scripted> {
             _ => {}
         }
         if let Some(rest) = b.strip_prefix('T') {
-            if let Some((tx, ty)) = parse_two_u32_x(rest) {
+            if let Some((tx, ty)) = parse_two_i32_x(rest) {
                 sc.touch = true;
                 sc.tx = tx;
                 sc.ty = ty;
             }
         }
         if let Some(rest) = b.strip_prefix('M') {
-            if let Some((tx, ty)) = parse_two_u32_x(rest) {
+            if let Some((tx, ty)) = parse_two_i32_x(rest) {
                 sc.move_mouse = true;
                 sc.tx = tx;
                 sc.ty = ty;
@@ -345,14 +345,14 @@ pub(crate) fn set_text_entry(open: bool) {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TouchState {
     pub(crate) down: bool,
-    pub(crate) x: u32,
-    pub(crate) y: u32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HoverState {
-    pub(crate) x: u32,
-    pub(crate) y: u32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
     pub(crate) moves: u64,
     pub(crate) scripted_until: u64,
     pub(crate) taken: u64,
@@ -386,8 +386,8 @@ pub(crate) struct TouchSample {
     pub(crate) sampling: u64,
     pub(crate) attributes: u32,
     pub(crate) listed: bool,
-    pub(crate) x: u32,
-    pub(crate) y: u32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
 }
 
 pub(crate) struct TouchSampleState {
@@ -402,8 +402,8 @@ pub(crate) static TOUCH_SAMPLE_MU: OnceLock<Mutex<TouchSampleState>> = OnceLock:
 #[derive(Clone, Copy, Default)]
 pub(crate) struct TapState {
     pub(crate) pending: bool,
-    pub(crate) x: u32,
-    pub(crate) y: u32,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
     pub(crate) frame: u64,
 }
 
@@ -476,8 +476,8 @@ pub(crate) fn touch_sample() -> TouchSample {
             _ => 0,
         };
         if st.cur.listed {
-            st.cur.x = f.x.max(0) as u32;
-            st.cur.y = f.y.max(0) as u32;
+            st.cur.x = f.x;
+            st.cur.y = f.y;
         }
         if f.state == FingerState::End && f.click {
             let tap_mu = TAP_MU.get_or_init(|| Mutex::new(TapState::default()));
@@ -530,8 +530,8 @@ pub(crate) unsafe fn fill_touch(out: *mut u8, y_bias: u32) {
         write_i32(out, 8, 1);
         let s = out.add(0x10);
         write_u32(s, 8, t.attributes);
-        write_u32(s, 16, t.x);
-        write_u32(s, 20, t.y.saturating_add(y_bias).min(719));
+        write_i32(s, 16, t.x);
+        write_i32(s, 20, t.y + y_bias as i32);
         write_u32(s, 24, 15);
         write_u32(s, 28, 15);
     }

@@ -27,7 +27,7 @@ expect_fail "a floating toolchain" rust-toolchain.toml 's/^channel = .*/channel 
 expect_fail "a toolchain that differs from CI" rust-toolchain.toml 's/^channel = "[0-9.]*"/channel = "1.1.1"/'
 expect_fail "a save-relay dependency with no rev" crates/cli/Cargo.toml 's/, rev = "[0-9a-f]*"//'
 expect_fail "a Cargo.lock that moved" Cargo.lock 's#save-relay\?rev=[0-9a-f]+#save-relay?rev=0000000000000000000000000000000000000000#'
-expect_fail "a vendored copy from another revision" third_party/save-relay/save_relay.h 's/132b9e5/0000000/ if $. == 1'
+expect_fail "a vendored copy from another revision" third_party/save-relay/save_relay.h 's/1bb84b8/0000000/ if $. == 1'
 expect_fail "an Action pinned by tag" .github/workflows/check.yml 's/actions\/checkout@[0-9a-f]{40}/actions\/checkout\@v4/'
 expect_fail "a cargo command without --locked" .github/workflows/check.yml 's/cargo test --locked --workspace/cargo test --workspace/'
 expect_fail "a malformed checksum" tools/downloads.sha256 's/^[0-9a-f]/Z/ if $. == 1'

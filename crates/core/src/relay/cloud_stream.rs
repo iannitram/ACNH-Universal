@@ -129,7 +129,13 @@ impl crate::appgame::DownloadTransport for DropboxStreamTransport<'_> {
         Ok(out)
     }
 
-    fn fetch_range(&mut self, path: &str, offset: u64, out: &mut dyn Write) -> Result<u64> {
+    fn fetch_range(
+        &mut self,
+        path: &str,
+        offset: u64,
+        _total: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64> {
         let api_path = self.api_path(path);
         let resp = self.download_request(&api_path, offset)?;
         let mut reader = resp.into_reader();

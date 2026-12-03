@@ -21,6 +21,7 @@ fn mac_skips_upstreams_native_executable() {
     let (req, _) = mac_request("native-mac");
     std::fs::create_dir_all(req.out.join("build")).unwrap();
     std::fs::write(req.out.join("build/acnh"), "synthetic executable").unwrap();
+    stamp_player(&req.out, req.target);
     let mut fake = Fake::with_mac_tools();
     prepare_with(&req, Hub::Mac, &mut fake, Path::new("/h"), &mut |_| {}).unwrap();
     assert!(!fake.ran[..fake.ran.len() - 2].contains(&Stage::Build));
@@ -163,6 +164,7 @@ fn a_failed_package_script_is_a_build_error_after_the_assembly() {
     // The stages skip Build (the player is there); only the package script runs it.
     std::fs::create_dir_all(req.out.join("build")).unwrap();
     std::fs::write(req.out.join("build/acnh"), "x").unwrap();
+    stamp_player(&req.out, req.target);
     let error = prepare_with(&req, Hub::Mac, &mut fake, Path::new("/h"), &mut |_| {}).unwrap_err();
     assert!(matches!(error, Error::Build(_)));
     assert_eq!(fake.assembled.len(), 1);

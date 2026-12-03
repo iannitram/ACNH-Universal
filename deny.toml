@@ -56,4 +56,8 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # save-relay is pinned by rev in every manifest (tools/check_pins.sh).
-allow-git = ["https://github.com/iannitram/save-relay"]
+# craft-atomic (crash-safe file writes, MIT OR Apache-2.0) comes in through save-relay, from the owner's craft-libs repo.
+allow-git = [
+    "https://github.com/iannitram/save-relay",
+    "https://github.com/iannitram/craft-libs",
+]
