@@ -5,8 +5,8 @@
 use acnh_core::relay::file_store::{FileStore, MigratingStore};
 use save_relay::creds::{CredentialStore, MemoryStore, Secret};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 fn path(dir: &Path) -> PathBuf {
     dir.join("save-sync-login.json")
