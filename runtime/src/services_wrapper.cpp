@@ -152,6 +152,8 @@ uint64_t host_lang_for_enum(uint32_t e) { return pack_language_code(language_cod
 uint64_t host_monotonic_ns() { return plat::monotonic_ns(); }
 void host_sleep_ns(int64_t ns) { plat::sleep_ns(ns); }
 uint64_t host_wait_vblank() { return plat::wait_vblank(); }
+uint64_t host_display_generation() { return plat::display_generation(); }
+int host_display_refresh_hz() { return plat::display_refresh_hz(); }
 void* host_create_window() { return plat::create_window(); }
 void host_release_window(void* w) { plat::release_window(w); }
 size_t host_copy_str(const std::string& s, char* out, size_t cap) {
@@ -509,6 +511,8 @@ void ensure_host() {
         h.monotonic_ns = host_monotonic_ns;
         h.sleep_ns = host_sleep_ns;
         h.wait_vblank = host_wait_vblank;
+        h.display_generation = host_display_generation;
+        h.display_refresh_hz = host_display_refresh_hz;
         h.create_window = host_create_window;
         h.release_window = host_release_window;
         h.game_root = host_game_root;
