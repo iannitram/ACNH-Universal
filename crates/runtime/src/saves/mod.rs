@@ -377,6 +377,7 @@ mod tests {
 
     #[test]
     fn user_save_dir_first_and_secondary() {
+        let _crate_lock = crate::test_lock::lock();
         let mut s = String::new();
         acnh_user_save_dir(
             ACNH_FIRST_USER_LO,
@@ -456,6 +457,7 @@ mod tests {
     #[test]
     fn saves_import_backup_export_zip_and_restore() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         reset_swap_fault();
         let tmp = TempRoot::new("saves");
         set_test_host(&tmp.str());
@@ -555,6 +557,7 @@ mod tests {
     #[test]
     fn recover_refuses_a_save_it_cannot_read_and_says_why() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         reset_swap_fault();
         let tmp = TempRoot::new("recover_unreadable");
         set_test_host(&tmp.str());
@@ -588,6 +591,7 @@ mod tests {
     #[test]
     fn recover_puts_the_island_aside_back_in_place() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         reset_swap_fault();
         let tmp = TempRoot::new("recover_old");
         set_test_host(&tmp.str());
@@ -610,6 +614,7 @@ mod tests {
     #[test]
     fn backup_refuses_a_save_it_cannot_read() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         let tmp = TempRoot::new("backup_unreadable");
         set_test_host(&tmp.str());
         let root = tmp.str();
@@ -638,6 +643,7 @@ mod tests {
 
     #[test]
     fn backup_refuses_a_copy_that_differs_from_the_save() {
+        let _crate_lock = crate::test_lock::lock();
         let tmp = TempRoot::new("backup_changed");
         let src = tmp.path.join("save");
         let copy = tmp.path.join("save.tmp");
@@ -656,6 +662,7 @@ mod tests {
     #[test]
     fn settle_old_deletes_only_a_save_equal_to_its_backup() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         let tmp = TempRoot::new("settle_old");
         let root = tmp.str();
         let user = user_dir(&root);
@@ -691,6 +698,7 @@ mod tests {
     #[test]
     fn import_backs_up_first_and_removes_the_old_save_only_when_equal() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         reset_swap_fault();
         let tmp = TempRoot::new("import_safe");
         set_test_host(&tmp.str());
@@ -740,6 +748,7 @@ mod tests {
     #[test]
     fn a_failed_import_that_changed_the_save_says_the_player_must_quit() {
         let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
         reset_swap_fault();
         let tmp = TempRoot::new("import_fail");
         set_test_host(&tmp.str());

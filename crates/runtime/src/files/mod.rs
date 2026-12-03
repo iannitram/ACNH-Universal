@@ -1254,8 +1254,11 @@ mod tests {
 
     static REFUSE_LOG_LINES: AtomicUsize = AtomicUsize::new(0);
 
-    extern "C" fn count_refuse_log(_: *const c_char) {
-        REFUSE_LOG_LINES.fetch_add(1, AtomicOrdering::Relaxed);
+    extern "C" fn count_refuse_log(msg: *const c_char) {
+        let line = cstr_lossy(msg);
+        if line.starts_with("fs: refused a path that leaves its folder:") {
+            REFUSE_LOG_LINES.fetch_add(1, AtomicOrdering::Relaxed);
+        }
     }
 
     #[test]
