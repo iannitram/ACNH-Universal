@@ -32,7 +32,7 @@ pub struct Config {
 /// The name inside a `[name]` line, or `None` for any other line.
 fn section_name(text: &str) -> Option<&str> {
     let trimmed = text.trim();
-    trimmed.strip_prefix('[')?.strip_suffix(']')
+    Some(trimmed.strip_prefix('[')?.strip_suffix(']')?.trim())
 }
 
 /// The key an entry has in the file: a bare key under `[section]` is `section.key`; a key
@@ -149,10 +149,20 @@ impl Config {
             }
         }
         if !found {
-            self.lines.push(Line::Entry {
+            let entry = Line::Entry {
                 key: key.to_owned(),
                 value: value.to_owned(),
-            });
+            };
+            // A bare key added after a `[section]` would be read as `section.key`: it goes
+            // above the first section header instead, where it stays flat.
+            let first_section = self
+                .lines
+                .iter()
+                .position(|line| matches!(line, Line::Other(text) if section_name(text).is_some()));
+            match first_section {
+                Some(at) if !key.contains('.') => self.lines.insert(at, entry),
+                _ => self.lines.push(entry),
+            }
         }
     }
 
