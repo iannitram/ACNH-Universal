@@ -87,8 +87,14 @@ pub fn extract(kind: Kind, archive: &Path, dest: &Path, strip: bool) -> Result<(
     match kind {
         Kind::TarGz => untar(flate2::read::GzDecoder::new(file), dest, strip),
         Kind::TarZst => {
-            let dec = ruzstd::decoding::StreamingDecoder::new(io::BufReader::new(file))
-                .map_err(|e| bad(format!("zstd: {e}")))?;
+            // The pinned Windows LLVM archive is compressed with a 1 GiB window (`zstd
+            // --long=31`), above ruzstd's 128 MiB default. Raise the limit to 2 GiB; these are
+            // our own pinned, sha256-checked downloads, and one decoder serves every archive.
+            let dec = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+                io::BufReader::new(file),
+                1 << 31,
+            )
+            .map_err(|e| bad(format!("zstd: {e}")))?;
             untar(dec, dest, strip)
         }
         Kind::Zip => unzip(file, dest, strip),
