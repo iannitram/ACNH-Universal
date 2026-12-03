@@ -1,46 +1,32 @@
-// macOS host (Apple silicon): memory (mmap at fixed addresses), pthreads, an SDL3 window with a Metal layer for
-// MoltenVK (VK_EXT_metal_surface), SDL3 gamepad + keyboard, SDL3 audio, a signal crash handler and main.
-//
-// Cocoa owns the main thread: main() starts the game (nx::boot) on its own thread and then runs the SDL event loop.
-// Anything that touches the window (creating it, its Metal view) is done there; the game's threads ask for it and
-// wait. Input is sampled on the main thread into a snapshot read_pad() copies.
-//
-// Data: NX_DATA_ROOT or games/<game>'s pc_data_root ("private/<game>"): analysis/{main,sdk}.bin, extract/romfs, user/.
-// Settings: NX_<KEY> environment variables, as on Windows.
+// iOS host (iPhone and iPad): memory (vm_allocate at fixed addresses), the first-start game download, the save
+// relay, the on-screen touch controls and the per-thread CPU watch. The SDL window, the event loop, input, audio and
+// main live in Rust (crates/runtime/src/platform), and the C++ shared with Linux and macOS is
+// runtime/src/platform_unix_host.cpp. This file is empty on macOS.
 #include <TargetConditionals.h>
-#include <dlfcn.h>
-#include <pthread.h>
-#include <cstdlib>
 #if TARGET_OS_IPHONE
+
+#include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/vm_map.h>
-#endif
+#include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <array>
-#include <atomic>
-#include <cctype>
 #include <chrono>
-#include <condition_variable>
-#include <cstring>
-#include <deque>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <map>
-#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
-#if TARGET_OS_IPHONE
 #include <SDL3/SDL_main.h>  // the UIKit main, which runs ours as SDL_main
-#endif
 #include <SDL3/SDL_metal.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -51,24 +37,20 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
-#include "test_virtual_pad.h"
 #include "touch_input.h"
-#include "touch_layout.h"
-#if TARGET_OS_IPHONE
+
 // The small .ipa's first-start download (runtime/src/appgame_ios.mm; issue #231).
 extern "C" bool nx_appgame_first_start();      // blocks until the game is installed (true) or given up (false)
 extern "C" bool nx_appgame_game_matches();      // the downloaded game is of this app's build and runtime
 extern "C" const char* nx_appgame_game_dir();  // Library/Application Support/game
-#endif
+
+// runtime/src/platform_unix_host.cpp (shared with Linux and macOS).
+extern "C" bool acnh_platform_host_crash_dump(int sig, uint64_t pc, uint64_t data_addr);
 
 #include "kernel.h"
 #include "config.h"
 #include "brand.h"
-#include "nfp_host.h"
-#include "ui/amiibo_importer.h"
-#include "ui/ui.h"
 #include "bug_report.h"
-#include "glyph_layout.h"
 #include "platform.h"
 
 #include <acnh_runtime.h>
@@ -85,25 +67,9 @@ void game_clock_save();     // game_clock.cpp: a faster clock's gained time into
 
 namespace nx::plat {
 
-#if !TARGET_OS_IPHONE
-void thread_cpu_watch();  // platform_wrapper.cpp -> crates/runtime/src/platform/unix.rs (NX_THREAD_CPU)
-#endif
-
-namespace {
-
-// Work for the main thread (rumble), queued from other threads and run between event polls.
-std::mutex g_main_lock;
-std::deque<std::function<void()>> g_main_work;
-
-SDL_Window* g_window = nullptr;  // the Rust SDL loop sets it (acnh_platform_host_set_sdl_window)
-
-}  // namespace
-
 // ---- memory ---------------------------------------------------------------------------------------------------
-// The Mac's reserve/commit/decommit live in Rust (crates/runtime/src/platform/unix.rs). The iPad keeps its
-// vm_allocate branch here, and game_root below still uses choose_game_root.
+// The iPad keeps its vm_allocate branch here (the Mac's lives in Rust, crates/runtime/src/platform/unix.rs).
 
-#if TARGET_OS_IPHONE
 bool reserve(uint64_t addr, uint64_t size) {
     vm_address_t a = addr;
     if (vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED) != KERN_SUCCESS) {
@@ -124,137 +90,27 @@ bool reserve(uint64_t addr, uint64_t size) {
     }
     return true;
 }
-#endif
 
-// threads, time and files live in Rust (crates/runtime/src/platform/unix.rs).
-
-bool profile(const int64_t*, const uint64_t* const*, size_t, int, const std::string&) { return false; }  // use Instruments
-
-// ---- files and output -----------------------------------------------------------------------------------------
-
-FILE* fopen_utf8(const std::string& path, const char* mode) { return std::fopen(path.c_str(), mode); }
-int64_t ftell64(FILE* f) { return ftello(f); }
-int fseek64(FILE* f, int64_t off, int origin) { return fseeko(f, off, origin); }
-
-void log_line(const char* line) { std::fprintf(stderr, "%s\n", line); }
-
-// The game inside the app (Contents/Resources/game on the Mac, ACNH.app/game on the iPad), or NX_GAME_ROOT from the
-// launcher; the data root otherwise (a development build).
+// The game inside the app (ACNH.app/game on the iPad), or NX_GAME_ROOT from the launcher; the data root otherwise (a
+// development build). threads, time and files live in Rust (crates/runtime/src/platform/unix.rs).
 std::string game_root() {
     const char* base = SDL_GetBasePath();
     const auto is_file = [](const std::string& path) {
         std::error_code ec;
         return std::filesystem::is_regular_file(std::filesystem::u8path(path), ec);
     };
-#if TARGET_OS_IPHONE
     // The game the app downloaded at first start, when the .ipa has none (appgame_ios.mm, issue #231).
     return choose_game_root(std::getenv("NX_GAME_ROOT"), true, base ? base : "", is_file, data_root(), nx_appgame_game_dir());
-#else
-    return choose_game_root(std::getenv("NX_GAME_ROOT"), true, base ? base : "", is_file, data_root());
-#endif
 }
-
-std::string device_locale() { return ""; }
-
-// ---- window ---------------------------------------------------------------------------------------------------
-// The window, its Metal layer, the Vulkan surface and the event loop live in Rust
-// (crates/runtime/src/platform/sdl). The host keeps only what its vblank tick needs.
-
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
-
-void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
-float default_render_scale() { return 1.0f; }
-#if !TARGET_OS_IPHONE
-// No save sync inside the game on the Mac: the launcher syncs (platform.h, SaveSync). The iPad's is below.
-SaveSync save_sync_status() { return {}; }
-bool save_sync_now() { return false; }
-bool save_sync_set_up() { return false; }
-#endif
-
-#if TARGET_OS_IPHONE
-// The on-screen touch controls (touch_input.cpp): the window's size and safe area, how many controllers are connected
-// (SDL counts the ones waiting to join and the ones that have), and the settings screen taking the fingers while it is open.
-static void sample_touch_state() {
-    if (!g_window) return;
-    int w = 0, h = 0;
-    SDL_Rect safe{};
-    SDL_GetWindowSize(g_window, &w, &h);
-    nx::plat::touch::Insets in;
-    if (SDL_GetWindowSafeArea(g_window, &safe) && safe.w > 0 && safe.h > 0)
-        in = {float(safe.x), float(safe.y), float(w - safe.x - safe.w), float(h - safe.y - safe.h)};
-    nx::plat::touch_input_screen(float(w), float(h), in);
-    nx::plat::touch_input_set_controllers(SDL_HasGamepad() ? 1 : 0);
-    if (nx::ui::ui_visible()) nx::plat::touch_input_clear();
-}
-#endif
 
 // ---- settings screen hooks (platform.h) --------------------------------------------------------------------------
 
-#if TARGET_OS_IPHONE
-// The drawn touch controls over the picture (touch_input.cpp); the Mac player draws none.
+// The drawn touch controls over the picture (touch_input.cpp).
 size_t touch_overlay(OverlayShape* out, size_t max) { return touch_input_overlay(out, max); }
-#endif
-
-// ---- the per-host input callbacks the Rust SDL loop uses --------------------------------------------------------
-
-// Before the pads are read each turn: the scripted test gamepad's due steps (TEST ONLY, test_virtual_pad.cpp). SDL
-// sends their events at the next pump.
-extern "C" void acnh_platform_host_before_input() {
-#if !TARGET_OS_IPHONE
-    test_virtual_pad_poll();
-#endif
-}
-
-extern "C" uint64_t acnh_platform_host_ui_key_buttons(int32_t key) { return nx::ui::ui_key_buttons(key); }
-
-extern "C" bool acnh_platform_host_ui_text_field() { return nx::ui::ui_text_field(); }
-
-// Player 1's settings-screen tail of the sample (and, on the iPad, the drawn touch controls). The keyboard, its USB
-// report and the modifiers come from Rust; this takes the screen's input and says whether it took it.
-extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys, uint8_t* usb, uint64_t* mods,
-                                              bool* controls) {
-    PadState& p = *reinterpret_cast<PadState*>(p1);
-    const bool focused = g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
-    if (focused && nx::ui::ui_visible()) nx::ui::amiibo_importer_poll();
-    nx::nfp_host::poll();
-#if TARGET_OS_IPHONE
-    // The drawn touch controls (none while a controller is connected): their buttons and stick join player 1's pad. The
-    // gear opens and closes the settings screen; it is not a pad button.
-    sample_touch_state();
-    nx::plat::touch_input_pad(p, monotonic_ns());
-    {
-        static bool gear_held = false;
-        const bool gear = p.buttons & kSettingsButton;
-        if (gear && !gear_held) nx::ui::ui_toggle();
-        gear_held = gear;
-        p.buttons &= ~kSettingsButton;
-    }
-#endif
-    // The settings screen takes the input while it is open (and watches for its Minus + Plus combo).
-    ui_keys &= ~p.buttons;
-    p.buttons |= ui_keys;
-    bool ui = nx::ui::ui_pad(p.buttons, p.lx, p.ly, ui_keys);
-    p.buttons = nx::ui::ui_filter_game_buttons(p.buttons, ui);
-    if (ui) {
-        std::memset(usb, 0, 32);
-        *mods = 0;
-    }
-#if TARGET_OS_IPHONE
-    // With the drawn touch controls up, a finger is theirs: it does not also touch the console's screen.
-    *controls = nx::plat::touch_input_active();
-#else
-    *controls = false;
-#endif
-    return ui;
-}
-
-}  // namespace nx::plat
 
 // ---- per-thread CPU (NX_THREAD_CPU=<seconds>) ---------------------------------------------------------------------
 // Every that many seconds, the threads that used the most CPU over the interval, by name, as a share of one core:
 // what the process spends, where (the replay, the game's threads, Metal's, the audio...), to cut its heat.
-// The Mac's lives in Rust (crates/runtime/src/platform/unix.rs); the iPad keeps this one.
-#if TARGET_OS_IPHONE
 namespace {
 void thread_cpu_watch() {
     const char* e = std::getenv("NX_THREAD_CPU");
@@ -305,9 +161,9 @@ void thread_cpu_watch() {
     }).detach();
 }
 }  // namespace
-#endif
 
-#if TARGET_OS_IPHONE
+}  // namespace nx::plat
+
 // save-relay inside the player (crates/runtime, relay.rs; issue #172). The Rust half pulls the island before the game
 // boots (it returns only when the game may boot) and pushes it when the game quits or the app goes to the background.
 extern "C" void acnh_relay_before_game(const char* data_root);
@@ -339,6 +195,9 @@ static void relay_after_game() {
 static void relay_terminate() {
     if (const char* root = std::getenv("NX_DATA_ROOT")) acnh_relay_terminate(root);
 }
+
+// The shared host's on_quit (platform_unix_host.cpp) pushes the island too, after the game's clock is saved.
+extern "C" void acnh_platform_host_relay_after_game() { relay_after_game(); }
 
 // The Saves page's Sync now (platform.h, SaveSync): the background push on a worker (relay_ios.rs), and what the page
 // shows of it. Offered wherever the player has a data root, the relay's island.
@@ -390,74 +249,20 @@ static bool background_watch(void*, SDL_Event* e) {
     if (e->type == SDL_EVENT_TERMINATING) relay_terminate();
     return true;
 }
-#else
-static void relay_after_game() {}
-static void relay_terminate() {}
-#endif
-
-// ---- the per-host callbacks the Rust SDL loop uses ------------------------------------------------------------
-
-namespace nx::plat {
-
-extern "C" void acnh_platform_host_set_sdl_window(void* window) {
-    g_window = static_cast<SDL_Window*>(window);
-}
-
-extern "C" void acnh_platform_host_drain_main_work() {
-    std::deque<std::function<void()>> work;
-    {
-        std::lock_guard lk(g_main_lock);
-        work.swap(g_main_work);
-    }
-    for (auto& fn : work) fn();
-}
-
-extern "C" void acnh_platform_host_on_quit() {
-    nx::olsc_backup_on_exit();
-    nx::game_clock_save();
-    relay_after_game();
-}
-
-#if TARGET_OS_IPHONE
-// Fingers: the drawn touch controls take them (a finger goes to the settings screen as the mouse SDL makes of it).
-extern "C" void acnh_platform_host_touch_down(int64_t finger, float x, float y) {
-    nx::plat::sample_touch_state();
-    if (!nx::ui::ui_visible()) touch_input_down(finger, x, y);
-}
-extern "C" void acnh_platform_host_touch_move(int64_t finger, float x, float y) { touch_input_move(finger, x, y); }
-extern "C" void acnh_platform_host_touch_up(int64_t finger) { touch_input_up(finger); }
-// No end of a finger comes for the app that left the screen.
-extern "C" void acnh_platform_host_touch_clear() { touch_input_clear(); }
-#endif
-
-}  // namespace nx::plat
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------
 
 namespace {
 
 void crash_handler(int sig, siginfo_t* info, void* uc) {
-    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
     const auto* m = static_cast<ucontext_t*>(uc)->uc_mcontext;
-    Dl_info d{};
-    uint64_t pc = m->__ss.__pc;
-    dladdr(reinterpret_cast<void*>(pc), &d);
-    nx::log("CRASH: signal %d at %s+%llx, data address %llx", sig, d.dli_fname ? d.dli_fname : "?",
-            (unsigned long long)(pc - uint64_t(d.dli_fbase)), (unsigned long long)uint64_t(info->si_addr));
-    nx::CPU& c = nx::current_cpu();
-    nx::log("  guest lr %s  sp %llx", nx::describe(c.x[30]).c_str(), (unsigned long long)c.x[31]);
-    for (int k = 0; k < 32; k += 4)
-        nx::log("  x%-2d %016llx %016llx %016llx %016llx", k, (unsigned long long)c.x[k], (unsigned long long)c.x[k + 1],
-                (unsigned long long)c.x[k + 2], (unsigned long long)c.x[k + 3]);
-    nx::backtrace(c);
-    nx::log_recent_files();
+    if (acnh_platform_host_crash_dump(sig, m->__ss.__pc, uint64_t(info->si_addr))) return;
     signal(sig, SIG_DFL);
     raise(sig);
 }
 
 void game_thread() {
     try {
-#if TARGET_OS_IPHONE
         // The small .ipa holds no game: offer to download it (Dropbox, in the background, resumable) before anything
         // else. Returns when the game is there or the person said Not now (the fatal below says what is missing). Also
         // when the game root is the downloaded game and it is of another build or runtime than this app's (the app was
@@ -480,7 +285,6 @@ void game_thread() {
         }
         // On this thread, so the main thread keeps the run loop the prompts need. Returns when the game may boot.
         if (const char* root = std::getenv("NX_DATA_ROOT")) acnh_relay_before_game(root);
-#endif
         nx::boot();
     } catch (const nx::LongJmp& j) {
         nx::fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)j.buf);
@@ -494,7 +298,6 @@ void game_thread() {
 int main(int argc, char** argv) {
     // acnh <game folder>: the prepared game folder (else NX_DATA_ROOT, else the setup's data folder)
     if (argc > 1) setenv("NX_DATA_ROOT", argv[1], 1);
-#if TARGET_OS_IPHONE
     // SideStore starts the app with no environment and no arguments: the writable data root is the app's
     // Documents folder (visible in the Files app, ios/Info.plist.in), where config.ini, user/ and the logs live.
     if (!std::getenv("NX_DATA_ROOT"))
@@ -509,7 +312,6 @@ int main(int argc, char** argv) {
             mkdir(logs.c_str(), 0755);  // the player opens the log with fopen: the folder must exist
             setenv("NX_LOG", (logs + "/nx.log").c_str(), 1);
         }
-#endif
     nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     if (nx::report_mode()) return 0;
     struct sigaction sa{};
@@ -520,58 +322,23 @@ int main(int argc, char** argv) {
     sigaction(SIGILL, &sa, nullptr);
     sigaction(SIGFPE, &sa, nullptr);
 
-    // MoltenVK encodes the Metal commands of a vkQueueSubmit inside the call. Its own dispatch queue (=0) took ~2.4 ms
-    // of encoding per frame off the replay thread, but crashed MoltenVK 1.4.2 within minutes at 60 fps (signal 11 in
-    // MVKAttachmentDescription, the render pass of a vkCmdBeginRendering, on its encoding thread; 5 of 5 runs, none of
-    // 2 synchronous; the image views it named were all alive). Set before the Vulkan library loads; an
-    // MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS in the environment wins.
-    setenv("MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "1", 0);
-    // Descriptor sets as Metal argument buffers (MoltenVK's default) cost the replay ~2.5 ms a frame at ~4000 sets a
-    // frame: walking about the island's north at 60 fps on an M1 Air, replay 12.5 -> 10.1 ms and 56-59 -> 60 fps,
-    // the picture the same (island, inventory, phone, map). Off; an MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS set wins.
-    setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "0", 0);
-    // A release package: the Vulkan loader and MoltenVK beside the player, before any
-    // installed ones. A VK_DRIVER_FILES or SDL_VULKAN_LIBRARY in the environment wins.
-    if (const char* base = SDL_GetBasePath()) {
-        // Inside ACNHRecomp.app the libraries are in Contents/MacOS with the player, the ICD file in
-        // Contents/Resources (SDL's base there); in a plain folder both are beside the player.
-        // ACNH-Universal.app (the one contained app, crates/core/src/assemble.rs) keeps them in Contents/Frameworks.
-        std::string dir = base;
-        if (const size_t r = dir.rfind("/Contents/Resources/"); r != std::string::npos && r + 20 == dir.size()) {
-            dir = dir.substr(0, r) + "/Contents/Frameworks/";
-            if (access((dir + "libvulkan.1.dylib").c_str(), R_OK) != 0) dir = dir.substr(0, r) + "/Contents/MacOS/";
-        }
-        const std::string loader = dir + "libvulkan.1.dylib", icd = std::string(base) + "MoltenVK_icd.json";
-        if (access(loader.c_str(), R_OK) == 0 && access(icd.c_str(), R_OK) == 0) {
-            setenv("SDL_VULKAN_LIBRARY", loader.c_str(), 0);
-            setenv("VK_DRIVER_FILES", icd.c_str(), 0);
-        }
-    }
-    // The main thread's SDL_Init (app metadata and the background-controller hint included) and its event loop live
-    // in Rust.
+    // The main thread's SDL_Init and its event loop live in Rust.
     if (!nx::plat::sdl_start()) return 1;
-#if !TARGET_OS_IPHONE
-    test_virtual_pad_start();  // TEST ONLY: NX_TEST_VIRTUAL_PAD, a scripted gamepad (test_virtual_pad.cpp)
-#endif
 
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
 #ifdef NX_GAME_DYNAMIC
     if (!nx::plat::load_game_or_explain()) return 1;  // game_folder.cpp
 #endif
-#if TARGET_OS_IPHONE
-    thread_cpu_watch();              // NX_THREAD_CPU
-#else
-    nx::plat::thread_cpu_watch();    // NX_THREAD_CPU, in platform_wrapper.cpp -> Rust
-#endif
+    nx::plat::thread_cpu_watch();  // NX_THREAD_CPU
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps Cocoa's
     // event loop.
-#if TARGET_OS_IPHONE
     SDL_AddEventWatch(background_watch, nullptr);
-#endif
     nx::plat::start_thread([](void*) { game_thread(); relay_after_game(); nx::plat::exit_process(0); }, nullptr, 64ull << 20);
 
     pthread_setname_np("events");        // the Cocoa main thread (NX_THREAD_CPU names it)
     nx::cpu_profile_register("events");  // NX_CPU_PROFILE (cpu_profile.cpp)
     nx::plat::sdl_main_loop();
 }
+
+#endif  // TARGET_OS_IPHONE
