@@ -1939,16 +1939,23 @@ static int display_smallest_dp(JNIEnv* env, jobject act) {
         if (metrics) {
             jclass mc = env->GetObjectClass(metrics);
             jmethodID get_bounds = env->GetMethodID(mc, "getBounds", "()Landroid/graphics/Rect;");
+            if (env->ExceptionCheck()) env->ExceptionClear(), get_bounds = nullptr;
             jobject bounds = get_bounds ? env->CallObjectMethod(metrics, get_bounds) : nullptr;
             if (env->ExceptionCheck()) env->ExceptionClear(), bounds = nullptr;
             const int32_t dpi = nx::plat::g_app && nx::plat::g_app->config ? AConfiguration_getDensity(nx::plat::g_app->config) : 0;
             if (bounds && dpi > 0) {
                 jclass rc = env->GetObjectClass(bounds);
-                jmethodID width = env->GetMethodID(rc, "width", "()I"), height = env->GetMethodID(rc, "height", "()I");
-                const int w = width ? env->CallIntMethod(bounds, width) : 0;
-                const int h = height && !env->ExceptionCheck() ? env->CallIntMethod(bounds, height) : 0;
-                if (env->ExceptionCheck()) env->ExceptionClear();
-                else if (w > 0 && h > 0) sw = std::min(w, h) * 160 / dpi;
+                // One JNI call at a time, each checked: none may run with an exception pending.
+                auto int_of = [&](const char* name) {
+                    jmethodID m = env->GetMethodID(rc, name, "()I");
+                    if (env->ExceptionCheck()) env->ExceptionClear(), m = nullptr;
+                    int v = m ? env->CallIntMethod(bounds, m) : 0;
+                    if (env->ExceptionCheck()) env->ExceptionClear(), v = 0;
+                    return v;
+                };
+                const int w = int_of("width");
+                const int h = w > 0 ? int_of("height") : 0;
+                if (w > 0 && h > 0) sw = std::min(w, h) * 160 / dpi;
                 env->DeleteLocalRef(rc);
             }
             if (bounds) env->DeleteLocalRef(bounds);
@@ -1967,6 +1974,7 @@ static int display_smallest_dp(JNIEnv* env, jobject act) {
 static bool has_hinge(JNIEnv* env, jobject act) {
     jclass actc = env->GetObjectClass(act);
     jmethodID get_pm = env->GetMethodID(actc, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+    if (env->ExceptionCheck()) env->ExceptionClear(), get_pm = nullptr;
     jobject pm = get_pm ? env->CallObjectMethod(act, get_pm) : nullptr;
     bool hinge = false;
     if (env->ExceptionCheck()) env->ExceptionClear(), pm = nullptr;
