@@ -101,6 +101,7 @@ struct Options {
     os: Option<String>,
     install: Option<PathBuf>,
     android: bool,
+    sizes: Option<PathBuf>,
     packages: Vec<String>,
     dev_args: Vec<String>,
 }
@@ -186,7 +187,7 @@ fn parse(args: &[String]) -> std::result::Result<Options, String> {
             "--game" | "--target" | "--out" | "--profile" | "--address" | "--name" | "--peer"
             | "--hub" | "--prepared" | "--version" | "--commit" | "--build-id" | "--abi"
             | "--last-sync" | "--free" | "--keep" | "--server" | "--user" | "--device" | "--os"
-            | "--install" | "--package" => {
+            | "--install" | "--package" | "--sizes" => {
                 let value = match inline {
                     Some(value) => {
                         index += 1;
@@ -242,6 +243,7 @@ fn set_value(options: &mut Options, flag: &str, value: String) -> std::result::R
         "--device" => options.device = Some(value),
         "--os" => options.os = Some(value),
         "--install" => options.install = Some(PathBuf::from(value)),
+        "--sizes" => options.sizes = Some(PathBuf::from(value)),
         "--package" => options.packages.push(value),
         _ => return Err(format!("unknown option {flag}\n{USAGE}")),
     }
@@ -985,7 +987,7 @@ fn fleet_command(_options: &Options) -> Result<i32> {
 
 /// The hidden `dev` commands the build scripts call (the old tools' replacements).
 fn dev_command(options: &Options) -> Result<i32> {
-    let usage = "usage: acnh-universal dev fetch-zig <host> <dest> [--android] | shader-tool <rid> <dest> | rust-licenses <out> [--target <t>] [--package <p>]...";
+    let usage = "usage: acnh-universal dev fetch-zig <host> <dest> [--android] | fetch-zig --sizes <zig folder> | shader-tool <rid> <dest> | rust-licenses <out> [--target <t>] [--package <p>]...";
     let argument = |index: usize, label: &str| {
         options
             .dev_args
@@ -996,11 +998,15 @@ fn dev_command(options: &Options) -> Result<i32> {
     };
     match options.hub_action.as_deref() {
         Some("fetch-zig") => {
-            acnh_core::prepare::dev_fetch_zig(
-                argument(0, "<host>")?,
-                Path::new(argument(1, "<dest>")?),
-                options.android,
-            )?;
+            if let Some(root) = options.sizes.as_deref() {
+                acnh_core::prepare::dev_fetch_zig_sizes(root)?;
+            } else {
+                acnh_core::prepare::dev_fetch_zig(
+                    argument(0, "<host>")?,
+                    Path::new(argument(1, "<dest>")?),
+                    options.android,
+                )?;
+            }
         }
         Some("shader-tool") => {
             acnh_core::prepare::dev_shader_tool(

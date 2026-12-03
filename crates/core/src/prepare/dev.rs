@@ -171,6 +171,12 @@ pub fn trim_zig(root: &Path, android: bool) -> Result<()> {
     write_sizes(root)
 }
 
+/// Write `sizes.txt` again for an already unpacked zig (after its executable was signed):
+/// what `dev fetch-zig --sizes <zig folder>` does.
+pub fn dev_fetch_zig_sizes(root: &Path) -> Result<()> {
+    write_sizes(&absolute_path(root)?)
+}
+
 /// `sizes.txt`: "<size>\t<path>" for every file (relative, '/' separated), sorted by path;
 /// `sizes.txt` itself left out. The preparation's `check_toolchain` reads it.
 fn write_sizes(root: &Path) -> Result<()> {
@@ -279,7 +285,146 @@ pub fn dev_shader_tool(rid: &str, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(&dest)?;
     let target = dest.join(exe);
     std::fs::copy(&built, &target)?;
+    copy_dotnet_notices(&root, rid, &dest)?;
     Ok(())
+}
+
+/// The licence and third-party notices of .NET's NativeAOT runtime, compiled into the tool:
+/// from the NuGet package ILC's response file says it was taken from
+/// (`microsoft.netcore.app.runtime.nativeaot.<rid>/<version>`).
+fn copy_dotnet_notices(repo: &Path, rid: &str, dest: &Path) -> Result<()> {
+    let rsp = repo
+        .join("private/build/spirv_harness/obj/SpirvHarness/Release/net10.0")
+        .join(rid)
+        .join("native/spirv_harness.ilc.rsp");
+    let packs = if rsp.is_file() {
+        runtime_packs(&read_utf8_bom(&rsp)?)
+    } else {
+        BTreeSet::new()
+    };
+    let mut missing = Vec::new();
+    if packs.len() != 1 {
+        missing.push(format!(
+            "one runtime package in {} ({} found)",
+            rsp.display(),
+            packs.len()
+        ));
+    }
+    if missing.is_empty() {
+        for pack in &packs {
+            for (name, to) in [
+                ("LICENSE.TXT", "LICENSE-dotnet.txt"),
+                ("THIRD-PARTY-NOTICES.TXT", "THIRD-PARTY-NOTICES-dotnet.txt"),
+            ] {
+                let src = Path::new(pack).join(name);
+                if src.is_file() {
+                    std::fs::copy(&src, dest.join(to))?;
+                    println!("licence of .NET: {}", src.display());
+                } else {
+                    missing.push(src.display().to_string());
+                }
+            }
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if rid.starts_with("linux") {
+        return Err(Error::Io(format!(
+            "ERROR: .NET's licence texts were not found: {}",
+            missing.join(", ")
+        )));
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| !value.is_empty()) {
+        println!("::warning::the shader tool is packaged without .NET's licence texts");
+    }
+    println!(
+        "WARNING: .NET's licence texts were not found, add them before a release: {}",
+        missing.join(", ")
+    );
+    Ok(())
+}
+
+/// Read a UTF-8 file, dropping the byte-order mark Python's `utf-8-sig` drops.
+fn read_utf8_bom(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+}
+
+/// The `microsoft.netcore.app.runtime.nativeaot.<rid>/<version>` folders named by `-r` or
+/// `--reference` lines of an ILC response file: the same matches as the old tool's regex.
+fn runtime_packs(text: &str) -> BTreeSet<String> {
+    const MARKER: &str = "microsoft.netcore.app.runtime.nativeaot.";
+    let mut packs = BTreeSet::new();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        let rest = if lower.starts_with("--reference") {
+            &line["--reference".len()..]
+        } else if lower.starts_with("-r") {
+            &line["-r".len()..]
+        } else {
+            continue;
+        };
+        let body = match rest.as_bytes() {
+            [separator, ..] if *separator == b':' || *separator == b' ' => &rest[1..],
+            _ => continue,
+        };
+        let body = body.strip_prefix('"').unwrap_or(body);
+        if let Some(pack) = runtime_pack_in(body, MARKER) {
+            packs.insert(pack);
+        }
+    }
+    packs
+}
+
+/// The folder captured by the old regex from one response line's value, if any.
+fn runtime_pack_in(body: &str, marker: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let bytes = body.as_bytes();
+    for (at, _) in lower.match_indices(marker) {
+        if at < 2 || !matches!(bytes[at - 1], b'/' | b'\\') {
+            continue;
+        }
+        let mut end = at + marker.len();
+        let rid_start = end;
+        while end < bytes.len() && !matches!(bytes[end], b'/' | b'\\') {
+            end += 1;
+        }
+        if end == rid_start || end >= bytes.len() {
+            continue;
+        }
+        end += 1;
+        let version_start = end;
+        while end < bytes.len() && !matches!(bytes[end], b'/' | b'\\') {
+            end += 1;
+        }
+        if end == version_start || end >= bytes.len() {
+            continue;
+        }
+        return Some(body[..end].to_owned());
+    }
+    None
+}
+
+/// Run `fetch` up to three times, printing its error and waiting 10 s then 20 s between
+/// attempts. The wait is injected so tests do not sleep.
+fn retry<T>(
+    url: &str,
+    mut fetch: impl FnMut() -> Result<T>,
+    mut wait: impl FnMut(u64),
+) -> Result<T> {
+    let mut attempt = 0u64;
+    loop {
+        match fetch() {
+            Ok(value) => return Ok(value),
+            Err(error) if attempt < 2 => {
+                println!("{url}: {error}, trying again");
+                attempt += 1;
+                wait(10 * attempt);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn fetch_ryubing(root: &Path) -> Result<()> {
@@ -288,7 +433,19 @@ fn fetch_ryubing(root: &Path) -> Result<()> {
         return Ok(());
     }
     let url = format!("https://codeberg.org/Software_arch/Ryubing/archive/{RYUBING}.tar.gz");
-    super::tools::fetch_archive(Stage::Tools, &url, &dest, true)
+    std::fs::create_dir_all(&dest)?;
+    let tmp = PathBuf::from(format!("{}.download", dest.display()));
+    let result = retry(
+        &url,
+        || super::tools::download_file(Stage::Tools, &url, &tmp),
+        |seconds| std::thread::sleep(std::time::Duration::from_secs(seconds)),
+    );
+    let result = result.and_then(|()| {
+        crate::archive::extract(crate::archive::Kind::of(&url), &tmp, &dest, true)
+            .map_err(|error| super::tools::stage_err(Stage::Tools, error))
+    });
+    let _ = std::fs::remove_file(&tmp);
+    result
 }
 
 /// The licence notices of the Rust crates linked into `packages` for `target`, in `out`: the
@@ -756,6 +913,157 @@ mod tests {
         assert!(full.join("lib/libc/glibc/keep.h").is_file());
         assert!(!full.join("lib/libc/wasi").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_zig_sizes_can_be_written_again() {
+        let dir = temp("zig-sizes");
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("zig"), b"exe").unwrap();
+        std::fs::write(dir.join("lib/a.txt"), b"abc").unwrap();
+        dev_fetch_zig_sizes(&dir).unwrap();
+        let sizes = std::fs::read_to_string(dir.join("sizes.txt")).unwrap();
+        assert!(sizes.starts_with(&format!(
+            "# zig {ZIG_VERSION}, trimmed by acnh-universal dev fetch-zig: the size of each file\n"
+        )));
+        assert_eq!(
+            sizes.lines().skip(1).collect::<Vec<_>>(),
+            vec!["3\tlib/a.txt", "3\tzig"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn dotnet_rsp(repo: &Path, rid: &str) -> PathBuf {
+        let native = repo
+            .join("private/build/spirv_harness/obj/SpirvHarness/Release/net10.0")
+            .join(rid)
+            .join("native");
+        std::fs::create_dir_all(&native).unwrap();
+        native.join("spirv_harness.ilc.rsp")
+    }
+
+    fn runtime_package(dir: &Path, version: &str) -> PathBuf {
+        let pack = dir.join(format!(
+            "packages/microsoft.netcore.app.runtime.nativeaot.linux-x64/{version}"
+        ));
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("LICENSE.TXT"), "dotnet licence\n").unwrap();
+        std::fs::write(pack.join("THIRD-PARTY-NOTICES.TXT"), "dotnet notices\n").unwrap();
+        pack
+    }
+
+    #[test]
+    fn the_dotnet_notices_come_from_the_one_runtime_package() {
+        let dir = temp("dotnet-one");
+        let repo = dir.join("repo");
+        let rid = "linux-x64";
+        let pack = runtime_package(&dir, "10.0.0");
+        let rsp = dotnet_rsp(&repo, rid);
+        std::fs::write(
+            &rsp,
+            format!(
+                "\u{feff}--reference \"{}/runtimes/linux-x64/native/\"\n\
+                 -r:/opt/dotnet/packs/Microsoft.NETCore.App.Runtime.linux-x64/9.9.9/\n",
+                pack.display()
+            ),
+        )
+        .unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        copy_dotnet_notices(&repo, rid, &dest).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dest.join("LICENSE-dotnet.txt")).unwrap(),
+            "dotnet licence\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("THIRD-PARTY-NOTICES-dotnet.txt")).unwrap(),
+            "dotnet notices\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_runtime_package_fails_on_linux() {
+        let dir = temp("dotnet-none");
+        let repo = dir.join("repo");
+        let rid = "linux-x64";
+        let rsp = dotnet_rsp(&repo, rid);
+        std::fs::write(
+            &rsp,
+            "-r:/opt/dotnet/packs/Microsoft.NETCore.App.Runtime.linux-x64/9.9.9/\n",
+        )
+        .unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let error = copy_dotnet_notices(&repo, rid, &dest).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("ERROR: .NET's licence texts were not found:"),
+            "{message}"
+        );
+        assert!(message.contains("(0 found)"), "{message}");
+        assert!(!dest.join("LICENSE-dotnet.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_runtime_packages_fail_on_linux_and_warn_elsewhere() {
+        let dir = temp("dotnet-two");
+        let repo = dir.join("repo");
+        let first = runtime_package(&dir, "10.0.0");
+        let second = runtime_package(&dir, "10.0.1");
+        let linux = dotnet_rsp(&repo, "linux-x64");
+        std::fs::write(
+            &linux,
+            format!(
+                "-r:\"{}/runtimes/linux-x64/native/\"\n-r:\"{}/runtimes/linux-x64/native/\"\n",
+                first.display(),
+                second.display()
+            ),
+        )
+        .unwrap();
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&dest).unwrap();
+        let error = copy_dotnet_notices(&repo, "linux-x64", &dest).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("(2 found)"), "{message}");
+        assert!(!dest.join("LICENSE-dotnet.txt").exists());
+
+        let windows = dotnet_rsp(&repo, "win-x64");
+        std::fs::write(
+            &windows,
+            format!(
+                "-r:\"{}/runtimes/linux-x64/native/\"\n-r:\"{}/runtimes/linux-x64/native/\"\n",
+                first.display(),
+                second.display()
+            ),
+        )
+        .unwrap();
+        copy_dotnet_notices(&repo, "win-x64", &dest).unwrap();
+        assert!(!dest.join("LICENSE-dotnet.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ryubing_download_retries_twice_then_succeeds() {
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let value = retry(
+            "https://example.invalid/ryubing.tar.gz",
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(Error::Io(format!("attempt {calls} failed")))
+                } else {
+                    Ok("downloaded")
+                }
+            },
+            |seconds| waits.push(seconds),
+        )
+        .unwrap();
+        assert_eq!(value, "downloaded");
+        assert_eq!(calls, 3);
+        assert_eq!(waits, vec![10, 20]);
     }
 
     #[test]
