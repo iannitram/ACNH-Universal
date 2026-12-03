@@ -20,7 +20,15 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
 const MAX_REQUEST_LINE: u64 = 4096;
 
-const PAGE: &str = "<!DOCTYPE html><html><body><p>You can close this page and go back to ACNH Universal.</p></body></html>";
+/// What one face needs from [`Loopback::wait`], so each keeps its old behaviour.
+#[derive(Clone, Copy)]
+pub struct Reply<'a> {
+    /// The page the browser is shown once the redirect arrives (an HTML document).
+    pub page: &'a str,
+    /// Keep waiting after an accept error other than "no connection yet" (the app did; the
+    /// CLI ended the sign-in with an I/O error).
+    pub retry_accept_errors: bool,
+}
 
 /// Why waiting for the OAuth loopback redirect did not succeed.
 #[derive(Debug)]
@@ -107,11 +115,15 @@ impl Loopback {
         &self,
         timeout: Duration,
         cancelled: &dyn Fn() -> bool,
+        reply: Reply<'_>,
     ) -> Result<String, LoopbackError> {
         let started = Instant::now();
         loop {
             if cancelled() {
                 return Err(LoopbackError::Cancelled);
+            }
+            if started.elapsed() >= timeout {
+                return Err(LoopbackError::TimedOut);
             }
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
@@ -124,8 +136,9 @@ impl Loopback {
                     if answered {
                         let _ = write!(
                             stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
-                            PAGE.len()
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            reply.page.len(),
+                            reply.page
                         );
                     } else {
                         let _ = stream.write_all(
@@ -136,21 +149,14 @@ impl Loopback {
                     if answered {
                         return Ok(target.to_owned());
                     }
-                    if started.elapsed() >= timeout {
-                        return Err(LoopbackError::TimedOut);
-                    }
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    if started.elapsed() >= timeout {
-                        return Err(LoopbackError::TimedOut);
-                    }
-                    thread::sleep(POLL_INTERVAL);
                 }
                 Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
-                    ) =>
+                    if err.kind() == io::ErrorKind::WouldBlock
+                        || reply.retry_accept_errors
+                        || matches!(
+                            err.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                        ) =>
                 {
                     thread::sleep(POLL_INTERVAL);
                 }
@@ -160,14 +166,18 @@ impl Loopback {
     }
 }
 
-/// Read the request line, giving the client `READ_TIMEOUT` in all, so a client that sends
-/// nothing or trickles bytes cannot hold the listener.
+/// Read the request head under one `READ_TIMEOUT` in all, so a client that sends nothing or
+/// trickles bytes cannot hold the listener, and return its request line. The headers are read
+/// too (up to the cap): replying and closing with them unread makes Windows reset the connection
+/// and the browser shows "connection reset" instead of the page. A line with no end is dropped.
 fn read_request_line(stream: &mut TcpStream) -> Option<String> {
     let deadline = Instant::now() + READ_TIMEOUT;
     let mut data = Vec::new();
-    let mut chunk = [0_u8; 512];
-    while !data.contains(&b'\n') && (data.len() as u64) < MAX_REQUEST_LINE {
-        let left = deadline.checked_duration_since(Instant::now())?;
+    let mut chunk = [0_u8; 1024];
+    while (data.len() as u64) < MAX_REQUEST_LINE && !head_complete(&data) {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
         stream
             .set_read_timeout(Some(left.max(Duration::from_millis(1))))
             .ok()?;
@@ -176,8 +186,14 @@ fn read_request_line(stream: &mut TcpStream) -> Option<String> {
             Ok(n) => data.extend_from_slice(&chunk[..n]),
         }
     }
-    let end = data.iter().position(|&b| b == b'\n').unwrap_or(data.len());
-    String::from_utf8(data[..end].to_vec()).ok()
+    let end = data.iter().position(|&b| b == b'\n')?;
+    // Lossy, as the app always read it: a redirect's target is ASCII, so a stray byte cannot
+    // make a wrong request look like one.
+    Some(String::from_utf8_lossy(&data[..end]).into_owned())
+}
+
+fn head_complete(data: &[u8]) -> bool {
+    data.windows(4).any(|w| w == b"\r\n\r\n") || data.windows(2).any(|w| w == b"\n\n")
 }
 
 /// Build the full loopback redirect URL for a request target returned by [`Loopback::wait`].
@@ -199,6 +215,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+
+    const TEST_REPLY: Reply<'static> = Reply {
+        page: "You can close this page and go back to ACNH Universal.",
+        retry_accept_errors: false,
+    };
 
     #[test]
     fn port_constant_is_53710() {
@@ -255,7 +276,9 @@ mod tests {
             assert!(ok.contains("You can close this page"), "{ok}");
         });
 
-        let target = listener.wait(Duration::from_secs(5), &|| false).unwrap();
+        let target = listener
+            .wait(Duration::from_secs(5), &|| false, TEST_REPLY)
+            .unwrap();
         client.join().unwrap();
         assert_eq!(target, "/?code=hello&state=123");
     }
@@ -269,7 +292,9 @@ mod tests {
             assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
         });
 
-        let target = listener.wait(Duration::from_secs(5), &|| false).unwrap();
+        let target = listener
+            .wait(Duration::from_secs(5), &|| false, TEST_REPLY)
+            .unwrap();
         client.join().unwrap();
         assert_eq!(target, "/?error=access_denied&state=123");
     }
@@ -278,7 +303,7 @@ mod tests {
     fn wait_times_out_at_deadline() {
         let listener = Loopback::bind_port(0).unwrap();
         let err = listener
-            .wait(Duration::from_millis(20), &|| false)
+            .wait(Duration::from_millis(20), &|| false, TEST_REPLY)
             .unwrap_err();
         assert!(matches!(err, LoopbackError::TimedOut), "{err:?}");
     }
@@ -294,7 +319,11 @@ mod tests {
         });
 
         let err = listener
-            .wait(Duration::from_secs(5), &|| cancelled.load(Ordering::SeqCst))
+            .wait(
+                Duration::from_secs(5),
+                &|| cancelled.load(Ordering::SeqCst),
+                TEST_REPLY,
+            )
             .unwrap_err();
         trigger.join().unwrap();
         assert!(matches!(err, LoopbackError::Cancelled), "{err:?}");
@@ -309,8 +338,49 @@ mod tests {
             thread::sleep(Duration::from_millis(30));
             send_request(port, "/?code=late");
         });
-        let target = listener.wait(Duration::from_secs(10), &|| false).unwrap();
+        let target = listener
+            .wait(Duration::from_secs(10), &|| false, TEST_REPLY)
+            .unwrap();
         client.join().unwrap();
         assert_eq!(target, "/?code=late");
+    }
+
+    #[test]
+    fn browser_sized_headers_get_the_whole_success_page() {
+        let listener = Loopback::bind_port(0).unwrap();
+        let port = listener.port();
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let headers = format!(
+                "User-Agent: {}\r\nCookie: {}\r\n",
+                "u".repeat(700),
+                "c".repeat(800)
+            );
+            write!(
+                stream,
+                "GET /?code=big HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+            assert!(response.ends_with("ACNH Universal."), "{response}");
+        });
+        let target = listener
+            .wait(Duration::from_secs(5), &|| false, TEST_REPLY)
+            .unwrap();
+        client.join().unwrap();
+        assert_eq!(target, "/?code=big");
+    }
+
+    #[test]
+    fn a_request_line_cut_off_is_not_a_redirect() {
+        let listener = Loopback::bind_port(0).unwrap();
+        let mut stream = TcpStream::connect(("127.0.0.1", listener.port())).unwrap();
+        stream.write_all(b"GET /?code=ab").unwrap();
+        let err = listener
+            .wait(Duration::from_millis(900), &|| false, TEST_REPLY)
+            .unwrap_err();
+        assert!(matches!(err, LoopbackError::TimedOut), "{err:?}");
     }
 }

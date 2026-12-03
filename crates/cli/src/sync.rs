@@ -250,5 +250,9 @@ fn browser_redirect(url: &str, out: &mut dyn Write) -> Result<String> {
     } else {
         writeln!(out, "Finish signing in in your browser.")?;
     }
-    Ok(listener.wait(loopback::DEFAULT_WAIT, &|| false)?)
+    let reply = loopback::Reply {
+        page: "<!DOCTYPE html><html><body><p>You can close this page and go back to ACNH Universal.</p></body></html>",
+        retry_accept_errors: false,
+    };
+    Ok(listener.wait(loopback::DEFAULT_WAIT, &|| false, reply)?)
 }

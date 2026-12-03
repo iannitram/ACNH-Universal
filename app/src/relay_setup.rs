@@ -296,6 +296,8 @@ mod system {
         }
     }
 
+    const PAGE: &str = "<!doctype html><title>Signed in</title><p>You are signed in. You can close this tab and go back to ACNH Universal.</p>";
+
     impl RelaySetup for SystemSetup {
         fn available(&self) -> bool {
             true
@@ -391,8 +393,13 @@ mod system {
                 .take();
             let answer = match listener {
                 Some(listener) => {
-                    let target = listener.wait(loopback::DEFAULT_WAIT, cancelled).map_err(
-                        |err| match err {
+                    let reply = loopback::Reply {
+                        page: PAGE,
+                        retry_accept_errors: true,
+                    };
+                    let target = listener
+                        .wait(loopback::DEFAULT_WAIT, cancelled, reply)
+                        .map_err(|err| match err {
                             LoopbackError::Cancelled => "The sign-in was cancelled.".to_owned(),
                             LoopbackError::TimedOut => {
                                 "The sign-in took too long. Try again.".to_owned()
@@ -400,8 +407,7 @@ mod system {
                             LoopbackError::PortInUse(_) | LoopbackError::Io(_) => {
                                 "The sign-in could not wait for the browser.".to_owned()
                             }
-                        },
-                    )?;
+                        })?;
                     loopback::redirect_url(&target)
                 }
                 None => answer.to_owned(),
