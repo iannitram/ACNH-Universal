@@ -969,7 +969,7 @@ if("subsdk0" IN_LIST NX_MODULES AND NOT NX_GAME_FROM_FOLDER)
     target_compile_definitions(${NX_GAME} PRIVATE NX_HAS_SUBSDK0)
 endif()
 
-# libvpx and libvorbis decode VP8/VP9 + Vorbis movies (services/movie.rs; ACNH's opening movie). From the
+# libvpx and libvorbis decode VP8/VP9 + Vorbis movies (services_wrapper.cpp; ACNH's opening movie). From the
 # system: apt install libvpx-dev libvorbis-dev, brew install libvpx libvorbis. Without libvpx the movies play with
 # black frames; without libvorbis the SDK's own Vorbis decoder is used.
 find_package(PkgConfig QUIET)

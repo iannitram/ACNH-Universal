@@ -1,6 +1,6 @@
-// The launcher's texts (app/src/vm/), included by i18n.cpp inside its anonymous namespace. Same
-// rules as the settings screen's tables: one table per language, a missing key falls back to English. The launcher
-// also uses some of the settings screen's keys (common.*, game.language, video.*).
+// The texts of the old C++ launcher (the Slint launcher in app/ does not read them), included by i18n.cpp inside its
+// anonymous namespace. Same rules as the settings screen's tables: one table per language, a missing key falls back
+// to English. The launcher also used some of the settings screen's keys (common.*, game.language, video.*).
 
 const Entry kLauncherEn[] = {
     {"launcher.cpu_unsupported", "This computer's processor lacks {}, which the game needs: it runs on 64-bit processors with SSE4.2 (Intel Core 1st generation, AMD FX or newer)"},

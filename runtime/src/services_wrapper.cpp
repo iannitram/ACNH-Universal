@@ -1,7 +1,7 @@
 // Thin C++ wrapper forwarding the Services group (svc_am, svc_set, svc_misc, svc_process, svc_hid,
 // svc_nfp, hle_ro, hle_vi, hle_hid_system_nfc, hle_net, hle_web, hle_pl, hle_album, hle_jpeg,
-// hle_nfp, hle_bcat, hle_movie, hle_friends, hle_ngc, hle_ldn) to services/am_set.rs, fonts_vi.rs,
-// ldn.rs, net.rs and nfp.rs.
+// hle_nfp, hle_bcat, hle_movie, hle_friends, hle_ngc, hle_ldn) to services/ (am_set.rs, fonts_vi.rs, ldn.rs,
+// net.rs, nfp.rs, movie.rs, process.rs).
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>

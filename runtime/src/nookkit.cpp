@@ -591,7 +591,7 @@ bool sarc_files(const std::string& d, std::vector<SarcFile>& out, size_t& data_o
 }
 
 // The archive with some files' contents replaced; files keep their order and the original's alignment
-// (msg.rs, sarc_replace).
+// (sarc.rs, sarc_replace).
 std::string sarc_replace(const std::string& d, const std::vector<SarcFile>& files, size_t data_off,
                          const std::map<std::string, std::string>& repl) {
     size_t align = 0x2000;
