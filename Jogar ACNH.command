@@ -7,23 +7,23 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 cd "$REPO" || { echo "Project Dodo folder not found ($REPO)"; read -r -p "Press Enter to close"; exit 1; }
 BUILD=private/acnh/build
 
-# Not set up yet: the launcher (built here the first time, a minute) asks for the game folder, recompiles the game
-# from it and starts it.
+# Not set up yet: the launcher (the Mac app's own, acnh-app beside acnh-universal; built here the first time, a few
+# minutes) asks for the game folder, prepares the game from it and starts it.
 if [ ! -x "$BUILD/acnh" ]; then
-  LB=private/launcher-build
-  if [ ! -x "$LB/acnhrecomp_launcher" ]; then
-    if ! command -v cmake >/dev/null || ! command -v ninja >/dev/null || ! brew --prefix sdl3 >/dev/null 2>&1; then
-      echo "To open the launcher this needs: brew install cmake ninja sdl3"
+  if [ ! -x target/release/acnh-app ] || [ ! -x target/release/acnh-universal ]; then
+    if ! command -v cargo >/dev/null; then
+      echo "To open the launcher this needs Rust: install it from https://rustup.rs, then double-click this again"
       read -r -p "Press Enter to close"
       exit 1
     fi
-    echo "Preparing the launcher (once)..."
+    echo "Preparing the launcher (once, a few minutes)..."
     mkdir -p private
-    { cmake -S . -B "$LB" -G Ninja -DNX_GAME=acnh -DNX_GEN_DIR="$PWD/$LB/no-gen" -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_PREFIX_PATH="$(brew --prefix)" && cmake --build "$LB" --target acnhrecomp_launcher; } > "$LB.log" 2>&1 ||
-      { tail -20 "$LB.log"; read -r -p "The launcher did not build (full output: $LB.log). Press Enter to close"; exit 1; }
+    cargo build --locked --release -p acnh-app -p acnh-cli > private/launcher-build.log 2>&1 ||
+      { tail -20 private/launcher-build.log
+        read -r -p "The launcher did not build (full output: private/launcher-build.log). Press Enter to close"
+        exit 1; }
   fi
-  exec "$LB/acnhrecomp_launcher"
+  exec target/release/acnh-app
 fi
 
 if command -v ninja >/dev/null && [ -f "$BUILD/build.ninja" ]; then
@@ -44,17 +44,14 @@ if command -v ninja >/dev/null && [ -f "$BUILD/build.ninja" ]; then
   trap - EXIT
 fi
 
-# The pt-BR fan translation, when its zip is in Downloads and not installed yet (Settings > Game > language
-# Português (Brasil) then uses it). It stays on this computer: private/ is never published.
+# The pt-BR fan translation, when its zip is in Downloads and not installed yet: copied to private/translations, where
+# the launcher's Prepare finds it. With Settings > pt-BR on, the next Prepare installs it (archives as the game reads
+# them, long dialogue lines re-wrapped). It stays on this computer: private/ is never published.
 if [ ! -d private/acnh/mods/ptbr/romfs ]; then
   ptbr=$(ls -t "$HOME"/Downloads/acnh_ptbr*.zip 2>/dev/null | head -1)
-  if [ -n "$ptbr" ] && mkdir -p private/acnh/mods/ptbr &&
-     unzip -qo "$ptbr" 'romfs/*' -d private/acnh/mods/ptbr 2>/dev/null; then
-    # As the setup installs it: archives as the game reads them, long dialogue lines re-wrapped.
-    python3 -c "import sys; sys.path.insert(0, 'tools'); import setup_acnh as s
-s.fix_archives('private/acnh/mods/ptbr/romfs')
-s.rewrap_messages('private/acnh/extract/romfs', 'private/acnh/mods/ptbr/romfs')"
-    echo "pt-BR translation installed ($ptbr)"
+  if [ -n "$ptbr" ] && [ ! -f "private/translations/$(basename "$ptbr")" ] && mkdir -p private/translations &&
+     cp "$ptbr" private/translations/; then
+    echo "pt-BR translation copied to private/translations ($ptbr): turn on Settings > pt-BR, then Prepare"
   fi
 fi
 
