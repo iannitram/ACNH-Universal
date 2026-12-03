@@ -304,17 +304,24 @@ impl Session {
 
     /// Select the new build and its data source once first run has finished.
     pub fn refresh_after_first_run(&mut self) {
+        let level_problem = self
+            .builds
+            .as_ref()
+            .and_then(|(builds, _)| builds.prepared_level_problem());
         match self.refresh_player() {
-            Some(true) => {
+            Some(true) if level_problem.is_none() => {
                 self.vm.on_play_event(PlayEvent::Updated(Ok(())));
                 self.check_status();
             }
-            Some(false) => {
+            Some(_) => {
                 let local = self
                     .builds
                     .as_ref()
                     .is_some_and(|(builds, _)| builds.game_folder().ok().flatten().is_some());
                 self.vm.set_build_missing(local);
+                if let Some(note) = level_problem {
+                    self.vm.set_build_note(note);
+                }
             }
             None => {}
         }

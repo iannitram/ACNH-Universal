@@ -27,6 +27,7 @@ use std::process::{Command, Stdio};
 mod build;
 mod deliver;
 mod game;
+mod level;
 mod local;
 mod recompile;
 mod redact;
@@ -38,6 +39,7 @@ mod tools;
 pub use build::*;
 pub use deliver::*;
 pub use game::*;
+pub use level::*;
 pub use local::*;
 pub use recompile::*;
 pub use redact::*;
@@ -123,16 +125,23 @@ fn stage_complete(stage: Stage, req: &Request, expected_recomp_hash: &str) -> bo
             .join("Font")
             .join("ScalableFont.sarc.zs")
             .is_file(),
-        Stage::Build => req
-            .out
-            .join("build")
-            .join(if matches!(req.target, Os::Mac | Os::Ios) {
-                "acnh"
-            } else {
-                output(req.target)
-            })
-            .is_file(),
+        Stage::Build => build_stage_complete(req, level::host_level()),
     }
+}
+
+/// Whether the Build stage's player is there and, x86-64, was made at the level a CPU at
+/// `host` asks for: a build of another level is built again (`cpu.txt`, `bb18f27`), as a
+/// folder prepared on another computer is not kept as it is.
+fn build_stage_complete(req: &Request, host: u8) -> bool {
+    req.out
+        .join("build")
+        .join(if matches!(req.target, Os::Mac | Os::Ios) {
+            "acnh"
+        } else {
+            output(req.target)
+        })
+        .is_file()
+        && level::prepared_matches(&req.out, host)
 }
 
 /// The repo root upstream's scripts run from: the checkout this was built from (as
@@ -451,5 +460,59 @@ fn run_stages(
         Os::Mac => mac_deliver(req, runner, home),
         Os::Android => android_deliver(req, runner, home),
         _ => Ok(req.out.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::Version;
+
+    fn request(out: PathBuf) -> Request {
+        Request {
+            game: GameFolder {
+                root: PathBuf::from("game"),
+                exefs: PathBuf::from("game/exefs"),
+                romfs: PathBuf::from("game/romfs"),
+                aoc: Vec::new(),
+                from_importer: false,
+                version: Version::V3_0_2,
+            },
+            out,
+            target: Os::Linux,
+            jobs: 0,
+            source: None,
+            fan_mods: FanMods::default(),
+            delivery: None,
+            install: None,
+        }
+    }
+
+    /// The Build stage is kept only when the player is there at the level this CPU asks for:
+    /// a folder built at another level is built again (`cpu.txt`, `bb18f27`).
+    #[test]
+    fn the_build_stage_is_incomplete_when_the_level_differs_from_the_one_asked() {
+        let temp = tempfile::tempdir().unwrap();
+        let req = request(temp.path().to_path_buf());
+        std::fs::create_dir_all(req.out.join("build")).unwrap();
+        std::fs::write(req.out.join("build").join(output(req.target)), b"").unwrap();
+
+        assert!(!build_stage_complete(&req, level::V2));
+
+        level::write_prepared_level(&req.out, level::V2, level::REVISION).unwrap();
+        assert!(build_stage_complete(&req, level::V2));
+        assert!(!build_stage_complete(&req, level::V3));
+
+        std::fs::write(req.out.join("cpu.txt"), "x86-64-v3\n").unwrap();
+        assert!(build_stage_complete(&req, level::V3));
+        assert!(!build_stage_complete(&req, level::V2));
+    }
+
+    #[test]
+    fn the_build_stage_is_incomplete_without_the_player() {
+        let temp = tempfile::tempdir().unwrap();
+        let req = request(temp.path().to_path_buf());
+        std::fs::write(req.out.join("cpu.txt"), "x86-64-v2\n").unwrap();
+        assert!(!build_stage_complete(&req, level::V2));
     }
 }
