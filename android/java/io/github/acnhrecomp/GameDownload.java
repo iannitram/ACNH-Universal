@@ -498,12 +498,18 @@ public class GameDownload extends Service {
         // Every file checks out: move them into the game folder, then the list. The player's own files stay.
         update("Finishing");
         if (!game.isDirectory() && !game.mkdirs()) throw new Fatal("cannot make " + game);
+        writable(game, game);
+        new File(game, "manifest.json").setWritable(true);
         new File(game, "manifest.json").delete();  // a half-updated folder is never taken for a finished one
         for (Item it : fetch) {
             File from = new File(part, it.path), to = new File(game, it.path);
             if (!from.exists() && to.isFile() && to.length() == it.size) continue;  // moved by an earlier run
             File parent = to.getParentFile();
             if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new Fatal("cannot make " + parent);
+            // A game a folder copy or a hub pull installed is read-only, folders included (Home's
+            // setReadOnlyRecursive): nothing in a read-only folder can be replaced or moved in.
+            writable(game, parent);
+            if (to.exists()) to.setWritable(true);
             if (to.exists() && !to.delete()) throw new Fatal("cannot replace " + to);
             if (!from.renameTo(to)) throw new Fatal("cannot move " + from + " to " + to);
         }
@@ -514,6 +520,14 @@ public class GameDownload extends Service {
         deleteTree(part);
         done = total;
         status = "The game is ready.";
+    }
+
+    // Makes `dir` and every folder above it up to `top` writable (a read-only game folder from Home's install).
+    private static void writable(File top, File dir) {
+        for (File d = dir; d != null; d = d.getParentFile()) {
+            if (d.isDirectory() && !d.canWrite()) d.setWritable(true, true);
+            if (d.equals(top)) break;
+        }
     }
 
     private static final long SMALL = 16L << 20;  // under 16 MB: fetched in parallel
@@ -760,6 +774,7 @@ public class GameDownload extends Service {
     // were checked by parse (relative, no "..", never user/).
     private static void removeDropped(File game, String path) throws Fatal {
         File f = new File(game, path);
+        writable(game, f.getParentFile());
         if (f.exists() && !f.delete()) throw new Fatal("cannot remove " + f);
         for (File d = f.getParentFile(); d != null && !d.equals(game); d = d.getParentFile()) {
             String[] left = d.list();
