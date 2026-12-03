@@ -2344,6 +2344,9 @@ bool settings_draw(float scale, ImFont* title, float opening) {
          (!back_to_sidebar && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
         open = false;
     if (g_must_quit) open = true;
+#if defined(__ANDROID__)
+    if (g_pending != Pending::none) open = true;  // let the saving toast finish and the pending restart/start run
+#endif
     ImGui::End();
     return open;
 }
