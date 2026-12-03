@@ -300,7 +300,9 @@ pub(super) fn sync_island(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     use crate::first_run::FirstRun;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     use std::sync::mpsc;
 
     // A fake hub on loopback: pairs once, then serves the player build, the build report and,
