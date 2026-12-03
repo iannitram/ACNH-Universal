@@ -1,5 +1,5 @@
 // Thin C++ wrapper forwarding the Horizon kernel, synchronization, IPC, and diagnostics
-// to crates/runtime/src/kernel.rs.
+// to kernel/diag.rs.
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
@@ -471,7 +471,8 @@ void svc_profile_report(uint64_t frames, int role) {
     acnh_kernel_svc_profile_report(frames, role);
 }
 
-// NX_FRAME_PROFILE, as kernel.rs reads it; nvn_queue.cpp asks for it (the C++ kernel defined it before the Rust port).
+// NX_FRAME_PROFILE, as kernel/diag.rs reads it; nvn_queue.cpp asks for it (the C++ kernel defined it
+// before the Rust port).
 bool frame_profile_on() {
     static const bool on = std::getenv("NX_FRAME_PROFILE") != nullptr;
     return on;

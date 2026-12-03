@@ -45,7 +45,7 @@ namespace nx {
 void boot();
 void cpu_profile_register(const char* name);  // cpu_profile.cpp
 void olsc_backup_on_exit();                   // hle_olsc.cpp
-void game_clock_save();                       // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();                       // time.rs: a faster clock's gained time into config.ini
 }  // namespace nx
 
 #if TARGET_OS_IPHONE
@@ -94,7 +94,7 @@ std::string game_root() {
 // The window, its Vulkan surface and the event loop live in Rust (crates/runtime/src/platform/sdl). The host keeps
 // only what its vblank tick needs.
 
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
+uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/fonts_vi.rs keeps its timed tick
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
@@ -219,7 +219,7 @@ extern "C" bool acnh_platform_host_report_mode() { return nx::report_mode(); }
 
 extern "C" bool acnh_platform_host_load_game() {
 #ifdef NX_GAME_DYNAMIC
-    return load_game_or_explain();  // game_folder.cpp
+    return load_game_or_explain();  // files_wrapper.cpp
 #else
     return true;
 #endif

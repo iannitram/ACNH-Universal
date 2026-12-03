@@ -184,7 +184,8 @@ std::string open_pair(Pair& p, const fs::path& dir, const char* name, size_t siz
 }
 
 // The save as it was, before any change: <user>/backups/save-link-fix/<island> <date time>. Kept apart from the
-// timestamped backups (saves.cpp lists and prunes only those), so it is never pruned. Returns its path, "" on failure.
+// timestamped backups (saves/backup.rs lists and prunes only those), so it is never pruned. Returns its path,
+// "" on failure.
 std::string backup_unaltered(const fs::path& dir, std::string& error) {
     std::string island = save_storage::island_display_name(dir);
     for (char& ch : island)

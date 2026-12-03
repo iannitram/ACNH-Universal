@@ -5,7 +5,7 @@
 // there is one (the packages carry it) and the CPU has x86-64-v2, else it says what this CPU lacks. Built without the
 // level's flags (CMake's nx_add_cpu_guard), so this file runs on any x86-64. It uses no inline function or template
 // with external linkage (std::wstring, the UCRT's printf): the linker could take its copy from a file built for the
-// level. The launcher starts the right player itself (launcher/files.cpp).
+// level. The launcher starts the right player itself (app/).
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(NX_X86_LEVEL_BUILT)
 
 #include "x86_level.h"

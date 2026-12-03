@@ -7,8 +7,8 @@
 
 namespace nx {
 
-std::string log_file_path();        // loader.cpp: this session's log file (nx-<date>-<time>-<pid>.log beside NX_LOG's nx.log)
-std::string prev_log_file_path();   // loader.cpp: the run log before this one, empty when there is none
+std::string log_file_path();        // loader/: this session's log file (nx-<date>-<time>-<pid>.log beside NX_LOG's nx.log)
+std::string prev_log_file_path();   // loader/: the run log before this one, empty when there is none
 bool previous_session_failed();     // the previous session's log has a CRASH, FATAL or hang line
 // Writes the report; returns the .zip's path (or the folder's when zipping failed), empty with `error` set on failure.
 std::string write_bug_report(std::string& error);

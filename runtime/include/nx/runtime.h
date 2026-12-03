@@ -122,7 +122,7 @@ std::string describe(uint64_t addr);  // "sdk+0x1234 (symbol+0x10)"
 // ---- HLE ------------------------------------------------------------------------------------------------------
 
 using HleFn = void (*)(CPU&);
-// A module recompiled with --variant (recomp/__main__.py): the words its patch changes, (offset, word) pairs. When
+// A module recompiled with --variant (driver.rs): the words its patch changes, (offset, word) pairs. When
 // nx_variant_on (NX_SPEEDFIX) the loader writes them into the module's image and the changed functions run their
 // patched bodies.
 struct VariantRegistrar {
@@ -162,7 +162,7 @@ inline void guest_call(CPU& c, uint64_t addr) { call(c, addr); }
 
 extern std::atomic<uint64_t> g_frame;  // frames presented so far (vkQueuePresentKHR)
 
-// ---- input (hle_hid.cpp), for games that drive their own UI from the touch screen / mouse ----------------------
+// ---- input (input/), for games that drive their own UI from the touch screen / mouse ----------------------
 
 // The last touch that ended (finger lifted: a mouse click released): where on the 1280x720 screen and on which
 // frame. False when there was none since the last call.
@@ -178,7 +178,7 @@ uint32_t create_main_thread(uint64_t stack_size);  // the calling host thread be
 CPU& current_cpu();
 uint64_t system_tick();
 // A file the game can open under a mount (e.g. "Content/Mods/X/a.lua" for Content:/Mods/X/a.lua), served from
-// memory; it takes precedence over a real file of the same path (hle_fs.cpp).
+// memory; it takes precedence over a real file of the same path (files/mod.rs).
 void add_virtual_file(const std::string& path, std::string data);
 // The contents of a real game file under the data folder ("" if missing).
 std::string read_game_file(const std::string& relative_to_romfs);
@@ -186,7 +186,7 @@ std::string read_game_file(const std::string& relative_to_romfs);
 // (nvn_objects.cpp).
 void textures_written(uint64_t addr, uint64_t size);
 // The last file and directory opens of every thread (a small ring, always on), logged by the crash handlers: what
-// the game was loading when it crashed (hle_fs.cpp).
+// the game was loading when it crashed (files/mod.rs).
 void log_recent_files();
 
 }  // namespace nx

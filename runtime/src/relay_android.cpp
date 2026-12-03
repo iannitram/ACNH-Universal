@@ -18,7 +18,7 @@
 #include "platform.h"
 
 namespace nx::plat {
-void android_set_data_root(const std::string& root);  // platform_android.cpp
+void android_set_data_root(const std::string& root);  // platform_android_wrapper.cpp
 }
 
 // crates/runtime/src/relay_android.rs

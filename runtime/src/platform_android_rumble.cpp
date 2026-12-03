@@ -167,7 +167,7 @@ struct Motors {
         const jint src = env->CallIntMethod(dev, sources);
         if (!ok()) return;
         const bool virt = env->CallBooleanMethod(dev, is_virtual);
-        // SOURCE_GAMEPAD / SOURCE_JOYSTICK, as the controllers platform_android.cpp looks for
+        // SOURCE_GAMEPAD / SOURCE_JOYSTICK, as the controllers platform_android_wrapper.cpp looks for
         if (!ok() || virt || ((src & 0x401) != 0x401 && (src & 0x1000010) != 0x1000010)) return;
 
         jobject vibrator = nullptr, manager = nullptr;

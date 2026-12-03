@@ -674,7 +674,7 @@ void GetNextAlpnProto(CPU& c) {
 
 }  // namespace
 
-// hle_net.cpp, when the game shows an online error: the last connections, and what their last request came to.
+// services/net.rs, when the game shows an online error: the last connections, and what their last request came to.
 void ssl_report() {
     std::vector<std::string> lines;
     {

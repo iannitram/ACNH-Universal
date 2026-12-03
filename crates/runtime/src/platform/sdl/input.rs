@@ -852,7 +852,7 @@ mod tests {
 
     /// The platform loop samples each 2 ms and the game reads input once a frame, right after it
     /// presented the last. Its text entry types from the first key turned into a character until
-    /// 250 ms after one that was not, as `hle_hid.cpp` sees it.
+    /// 250 ms after one that was not, as `input/` sees it.
     struct Host {
         keys: PadKeys,
         game: Game,

@@ -1,5 +1,5 @@
 // Thin C++ wrapper forwarding loader, dispatch, HLE registry, logging, game_abi, and boot
-// (`loader.cpp`, `game_abi.cpp`, `main.cpp`) to crates/runtime/src/loader.rs (`acnh_loader_*`).
+// to crates/runtime/src/loader/ (`acnh_loader_*`).
 #if defined(NX_GAME_ABI_ONLY)
 
 #include <nx/cpu.h>

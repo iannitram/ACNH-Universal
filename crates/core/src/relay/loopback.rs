@@ -3,7 +3,7 @@
 use crate::error::Error;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const READ_TIMEOUT: Duration = Duration::from_millis(300);
-const MAX_REQUEST_LINE: u64 = 4096;
+const MAX_REQUEST_HEAD: u64 = 8192;
 
 /// What one face needs from [`Loopback::wait`], so each keeps its old behaviour.
 #[derive(Clone, Copy)]
@@ -128,26 +128,29 @@ impl Loopback {
             match self.listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_nonblocking(false);
-                    let Some(line) = read_request_line(&mut stream) else {
-                        continue;
-                    };
-                    let target = parse_request_target(&line).unwrap_or("");
-                    let answered = is_redirect_target(target);
-                    if answered {
-                        let _ = write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            reply.page.len(),
-                            reply.page
-                        );
-                    } else {
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        );
-                    }
-                    let _ = stream.flush();
-                    if answered {
-                        return Ok(target.to_owned());
+                    match read_request_head(&mut stream) {
+                        RequestHead::Line(line) => {
+                            let target = parse_request_target(&line).unwrap_or("");
+                            let answered = is_redirect_target(target);
+                            if answered {
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    reply.page.len(),
+                                    reply.page
+                                );
+                            } else {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                            }
+                            let _ = stream.flush();
+                            if answered {
+                                return Ok(target.to_owned());
+                            }
+                        }
+                        RequestHead::TooLarge => reject_oversized_head(&mut stream),
+                        RequestHead::Incomplete => {}
                     }
                 }
                 Err(err)
@@ -166,34 +169,102 @@ impl Loopback {
     }
 }
 
+/// What one read of a client's request head found.
+enum RequestHead {
+    /// A complete head arrived; here is its request line.
+    Line(String),
+    /// The head filled [`MAX_REQUEST_HEAD`] before its end arrived.
+    TooLarge,
+    /// The client closed or timed out before a complete head arrived.
+    Incomplete,
+}
+
 /// Read the request head under one `READ_TIMEOUT` in all, so a client that sends nothing or
-/// trickles bytes cannot hold the listener, and return its request line. The headers are read
-/// too (up to the cap): replying and closing with them unread makes Windows reset the connection
-/// and the browser shows "connection reset" instead of the page. A line with no end is dropped.
-fn read_request_line(stream: &mut TcpStream) -> Option<String> {
+/// trickles bytes cannot hold the listener. The headers are read too (up to the cap): replying
+/// and closing with them unread makes Windows reset the connection and the browser shows
+/// "connection reset" instead of the page. A head that fills the cap is reported as
+/// [`RequestHead::TooLarge`]; one with no end is [`RequestHead::Incomplete`].
+fn read_request_head(stream: &mut TcpStream) -> RequestHead {
     let deadline = Instant::now() + READ_TIMEOUT;
     let mut data = Vec::new();
     let mut chunk = [0_u8; 1024];
-    while (data.len() as u64) < MAX_REQUEST_LINE && !head_complete(&data) {
+    while (data.len() as u64) < MAX_REQUEST_HEAD && !head_complete(&data) {
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
-        stream
+        if stream
             .set_read_timeout(Some(left.max(Duration::from_millis(1))))
-            .ok()?;
+            .is_err()
+        {
+            break;
+        }
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => data.extend_from_slice(&chunk[..n]),
         }
     }
-    let end = data.iter().position(|&b| b == b'\n')?;
-    // Lossy, as the app always read it: a redirect's target is ASCII, so a stray byte cannot
-    // make a wrong request look like one.
-    Some(String::from_utf8_lossy(&data[..end]).into_owned())
+    classify_head(&data)
+}
+
+/// Judge what was read by where the head ends, not by how many bytes arrived: a complete head
+/// within the cap is a `Line` whatever trailed it; a complete head past the cap, or no end once
+/// the cap is full, is `TooLarge`; anything else is `Incomplete`.
+fn classify_head(data: &[u8]) -> RequestHead {
+    match head_end(data) {
+        Some(end) if (end as u64) <= MAX_REQUEST_HEAD => {
+            let Some(line_end) = data.iter().position(|&b| b == b'\n') else {
+                return RequestHead::Incomplete;
+            };
+            // Lossy, as the app always read it: a redirect's target is ASCII, so a stray byte
+            // cannot make a wrong request look like one.
+            RequestHead::Line(String::from_utf8_lossy(&data[..line_end]).into_owned())
+        }
+        Some(_) => RequestHead::TooLarge,
+        None if (data.len() as u64) >= MAX_REQUEST_HEAD => RequestHead::TooLarge,
+        None => RequestHead::Incomplete,
+    }
+}
+
+/// Answer an over-cap head with `431`, then close so the client sees a clean end rather than a
+/// reset: shut the write side and read (and discard) what the client is still sending, for at
+/// most one `READ_TIMEOUT`, before the stream is dropped.
+fn reject_oversized_head(stream: &mut TcpStream) {
+    let response =
+        b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let _ = stream.write_all(response);
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+    let deadline = Instant::now() + READ_TIMEOUT;
+    let mut chunk = [0_u8; 1024];
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .is_err()
+        {
+            break;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// The offset just past the head's first blank line (`\r\n\r\n` or `\n\n`), if one has arrived.
+fn head_end(data: &[u8]) -> Option<usize> {
+    let crlf = data
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4);
+    let lf = data.windows(2).position(|w| w == b"\n\n").map(|i| i + 2);
+    match (crlf, lf) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn head_complete(data: &[u8]) -> bool {
-    data.windows(4).any(|w| w == b"\r\n\r\n") || data.windows(2).any(|w| w == b"\n\n")
+    head_end(data).is_some()
 }
 
 /// Build the full loopback redirect URL for a request target returned by [`Loopback::wait`].
@@ -371,6 +442,90 @@ mod tests {
             .unwrap();
         client.join().unwrap();
         assert_eq!(target, "/?code=big");
+    }
+
+    #[test]
+    fn seven_kb_head_gets_the_whole_success_page() {
+        let listener = Loopback::bind_port(0).unwrap();
+        let port = listener.port();
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                stream,
+                "GET /?code=big7 HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {}\r\n\r\n",
+                "c".repeat(6500)
+            )
+            .unwrap();
+            stream.flush().unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+            assert!(response.ends_with("ACNH Universal."), "{response}");
+        });
+        let target = listener
+            .wait(Duration::from_secs(5), &|| false, TEST_REPLY)
+            .unwrap();
+        client.join().unwrap();
+        assert_eq!(target, "/?code=big7");
+    }
+
+    #[test]
+    fn over_cap_head_is_rejected_cleanly_and_wait_keeps_waiting() {
+        let listener = Loopback::bind_port(0).unwrap();
+        let port = listener.port();
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                stream,
+                "GET /?code=too-big HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: {}\r\n\r\n",
+                "c".repeat(9000)
+            )
+            .unwrap();
+            stream.flush().unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(
+                response.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+                "{response}"
+            );
+            drop(stream);
+
+            let ok = send_request(port, "/?code=after");
+            assert!(ok.starts_with("HTTP/1.1 200 OK"), "{ok}");
+        });
+        let target = listener
+            .wait(Duration::from_secs(5), &|| false, TEST_REPLY)
+            .unwrap();
+        client.join().unwrap();
+        assert_eq!(target, "/?code=after");
+    }
+
+    /// A complete GET head of exactly `len` bytes (blank line included).
+    fn padded_head(len: usize) -> Vec<u8> {
+        let mut head = b"GET /?code=x HTTP/1.1\r\nCookie: ".to_vec();
+        head.resize(len - 4, b'c');
+        head.extend_from_slice(b"\r\n\r\n");
+        head
+    }
+
+    #[test]
+    fn classify_head_judges_by_where_the_head_ends() {
+        let mut trailed = padded_head(8000);
+        trailed.extend_from_slice(&[b'x'; 500]);
+        assert!(matches!(classify_head(&trailed), RequestHead::Line(_)));
+
+        assert!(matches!(
+            classify_head(&vec![b'c'; 8500]),
+            RequestHead::TooLarge
+        ));
+        assert!(matches!(
+            classify_head(&padded_head(8500)),
+            RequestHead::TooLarge
+        ));
+        assert!(matches!(
+            classify_head(b"GET /?code=ab"),
+            RequestHead::Incomplete
+        ));
     }
 
     #[test]

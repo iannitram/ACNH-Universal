@@ -539,7 +539,7 @@ fn mac(plan: &Plan, tools: &mut dyn Tools) -> Result<PathBuf> {
     fs::create_dir_all(&frameworks)?;
 
     // The player beside the launcher; the Vulkan loader and MoltenVK, which it loads at run
-    // time (`runtime/src/platform_mac.cpp`), with the libraries.
+    // time (`runtime/src/platform_mac_wrapper.cpp`), with the libraries.
     copy_player(plan, "acnh", &macos)?;
     let mut placed = files_in(&macos)?;
     for (formula, name) in MAC_VULKAN {
