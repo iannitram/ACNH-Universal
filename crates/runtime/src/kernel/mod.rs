@@ -176,7 +176,8 @@ pub struct AcnhKernelHost {
         arg: *mut c_void,
         stack_size: usize,
     ),
-    pub exit_thread: extern "C" fn(),
+    /// Ends the calling thread. On glibc `pthread_exit` unwinds the stack through the Rust frames above it.
+    pub exit_thread: extern "C-unwind" fn(),
     pub exit_process: extern "C" fn(code: i32),
     pub window_minimized: extern "C" fn() -> bool,
     pub data_root: extern "C" fn(buf: *mut c_char, cap: usize) -> usize,
@@ -394,6 +395,24 @@ pub use diag::*;
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn exit_thread_and_svc_are_c_unwind_so_a_forced_unwind_can_pass() {
+        // glibc's pthread_exit (the guest's ExitThread) unwinds the stack through the SVC frame. These
+        // coercions only compile while the types are `C-unwind`.
+        let _: fn(&AcnhKernelHost) -> extern "C-unwind" fn() = |h| h.exit_thread;
+        let _: unsafe extern "C-unwind" fn(*mut AcnhCpu, u32, u64) = acnh_kernel_svc;
+
+        // And an unwind from such a function passes a trampoline shaped like the SVC entry.
+        extern "C-unwind" fn exit_here() {
+            panic!("from exit_thread");
+        }
+        extern "C-unwind" fn svc_shaped(exit: extern "C-unwind" fn()) {
+            exit();
+        }
+        let result = std::panic::catch_unwind(|| svc_shaped(exit_here));
+        assert!(result.is_err());
+    }
 
     #[test]
     fn host_handle_table_add_lookup_close() {

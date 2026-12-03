@@ -168,7 +168,7 @@ fn player_main(argc: c_int, argv: *const *const c_char) -> c_int {
 }
 
 /// The game thread's start: boot, then end the process (as the C++ lambdas did).
-extern "C" fn run_game(_arg: *mut c_void) {
+extern "C-unwind" fn run_game(_arg: *mut c_void) {
     #[cfg(target_os = "ios")]
     {
         // The iPad's pre-boot steps are Rust (the download check and the relay's pull); the boot

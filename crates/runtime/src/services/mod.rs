@@ -144,9 +144,10 @@ pub struct AcnhServicesHost {
     pub nfp_write_app_area: Option<unsafe extern "C" fn(*const c_void, u32)>,
     pub nfp_fill_info: Option<unsafe extern "C" fn(u32, *mut c_void)>,
     pub nfp_tag_path: Option<unsafe extern "C" fn(*mut c_char, usize) -> usize>,
-    pub nfp_bind_system_event: Option<unsafe extern "C" fn(*mut c_void, u64, i32)>,
+    // The two that take the guest CPU call guest code, which can unwind (a C++ guest longjmp).
+    pub nfp_bind_system_event: Option<unsafe extern "C-unwind" fn(*mut c_void, u64, i32)>,
     pub nfp_signal_availability: Option<unsafe extern "C" fn()>,
-    pub nfp_ensure_ready: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub nfp_ensure_ready: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
 
     pub nextendo_online_active: Option<unsafe extern "C" fn() -> bool>,
     pub nextendo_is_nextendo: Option<unsafe extern "C" fn() -> bool>,

@@ -359,12 +359,13 @@ pub extern "C" fn acnh_platform_decommit(addr: u64, size: u64) {
 // ---- threads and time --------------------------------------------------------------------------
 
 struct ThreadStart {
-    fn_: extern "C" fn(*mut c_void),
+    // `C-unwind`: glibc's `pthread_exit` (the guest's ExitThread) unwinds the thread's stack through this call.
+    fn_: extern "C-unwind" fn(*mut c_void),
     arg: *mut c_void,
 }
 
 #[cfg(target_os = "linux")]
-extern "C" fn thread_entry(p: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn thread_entry(p: *mut c_void) -> *mut c_void {
     // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back and
     // frees it here, before the function runs (which may end the thread with `exit_thread`).
     let ThreadStart { fn_, arg } = *unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
@@ -373,7 +374,7 @@ extern "C" fn thread_entry(p: *mut c_void) -> *mut c_void {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-extern "C" fn thread_entry(p: *mut c_void) -> *mut c_void {
+extern "C-unwind" fn thread_entry(p: *mut c_void) -> *mut c_void {
     // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back and
     // frees it here, before the function runs (which may end the thread with `exit_thread`).
     let ThreadStart { fn_, arg } = *unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
@@ -390,7 +391,7 @@ extern "C" fn thread_entry(p: *mut c_void) -> *mut c_void {
 /// Start `fn(arg)` on a detached pthread with `stack_size` bytes of stack (rounded as the host had).
 #[no_mangle]
 pub extern "C" fn acnh_platform_start_thread(
-    fn_: extern "C" fn(*mut c_void),
+    fn_: extern "C-unwind" fn(*mut c_void),
     arg: *mut c_void,
     stack_size: usize,
 ) {
@@ -418,10 +419,15 @@ pub extern "C" fn acnh_platform_start_thread(
     }
 
     let raw = Box::into_raw(Box::new(ThreadStart { fn_, arg })).cast::<c_void>();
-    #[cfg(target_os = "linux")]
-    let entry: extern "C" fn(*mut c_void) -> *mut c_void = thread_entry;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let entry: extern "C" fn(*mut c_void) -> *mut c_void = thread_entry;
+    // SAFETY: the two types differ only in whether an unwind may leave the function (the calling convention is
+    // the same); `pthread_create` is declared with the plain one, and the unwind that can reach this frame is
+    // glibc's forced one from `pthread_exit`, which ends in glibc's own thread start, not in Rust.
+    let entry: extern "C" fn(*mut c_void) -> *mut c_void = unsafe {
+        std::mem::transmute::<
+            extern "C-unwind" fn(*mut c_void) -> *mut c_void,
+            extern "C" fn(*mut c_void) -> *mut c_void,
+        >(thread_entry)
+    };
 
     let mut thread: libc::pthread_t = 0;
     // SAFETY: `attr` and `raw` are valid for the call; `entry` matches the pthread start routine.
@@ -439,7 +445,7 @@ pub extern "C" fn acnh_platform_start_thread(
 }
 
 #[no_mangle]
-pub extern "C" fn acnh_platform_exit_thread() -> ! {
+pub extern "C-unwind" fn acnh_platform_exit_thread() -> ! {
     // SAFETY: `pthread_exit` ends only the calling thread; null is the allowed "no value" argument.
     unsafe { libc::pthread_exit(std::ptr::null_mut()) }
 }
@@ -875,6 +881,22 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
+    fn an_unwind_from_a_thread_start_function_passes_thread_entry() {
+        // The guest's ExitThread unwinds (glibc) through the thread's start frames; a Rust panic stands
+        // in for that unwind here.
+        extern "C-unwind" fn boom(_arg: *mut c_void) {
+            panic!("from a thread start function");
+        }
+        let raw = Box::into_raw(Box::new(ThreadStart {
+            fn_: boom,
+            arg: std::ptr::null_mut(),
+        }))
+        .cast::<c_void>();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| thread_entry(raw)));
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn page_math_covers_whole_pages() {
         let page = 16 * 1024u64;
         assert_eq!(commit_span(0, 1, page), (0, page));
@@ -1029,7 +1051,7 @@ mod tests {
     #[test]
     fn start_thread_runs_its_function() {
         static DONE: AtomicBool = AtomicBool::new(false);
-        extern "C" fn entry(_arg: *mut c_void) {
+        extern "C-unwind" fn entry(_arg: *mut c_void) {
             DONE.store(true, Ordering::Release);
         }
         DONE.store(false, Ordering::Relaxed);

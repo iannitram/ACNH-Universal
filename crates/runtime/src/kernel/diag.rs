@@ -449,10 +449,14 @@ pub unsafe extern "C" fn acnh_kernel_backtrace(c: *const AcnhCpu) {
     }
 }
 
+/// `extern "C-unwind"` because a guest thread's ExitThread ends in `pthread_exit`, which on glibc unwinds
+/// the thread's stack (a forced unwind): it passes through this frame, and through a plain `extern "C"`
+/// one Rust would abort it ("panic in a function that cannot unwind").
+///
 /// # Safety
 /// `c` must be null or point to a valid `AcnhCpu`.
 #[no_mangle]
-pub unsafe extern "C" fn acnh_kernel_svc(c: *mut AcnhCpu, imm: u32, pc: u64) {
+pub unsafe extern "C-unwind" fn acnh_kernel_svc(c: *mut AcnhCpu, imm: u32, pc: u64) {
     // SAFETY: the C++ dispatcher passes its own CPU context, or null, which as_mut and as_ref check; it stays valid and unaliased for the duration of this call.
     let Some(cpu) = (unsafe { c.as_mut() }) else {
         return;
