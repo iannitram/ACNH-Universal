@@ -218,8 +218,7 @@ fi
 
 . tools/build_version.sh
 . tools/versions.env # VK_HEADERS: one list of tool versions for CI, Prepare and the scripts (#328)
-# The movies' VP9 decoder, linked in when it was built (CMakeLists.txt, NX_VPX_ANDROID).
-VPX=private/third_party/libvpx-android
+# The movies' VP9 decoder, linked in when it was built (CMakeLists.txt, NX_VPX_ANDROID): $VPX is NX_VPX_DIR's, set above.
 [ -f "$VPX/lib/libvpx.a" ] ||
   echo "WARNING: no libvpx in $VPX: the game's movies will be BLACK in this app (tools/build_libvpx_android.sh builds it)"
 
