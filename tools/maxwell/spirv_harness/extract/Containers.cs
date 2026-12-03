@@ -1,10 +1,10 @@
-// Switch shader containers, ported from tools/maxwell/containers.py (the parts extract_shaders.py runs: open_blob, the
-// SARC / FSHA / BNSH / VFXB / BAHS / BYML / sample-pair parsers, describe and extract --unique). Same ids, hashes,
-// manifest lines and log text; docs/nvn/SHADERS.md has the layouts.
+// Switch shader containers (the parts the shader driver runs: open_blob, the SARC / FSHA / BNSH / VFXB /
+// BAHS / BYML / sample-pair parsers, describe and extract --unique). Same ids, hashes, manifest lines and
+// log text; docs/nvn/SHADERS.md has the layouts.
 //
-// Reads follow Python's semantics on purpose, since what is extracted depends on them: struct reads past the end
-// raise (a negative offset counts from the end, as struct.unpack_from does), slices clamp, and any error drops the
-// whole file, as the Python's uncaught exception does.
+// Reads follow the original reference extractor's semantics on purpose, since what is extracted depends on them:
+// struct reads past the end raise (a negative offset counts from the end, as struct.unpack_from does), slices
+// clamp, and any error drops the whole file, as the reference's uncaught exception does.
 
 using System;
 using System.Buffers.Binary;
@@ -15,7 +15,7 @@ using System.Text;
 
 namespace SpirvHarness.Extract
 {
-    // An error the Python would raise (struct.error, ValueError, IndexError...): the file is not extracted.
+    // An error the reference extractor would raise (struct.error, ValueError, IndexError...): the file is not extracted.
     sealed class PyError : Exception
     {
         public PyError(string m) : base(m) { }
@@ -138,7 +138,7 @@ namespace SpirvHarness.Extract
         public IEnumerable<Stage> AllStages() => Walk().SelectMany(x => x.Programs.SelectMany(p => p.Stages));
     }
 
-    // One parser per file: it caches the code-block hashes (variations share blocks; the Python hashes each stage).
+    // One parser per file: it caches the code-block hashes (variations share blocks; the reference hashes each stage).
     sealed class ContainerParser
     {
         static readonly string[] Stages = { "vertex", "hull", "domain", "geometry", "pixel", "compute" };

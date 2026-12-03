@@ -152,6 +152,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(pad_choice_test tests/pad_choice_test.cpp)
     target_include_directories(pad_choice_test PRIVATE runtime/src)
     add_test(NAME pad_choice COMMAND pad_choice_test)
+    add_executable(budget_test tests/budget_test.cpp)
+    target_include_directories(budget_test PRIVATE games/acnh)
+    add_test(NAME budget COMMAND budget_test)
     add_executable(test_virtual_pad_test tests/test_virtual_pad_test.cpp runtime/src/test_virtual_pad.cpp)
     target_compile_definitions(test_virtual_pad_test PRIVATE NX_TEST_VIRTUAL_PAD_STANDALONE)
     target_include_directories(test_virtual_pad_test PRIVATE runtime/src)
@@ -194,6 +197,9 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
+    add_executable(polygon_offset_test tests/polygon_offset_test.cpp)
+    target_include_directories(polygon_offset_test PRIVATE runtime/src/nvn)
+    add_test(NAME polygon_offset COMMAND polygon_offset_test)
     if(UNIX)  # Android's import; POSIX calls
         add_executable(amiibo_import_test tests/amiibo_import_test.cpp runtime/src/amiibo_import.cpp
                        runtime/src/amiibo_decode.cpp)
@@ -644,7 +650,7 @@ elseif(IOS)
         message(FATAL_ERROR "MoltenVK not found at ${NX_IOS_MOLTENVK}: run tools/build_ios.sh <sdk>")
     endif()
     # save-relay in the player (issue #172): the Rust runtime library, built by tools/build_ios.sh
-    # (cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
+    # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
     # acnh_relay_after_game (platform_mac_wrapper.cpp calls them); the generic block below links it.
     if(NOT NX_RUNTIME_ARCHIVE)
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE is not set: run tools/build_ios.sh <sdk> (it builds libacnh_runtime.a)")
@@ -973,6 +979,32 @@ if(PKG_CONFIG_FOUND AND NOT ANDROID AND NOT IOS)
 endif()
 set(NX_VPX_TARGET PkgConfig::VPX)
 set(NX_VORBIS_TARGET PkgConfig::VORBIS)
+# Linux, from Prepare when the system has none (tools/build_libvpx.sh linux and tools/build_libvorbis.sh linux,
+# issue #532): static builds under the toolchain cache, passed as -DNX_VPX_LINUX/-DNX_VORBIS_LINUX.
+set(NX_VPX_LINUX "" CACHE PATH "libvpx built for Linux (tools/build_libvpx.sh linux)")
+set(NX_VORBIS_LINUX "" CACHE PATH "libvorbis and libogg built for Linux (tools/build_libvorbis.sh linux)")
+if(NOT ANDROID AND NOT IOS AND NOT VPX_FOUND AND NX_VPX_LINUX AND EXISTS "${NX_VPX_LINUX}/lib/libvpx.a")
+    if(NOT TARGET nx_vpx)
+        add_library(nx_vpx STATIC IMPORTED)
+        set_target_properties(nx_vpx PROPERTIES IMPORTED_LOCATION "${NX_VPX_LINUX}/lib/libvpx.a"
+                              INTERFACE_INCLUDE_DIRECTORIES "${NX_VPX_LINUX}/include")
+    endif()
+    set(VPX_FOUND TRUE)
+    set(NX_VPX_TARGET nx_vpx)
+    message(STATUS "libvpx: ${NX_VPX_LINUX}/lib/libvpx.a (Linux)")
+endif()
+if(NOT ANDROID AND NOT IOS AND NOT VORBIS_FOUND AND NX_VORBIS_LINUX
+   AND EXISTS "${NX_VORBIS_LINUX}/lib/libvorbis.a" AND EXISTS "${NX_VORBIS_LINUX}/lib/libogg.a")
+    if(NOT TARGET nx_vorbis)
+        add_library(nx_vorbis STATIC IMPORTED)
+        set_target_properties(nx_vorbis PROPERTIES IMPORTED_LOCATION "${NX_VORBIS_LINUX}/lib/libvorbis.a"
+                              INTERFACE_INCLUDE_DIRECTORIES "${NX_VORBIS_LINUX}/include"
+                              INTERFACE_LINK_LIBRARIES "${NX_VORBIS_LINUX}/lib/libogg.a")
+    endif()
+    set(VORBIS_FOUND TRUE)
+    set(NX_VORBIS_TARGET nx_vorbis)
+    message(STATUS "libvorbis: ${NX_VORBIS_LINUX}/lib/libvorbis.a (Linux)")
+endif()
 # Without pkg-config (a Mac with Homebrew's libvpx and libvorbis but no pkgconf) the libraries are looked up
 # directly; before, such a build quietly had black movies. iOS skips both: Homebrew's macOS binaries do not link
 # for iOS, so it gets NX_NO_VPX and NX_NO_VORBIS below.

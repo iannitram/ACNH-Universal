@@ -1054,7 +1054,7 @@ mod tests {
             // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
             let out = unsafe { &mut *(ctx as *mut Vec<(String, bool, i64)>) };
             // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
-            let s = unsafe { std::slice::from_raw_parts(name as *const u8, len) };
+            let s = unsafe { std::slice::from_raw_parts(name.cast::<u8>(), len) };
             out.push((String::from_utf8_lossy(s).into_owned(), dir, size));
         }
 

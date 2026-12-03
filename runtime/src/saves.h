@@ -13,6 +13,9 @@ namespace nx::saves {
 
 std::string save_dir();        // <data root>/user/device_save
 bool has_save();               // a complete ACNH save is there
+// Puts device_save.old back when a swap was cut short. False, with `error`, when the island in play can't be read or
+// put back: nothing may start or change then, as the game would make an empty folder and a new island there.
+bool recover(std::string* error);
 std::string last_modified();   // "2026-10-22 14:03" (local time) of main.dat, "" if none
 
 struct Found {

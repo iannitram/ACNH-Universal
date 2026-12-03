@@ -435,11 +435,14 @@ pub(super) fn android_apk_folder(out: &Path) -> PathBuf {
     out.join("apk-android")
 }
 
-/// The arguments of `tools/build_android.sh`: the recompiled code in `gen`, the CMake build
-/// folder and the output folder, all under the prepared folder; no on-phone Prepare tools
+/// The arguments of `tools/build_android.sh`: `NX_VPX_DIR` for libvpx (persisted under the
+/// prepared folder so it is not rebuilt on every run), the recompiled code in `gen`, the CMake
+/// build folder and the output folder, all under the prepared folder; no on-phone Prepare tools
 /// (the game comes prepared from this computer, not from the phone).
-pub(super) fn build_android_args(gen: &Path, build: &Path, apk: &Path) -> Vec<String> {
+pub(super) fn build_android_args(gen: &Path, build: &Path, apk: &Path, vpx: &Path) -> Vec<String> {
     vec![
+        "env".to_owned(),
+        format!("NX_VPX_DIR={}", vpx.display()),
         "tools/build_android.sh".to_owned(),
         "--no-phone-prepare".to_owned(),
         "--gen".to_owned(),
@@ -452,9 +455,9 @@ pub(super) fn build_android_args(gen: &Path, build: &Path, apk: &Path) -> Vec<St
 }
 
 /// What the `android` target does after the shared stages: ensures `romfs.pak` and `spirv.pak`,
-/// refuses a prepared folder with no build id, builds `libacnh_game.so` from the code just
-/// recompiled (`<out>/gen`; the script always runs, as its build is incremental), stages that
-/// library and the prepared game files into the folder the app downloads from
+/// refuses a prepared folder with no build id, builds `libacnh_game.so` and `acnh.apk` from the
+/// code just recompiled (`<out>/gen`; the script always runs, as its build is incremental),
+/// stages both with the prepared game files into the folder the app downloads from
 /// (`<relay app folder>/acnh-universal-game/android/`), and writes `manifest.json` last.
 pub(super) fn android_deliver(
     req: &Request,
@@ -471,22 +474,33 @@ pub(super) fn android_deliver(
 
     let root = runner.root();
     let (build_id, abi) = game_build_and_abi(&req.out, &root, "the Android game folder")?;
-    let apk = android_apk_folder(&req.out);
-    let lib_path = apk.join("libacnh_game.so");
-    // A library an earlier run left must not stand for this one's.
-    match std::fs::remove_file(&lib_path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    let apk_dir = android_apk_folder(&req.out);
+    let lib_path = apk_dir.join("libacnh_game.so");
+    let apk_path = apk_dir.join("acnh.apk");
+    // Files an earlier run left must not stand for this one's.
+    for path in [&lib_path, &apk_path] {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
     }
-    let args = build_android_args(&req.out.join("gen"), &req.out.join("build-android"), &apk);
+    let args = build_android_args(
+        &req.out.join("gen"),
+        &req.out.join("build-android"),
+        &apk_dir,
+        &req.out.join("vpx-android"),
+    );
     run_script(runner, &args, home)?;
     if !lib_path.is_file() {
         return Err(Error::Build(
             "libacnh_game.so was not built for Android".into(),
         ));
     }
-    stage_android_delivery(&req.out, &lib_path, delivery, &build_id, &abi)?;
+    if !apk_path.is_file() {
+        return Err(Error::Build("acnh.apk was not built for Android".into()));
+    }
+    stage_android_delivery(&req.out, &lib_path, &apk_path, delivery, &build_id, &abi)?;
     Ok(delivery.to_path_buf())
 }
 
@@ -529,10 +543,11 @@ pub(super) fn sha1_hex_12(data: &[u8]) -> String {
     digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Stage the prepared Android game files and `manifest.json` atomically into `delivery`.
+/// Stage the prepared Android game files, `acnh.apk` and `manifest.json` atomically into `delivery`.
 pub fn stage_android_delivery(
     prepared_out: &Path,
     game_lib: &Path,
+    apk: &Path,
     delivery: &Path,
     build_id: &str,
     nx_game_abi: &str,
@@ -540,6 +555,7 @@ pub fn stage_android_delivery(
     stage_game_delivery(
         prepared_out,
         Some(game_lib),
+        Some(apk),
         delivery,
         build_id,
         nx_game_abi,
@@ -554,12 +570,13 @@ pub fn stage_ios_delivery(
     build_id: &str,
     nx_game_abi: &str,
 ) -> Result<()> {
-    stage_game_delivery(prepared_out, None, delivery, build_id, nx_game_abi)
+    stage_game_delivery(prepared_out, None, None, delivery, build_id, nx_game_abi)
 }
 
 pub(super) fn stage_game_delivery(
     prepared_out: &Path,
     game_lib: Option<&Path>,
+    apk: Option<&Path>,
     delivery: &Path,
     build_id: &str,
     nx_game_abi: &str,
@@ -579,6 +596,9 @@ pub(super) fn stage_game_delivery(
 
     if let Some(game_lib) = game_lib {
         std::fs::copy(game_lib, staging.join("libacnh_game.so"))?;
+    }
+    if let Some(apk) = apk {
+        std::fs::copy(apk, staging.join("acnh.apk"))?;
     }
     let mut known = std::collections::HashMap::new();
     for pak in ["romfs.pak", "spirv.pak"] {

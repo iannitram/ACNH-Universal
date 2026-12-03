@@ -20,7 +20,7 @@ not depend on the version; only a few fixes that patch the game at fixed address
 3. The setup recompiles `main` with that build's hook list (`--hooks`), or with none. `gen/<module>/profile.txt`
    records what each module was recompiled with, so changing version or hook list recompiles only what changed.
 4. At run time `games/acnh/game.cpp` recognises the known builds by their memory budget table and applies the fixes
-   that do not go through a hook (the cSys budget, the clear-on-bind addresses) only there.
+   that do not go through a hook (the cSys and cScene budgets, the clear-on-bind addresses) only there.
 
 One version per folder: linking another game folder into a data folder clears what was made from the previous one
 (`game_source.txt`). To keep several versions side by side, give each its own game folder and `--out` folder:
@@ -44,6 +44,7 @@ python3 tools/setup_acnh.py --game ~/ACNH-3.0.2 --out private/acnh-3.0.2
 | Phive half-built guard (game.cpp, a rare crash while Nook Inc. loads) | Yes | No | No | No |
 | Clear-on-bind fix (game.cpp, nvn_cmd.cpp) | Yes | Yes | Yes | No: the picture stays black |
 | cSys memory budget +64 MiB (game.cpp, per-build table) | Yes | Yes | Yes | No (a 3.8 MB allocation may fail at boot) |
+| cScene memory budget +8 MiB, 3.0.3 only (game.cpp; the per-build table in budget.h; Kapp'n's boat tour) | 3.0.3 only (from cOthers) | No | No | No |
 
 ## Status of the older builds (Windows, 2026-10-25)
 

@@ -56,7 +56,7 @@ SOFTWARE.
 ## Linked into the desktop launcher and command line (acnh-app, acnh-universal)
 
 - Rust crates: each one's licence texts are in licences/rust/<crate>-<version>/, and the list with each licence is
-  licences/rust-crates.txt. Generated for the target by tools/rust_licenses.py.
+  licences/rust-crates.txt. Generated for the target by `acnh-universal dev rust-licenses`.
 - `save-relay`: [iannitram/save-relay](https://github.com/iannitram/save-relay), MIT (licences/save-relay/).
 - `slint`: [slint-ui/slint](https://github.com/slint-ui/slint), the launcher's user interface, under the Slint
   Royalty-Free License 2.0 with attribution (ADR 0003). Its licence texts are in licences/rust/slint-<version>/.
@@ -81,7 +81,7 @@ SOFTWARE.
   Its licence text is in the APK.
 - The shader tool `libspirv_harness.so` in the APK, built from Ryujinx/Ryubing's shader translator (the Ryubing fork,
   [ryubing/ryujinx](https://git.ryujinx.app/ryubing/ryujinx), or the
-  [Codeberg mirror](https://codeberg.org/Software_arch/Ryubing); see tools/build_shader_tool.py): MIT.
+  [Codeberg mirror](https://codeberg.org/Software_arch/Ryubing); see `acnh-universal dev shader-tool`): MIT.
 - `MoltenVK`: [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK), Apache-2.0; Vulkan on Metal in the
   iOS player (tools/build_ios.sh).
 - `SDL3`: [libsdl-org/SDL](https://github.com/libsdl-org/SDL), Zlib; window, input and audio of the players.

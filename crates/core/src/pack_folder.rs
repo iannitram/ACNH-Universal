@@ -452,18 +452,49 @@ fn copy_dir_files(
     to: &Path,
     copy_file: &mut dyn FnMut(&Path, &Path) -> Result<()>,
 ) -> Result<()> {
+    copy_dir_files_inner(from, to, copy_file, &mut Vec::new())
+}
+
+fn copy_dir_files_inner(
+    from: &Path,
+    to: &Path,
+    copy_file: &mut dyn FnMut(&Path, &Path) -> Result<()>,
+    walked: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let canonical = fs::canonicalize(from)
+        .map_err(|err| Error::Build(format!("packaging cannot read {}: {err}", from.display())))?;
+    if walked.contains(&canonical) {
+        return Err(Error::Build(format!(
+            "packaging found a symlink loop at {} (it already walked {})",
+            from.display(),
+            canonical.display()
+        )));
+    }
+    walked.push(canonical);
     fs::create_dir_all(to)?;
     let mut entries: Vec<_> = fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let src = entry.path();
         let dest = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_files(&src, &dest, copy_file)?;
+        let metadata = fs::metadata(&src).map_err(|err| {
+            // A link the OS cannot resolve is missing its target or chains into a loop of links.
+            if fs::symlink_metadata(&src).is_ok_and(|m| m.file_type().is_symlink()) {
+                Error::Build(format!(
+                    "packaging cannot follow the link at {}: its target is missing or forms a loop ({err})",
+                    src.display()
+                ))
+            } else {
+                Error::Build(format!("packaging cannot read {}: {err}", src.display()))
+            }
+        })?;
+        if metadata.is_dir() {
+            copy_dir_files_inner(&src, &dest, copy_file, walked)?;
         } else {
             copy_file(&src, &dest)?;
         }
     }
+    walked.pop();
     Ok(())
 }
 
@@ -548,4 +579,107 @@ fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+/// Every test here makes symlinks, which need privileges on Windows, so the module is Unix-only.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn copy(from: &Path, to: &Path) -> Result<()> {
+        fs::copy(from, to)?;
+        Ok(())
+    }
+
+    /// Symlinks need privileges on Windows, so the symlink tests below are Unix-only.
+    #[cfg(unix)]
+    #[test]
+    fn follows_directory_and_file_symlinks_into_real_files() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        let out = root.path().join("out");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("regular.txt"), b"regular").unwrap();
+        fs::write(src.join("nested/inner.txt"), b"inner").unwrap();
+        let linked = root.path().join("linked");
+        fs::create_dir_all(linked.join("deep")).unwrap();
+        fs::write(linked.join("deep/data.txt"), b"linked data").unwrap();
+        let target = root.path().join("target.txt");
+        fs::write(&target, b"file target").unwrap();
+        std::os::unix::fs::symlink(&linked, src.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&target, src.join("file-link.txt")).unwrap();
+
+        copy_dir_files(&src, &out, &mut copy).unwrap();
+
+        assert_eq!(fs::read(out.join("regular.txt")).unwrap(), b"regular");
+        assert_eq!(fs::read(out.join("nested/inner.txt")).unwrap(), b"inner");
+        assert_eq!(
+            fs::read(out.join("linked/deep/data.txt")).unwrap(),
+            b"linked data"
+        );
+        assert_eq!(fs::read(out.join("file-link.txt")).unwrap(), b"file target");
+        assert!(
+            !fs::symlink_metadata(out.join("linked"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the linked folder must be copied as real files"
+        );
+        assert!(
+            !fs::symlink_metadata(out.join("file-link.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the linked file must be copied as its target's contents"
+        );
+    }
+
+    /// Symlinks need privileges on Windows, so this loop test is Unix-only.
+    #[cfg(unix)]
+    #[test]
+    fn symlink_loop_is_an_error_not_a_hang() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        let out = root.path().join("out");
+        fs::create_dir_all(src.join("a")).unwrap();
+        fs::write(src.join("a/keep.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink("..", src.join("a/link")).unwrap();
+
+        let err = copy_dir_files(&src, &out, &mut copy).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("loop"), "{message}");
+        assert!(message.contains("a/link"), "{message}");
+    }
+
+    /// Two links pointing at each other never resolve: the error names the link and says loop.
+    #[cfg(unix)]
+    #[test]
+    fn link_chain_loop_is_an_error_naming_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        let out = root.path().join("out");
+        fs::create_dir_all(src.join("a")).unwrap();
+        std::os::unix::fs::symlink("y", src.join("a/x")).unwrap();
+        std::os::unix::fs::symlink("x", src.join("a/y")).unwrap();
+
+        let err = copy_dir_files(&src, &out, &mut copy).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("loop"), "{message}");
+        assert!(message.contains("a/x"), "{message}");
+    }
+
+    /// Symlinks need privileges on Windows, so this dangling-link test is Unix-only.
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlink_is_an_error_naming_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        let out = root.path().join("out");
+        fs::create_dir_all(&src).unwrap();
+        std::os::unix::fs::symlink(root.path().join("missing"), src.join("dangling")).unwrap();
+
+        let err = copy_dir_files(&src, &out, &mut copy).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("dangling"), "{message}");
+    }
 }

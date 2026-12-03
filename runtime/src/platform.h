@@ -103,7 +103,13 @@ uint64_t wait_vblank();
 // Changes when the window is on another display, or its display's mode or refresh rate is another (where wait_vblank
 // has vblanks to wait on; else always the same).
 uint64_t display_generation();
+void display_changed();  // display_generation() changes: the window's display is another, or in another mode
 void release_window(void* w);  // done with a handle from create_window
+// The SDL host (crates/runtime/src/platform/sdl): the main thread's SDL_Init and event loop, and the window's
+// native handle (the HWND on Windows).
+bool sdl_start();  // on the main thread, before the game's thread starts
+[[noreturn]] void sdl_main_loop();  // the main thread's event loop, for the rest of the process
+void* sdl_native_window();  // the window's HWND once it exists, null before; from any thread
 // The game's first frame with something on it was presented. A window held back until then (made hidden when the
 // launcher passes NX_WINDOW_RECT, so the boot's black frames never replace the launcher's screen) is shown.
 void picture_shown();

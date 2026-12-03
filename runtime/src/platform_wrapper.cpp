@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -13,6 +14,19 @@
 #include <nx/runtime.h>
 
 #include <acnh_runtime.h>
+
+#if !defined(__ANDROID__)
+#include <SDL3/SDL.h>
+
+#include <nx/game.h>
+
+#include "brand.h"
+#include "ui/ui.h"
+
+#ifndef NX_VERSION_STRING
+#define NX_VERSION_STRING "dev"
+#endif
+#endif
 
 #if defined(__ANDROID__)
 #include <dirent.h>
@@ -394,19 +408,79 @@ bool window_minimized() { return acnh_platform_window_minimized(); }
 
 void window_size(uint32_t& w, uint32_t& h) { acnh_platform_window_size(&w, &h); }
 
-bool pick_result(std::string& path) {
+// ---- window, pickers and the SDL host, moved to crates/runtime/src/platform/sdl ----
+
+void* create_window() { return acnh_platform_create_window(); }
+void release_window(void* w) { acnh_platform_release_window(w); }
+void picture_shown() { acnh_platform_picture_shown(); }
+uint64_t window_generation() { return acnh_platform_window_generation(); }
+uint64_t window_shown_count() { return acnh_platform_window_shown_count(); }
+uint64_t display_generation() { return acnh_platform_display_generation(); }
+void display_changed() { acnh_platform_display_changed(); }
+void set_fullscreen(bool on) { acnh_platform_set_fullscreen(on); }
+void show_fatal(const char* text) { acnh_platform_show_fatal(text); }
+void open_path(const std::string& path) { acnh_platform_open_path(path.c_str()); }
+
+uint32_t pick_path(bool zip, const std::string& title) {
+    return acnh_platform_pick_path(zip, title.c_str());
+}
+
+uint32_t pick_file(const std::string& title, const char* extension) {
+    return acnh_platform_pick_file(title.c_str(), extension);
+}
+
+bool pick_result(uint32_t id, std::string& path) {
     std::array<char, 4096> buf{};
     size_t n = 0;
-    if (!acnh_platform_pick_take(buf.data(), buf.size(), &n)) return false;
+    if (!acnh_platform_pick_result(id, buf.data(), buf.size(), &n)) return false;
     if (n < buf.size()) {
         path.assign(buf.data(), n);
     } else {
         path.resize(n + 1);
-        acnh_platform_pick_take(path.data(), path.size(), &n);
+        acnh_platform_pick_result(id, path.data(), path.size(), &n);
         path.resize(n);
     }
     return true;
 }
+
+void* vulkan_get_instance_proc_addr() { return acnh_platform_vulkan_get_instance_proc_addr(); }
+const char* vulkan_surface_extension() { return acnh_platform_vulkan_surface_extension(); }
+int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface, void* gipa) {
+    return acnh_platform_vulkan_create_surface(instance, native_window, surface, gipa);
+}
+
+bool sdl_start() { return acnh_platform_sdl_start(); }
+[[noreturn]] void sdl_main_loop() {
+    acnh_platform_sdl_main_loop();  // cbindgen declares it without noreturn; it never returns
+    std::abort();
+}
+void* sdl_native_window() { return acnh_platform_sdl_native_window(); }
+
+// ---- the host callbacks the Rust SDL loop uses (each host adds its own sample_input and quit) ----
+
+extern "C" void acnh_platform_host_ui_event(const void* event) {
+    nx::ui::ui_event(*static_cast<const SDL_Event*>(event));
+}
+
+extern "C" size_t acnh_platform_host_window_title(char* out, size_t cap) {
+    const std::string title = nx_game_window_title(nx::game::kInfo.title);
+    if (out && cap) {
+        const size_t n = std::min(title.size(), cap - 1);
+        std::memcpy(out, title.data(), n);
+        out[n] = '\0';
+    }
+    return title.size();
+}
+
+extern "C" void acnh_platform_host_set_window_icon(void* window) {
+    set_window_icon(static_cast<SDL_Window*>(window));
+}
+
+extern "C" void acnh_platform_host_set_app_metadata() {
+    SDL_SetAppMetadata("ACNH Universal", NX_VERSION_STRING, "io.github.acnhrecomp");
+}
+
+extern "C" [[noreturn]] void acnh_platform_host_exit_process(int code) { exit_process(code); }
 #endif
 
 int thermal_mode() {

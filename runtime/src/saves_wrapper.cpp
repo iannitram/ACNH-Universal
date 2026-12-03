@@ -301,6 +301,11 @@ bool has_save() {
     return acnh_saves_has_save();
 }
 
+bool recover(std::string* error) {
+    ensure_host();
+    return acnh_saves_recover(error ? assign_string_cb : nullptr, error);
+}
+
 std::string last_modified() {
     ensure_host();
     std::string out;

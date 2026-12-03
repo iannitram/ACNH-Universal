@@ -1,6 +1,5 @@
-// Yaz0 (tools/maxwell/yaz0.py with its C decoder yaz0_fast.c, same results on bad input) and SHA-1 (the 16-hex-digit
-// content hashes that name the extracted files). SHA-1 is managed code so the native binary needs no OpenSSL / Android
-// crypto provider.
+// Yaz0 (same results on bad input) and SHA-1 (the 16-hex-digit content hashes that name the extracted files).
+// SHA-1 is managed code so the native binary needs no OpenSSL / Android crypto provider.
 
 using System;
 using System.Buffers.Binary;
@@ -23,7 +22,7 @@ namespace SpirvHarness.Extract
             return o;
         }
 
-        // yaz0_fast.c, line for line.
+        // The decoder, line for line.
         static long Decode(ReadOnlySpan<byte> inp, byte[] o)
         {
             long n = inp.Length, size = o.Length, src = 16, dst = 0;

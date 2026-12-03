@@ -293,6 +293,39 @@ pub unsafe extern "C" fn acnh_input_get_touch_screen_state1(out: *mut u8, lr: u6
     }
 }
 
+/// Whether the caller moves touches up by `by`: `sub wN, wN, #by` in its code, from the call to
+/// its first `ret`. Of ACNH's two callers `guiTouchManager` does, the bulletin board's handwriting
+/// does not.
+fn moves_touches_up(lr: u64, by: u32) -> bool {
+    if by == 0 {
+        return false;
+    }
+    let Some(m) = crate::loader::module_at_internal(lr) else {
+        return false;
+    };
+    let end = lr.saturating_add(0x800).min(m.base.saturating_add(m.size));
+    touches_up_before_ret(lr, end, by)
+}
+
+/// Whether the code in `[pc, end)` subtracts `by` (`sub wN, wN, #by`) before its first `ret`.
+pub(crate) fn touches_up_before_ret(mut pc: u64, end: u64, by: u32) -> bool {
+    if by == 0 {
+        return false;
+    }
+    while pc + 4 <= end {
+        // SAFETY: `pc` is within the code being scanned: a loaded module, or a buffer in a test.
+        let w = unsafe { (pc as *const u32).read_unaligned() };
+        if w == 0xD65F_03C0 {
+            return false; // ret
+        }
+        if (w & 0xFFFF_FC00) == (0x5100_0000 | (by << 10)) {
+            return true;
+        }
+        pc += 4;
+    }
+    false
+}
+
 /// Fills `TouchScreenState<16>` (returns 1 on success, 0 when `count < 1`).
 #[no_mangle]
 ///
@@ -315,7 +348,8 @@ pub unsafe extern "C" fn acnh_input_get_touch_screen_states16(
     if count < 1 || out.is_null() {
         return 0;
     }
-    let y_bias = host_touch_y_bias();
+    let bias = host_touch_y_bias();
+    let y_bias = if moves_touches_up(lr, bias) { bias } else { 0 };
     // SAFETY: `out` is non-null and points to `TouchScreenState<16>`.
     unsafe {
         std::ptr::write_bytes(out, 0, 0x10 + 0x28 * 16);
@@ -374,11 +408,11 @@ pub unsafe extern "C" fn acnh_input_mouse_take_hover(out_x: *mut u32, out_y: *mu
     ti.hover.taken = ti.hover.moves;
     if !out_x.is_null() {
         // SAFETY: Caller passes valid output pointers.
-        unsafe { *out_x = ti.hover.x };
+        unsafe { *out_x = ti.hover.x as u32 };
     }
     if !out_y.is_null() {
         // SAFETY: Caller passes valid output pointers.
-        unsafe { *out_y = ti.hover.y };
+        unsafe { *out_y = ti.hover.y as u32 };
     }
     true
 }
@@ -402,11 +436,12 @@ pub unsafe extern "C" fn acnh_input_touch_take_tap(
     tap.pending = false;
     // SAFETY: Caller passes valid output pointers (or null, guarded).
     unsafe {
+        // Signed as upstream: a tap left of the 16:9 UI is negative; the game reads it as int32.
         if !out_x.is_null() {
-            *out_x = tap.x;
+            *out_x = tap.x as u32;
         }
         if !out_y.is_null() {
-            *out_y = tap.y;
+            *out_y = tap.y as u32;
         }
         if !out_frame.is_null() {
             *out_frame = tap.frame;
@@ -497,6 +532,12 @@ pub extern "C" fn acnh_input_keyboard_state_known() -> bool {
     G_TYPING_KNOWN.load(Ordering::Relaxed)
 }
 
+/// A position across the picture (0..1) on the touch screen, whose 1280x720 are the 16:9 UI in
+/// the picture's middle: `size` of its pixels span `1 / wider` of the picture.
+pub(crate) fn to_touch(pos: f32, size: f32, wider: f32) -> i32 {
+    (size / 2.0 + (pos - 0.5) * size * wider) as i32
+}
+
 /// Updates mouse touch / hover state from normalized window coordinates `(u, v)`.
 #[no_mangle]
 pub extern "C" fn acnh_input_set_mouse_touch(down: bool, u: f32, v: f32) {
@@ -504,8 +545,9 @@ pub extern "C" fn acnh_input_set_mouse_touch(down: bool, u: f32, v: f32) {
     let x = (u - ti.box_rect[0]) / ti.box_rect[2];
     let y = (v - ti.box_rect[1]) / ti.box_rect[3];
     let inside = (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y);
-    let px = (x * 1280.0) as u32;
-    let py = (y * 720.0) as u32;
+    let k = host_uw_factor();
+    let px = to_touch(x, 1280.0, k.max(1.0));
+    let py = to_touch(y, 720.0, if k > 0.0 { (1.0 / k).max(1.0) } else { 1.0 });
     if down && inside {
         if !ti.mouse.down {
             ti.mouse_tap = true;
@@ -517,8 +559,8 @@ pub extern "C" fn acnh_input_set_mouse_touch(down: bool, u: f32, v: f32) {
         };
     } else {
         ti.mouse.down = false;
-        let dx = px as i32 - ti.hover.x as i32;
-        let dy = py as i32 - ti.hover.y as i32;
+        let dx = px - ti.hover.x;
+        let dy = py - ti.hover.y;
         if inside && dx * dx + dy * dy >= 4 {
             ti.hover.x = px;
             ti.hover.y = py;
@@ -527,12 +569,14 @@ pub extern "C" fn acnh_input_set_mouse_touch(down: bool, u: f32, v: f32) {
     }
 }
 
-/// Where (u, v) across the window falls on the game's 1280x720 touch screen; false outside the picture.
+/// Where (u, v) across the window falls on the game's 1280x720 touch screen; false outside the picture. As the mouse,
+/// a point on an ultrawide picture's bar is outside the 16:9 UI but still in the 1280x720 frame (`to_touch`).
 fn touch_point(ti: &TouchInputState, u: f32, v: f32) -> (bool, i32, i32) {
     let x = (u - ti.box_rect[0]) / ti.box_rect[2];
     let y = (v - ti.box_rect[1]) / ti.box_rect[3];
-    let px = (x * 1280.0).clamp(0.0, 1279.0) as i32;
-    let py = (y * 720.0).clamp(0.0, 719.0) as i32;
+    let k = host_uw_factor();
+    let px = to_touch(x, 1280.0, k.max(1.0));
+    let py = to_touch(y, 720.0, if k > 0.0 { (1.0 / k).max(1.0) } else { 1.0 });
     ((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y), px, py)
 }
 
@@ -608,10 +652,10 @@ pub unsafe extern "C" fn acnh_input_touch_held(out_x: *mut i32, out_y: *mut i32)
     // SAFETY: the caller passes null or valid pointers.
     unsafe {
         if !out_x.is_null() {
-            *out_x = s.x as i32;
+            *out_x = s.x;
         }
         if !out_y.is_null() {
-            *out_y = s.y as i32;
+            *out_y = s.y;
         }
     }
     true

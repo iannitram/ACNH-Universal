@@ -27,7 +27,6 @@
 #include "config.h"
 #include "bug_report.h"
 #include "platform.h"
-#include "platform_sdl.h"
 
 namespace nx {
 void boot();
