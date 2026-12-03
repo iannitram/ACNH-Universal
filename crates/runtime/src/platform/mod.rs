@@ -27,6 +27,9 @@ mod perf_hint;
 #[cfg(not(target_os = "android"))]
 pub mod sdl;
 mod thermal;
+/// Linux and macOS plain OS calls (memory, threads, time, files, the Mac's thread CPU watch).
+#[cfg(all(unix, not(target_os = "android")))]
+pub mod unix;
 
 use thermal::*;
 
@@ -145,18 +148,6 @@ pub extern "C" fn acnh_platform_setting(key: *const c_char, out: *mut c_char, ca
         env_key.push(ch.to_ascii_uppercase());
     }
     let val = std::env::var(&env_key).unwrap_or_default();
-    copy_str_to_buf(&val, out, cap)
-}
-
-/// Resolve `data_root`: `NX_DATA_ROOT` if set, else `default_root`.
-#[no_mangle]
-pub extern "C" fn acnh_platform_data_root(
-    default_root: *const c_char,
-    out: *mut c_char,
-    cap: usize,
-) -> usize {
-    let val =
-        std::env::var("NX_DATA_ROOT").unwrap_or_else(|_| cstr_or_empty(default_root).to_string());
     copy_str_to_buf(&val, out, cap)
 }
 
