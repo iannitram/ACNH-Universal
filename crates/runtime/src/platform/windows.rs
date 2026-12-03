@@ -1,11 +1,12 @@
-//! The plain OS calls of the Windows host, moved from the former C++ host wrapper
-//! (`platform_win_wrapper.cpp`): fixed-address memory, Win32 threads, high-resolution sleeps, time,
-//! UTF-8 files, the data root, the process tuning and the DXGI vblank wait.
+//! The plain OS calls of the Windows host, moved from the former C++ host wrappers: fixed-address
+//! memory, Win32 threads, high-resolution sleeps, time, UTF-8 files, the data root, the process
+//! tuning and the DXGI vblank wait.
 //!
-//! The crash handler, the hardware watchpoints, `main` and `game_thread` stay in C++ (issue #657).
+//! The crash handler, the hardware watchpoints, `main` and `game_thread` are in `windows_main.rs`
+//! (issue #657); the C++ they must call is in `runtime/src/platform_win_host.cpp`.
 //! Everything Windows-only is gated by `#[cfg(windows)]`; the pure rules (time conversion, the
-//! sleep split, the vblank look-up rule, the throttling state and the data root) are compiled and
-//! unit-tested on every host.
+//! sleep split, the vblank look-up rule, the throttling state, the data root, the crash/watch lines
+//! and the exe-relative address) are compiled and unit-tested on every host.
 
 // ---- pure rules (no Windows types; tested on the host) -----------------------------------------
 
@@ -66,6 +67,62 @@ pub fn power_throttling_state() -> PowerThrottling {
 /// lives).
 pub fn data_root_value(env: Option<&str>, default: &str) -> String {
     env.unwrap_or(default).to_string()
+}
+
+/// The address of `pc` in the player exe's linker VA space (`0x140000000`), which is what
+/// `tools/symbolize.py` reads from the map: `pc - exe_base + 0x140000000`.
+pub fn exe_va(pc: u64, exe_base: u64) -> u64 {
+    pc.wrapping_sub(exe_base).wrapping_add(0x140000000)
+}
+
+/// `strtoull(s, nullptr, 16)`, as `NX_WATCH` was parsed: leading whitespace, an optional `0x`/`0X`,
+/// then the leading hex digits (the rest is ignored); 0 for no digits and `u64::MAX` on overflow.
+pub fn parse_hex(s: &str) -> u64 {
+    let s = s.trim_start();
+    let s = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    let end = s.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(s.len());
+    if end == 0 {
+        return 0;
+    }
+    u64::from_str_radix(&s[..end], 16).unwrap_or(u64::MAX)
+}
+
+/// The `CRASH:` line the top-level filter logs, unchanged from the C++ host.
+pub fn crash_line(code: u32, at: &str, data_addr: u64) -> String {
+    format!(
+        "CRASH: exception {code:08x} at {at} (tools/symbolize.py for the exe), data address {data_addr:x}"
+    )
+}
+
+/// The `WATCH:` line a hardware write watchpoint logs, unchanged from the C++ host.
+pub fn watch_line(watch: u64, value: u64, game_id: &str, exe_off: u64) -> String {
+    format!(
+        "WATCH: {watch:x} written (now {value:x}) at {game_id}.exe+{exe_off:x} (tools/symbolize.py)"
+    )
+}
+
+/// The `NX_THROW_TRACE` line: the host stack, as exe-relative addresses.
+pub fn throw_stack_line(offsets: &[u64]) -> String {
+    let mut s = String::from("C++ throw, host stack:");
+    for off in offsets {
+        s.push_str(&format!(" {off:x}"));
+    }
+    s
+}
+
+/// Runs `f`, turning a panic into its message. The player's entry points (`main`, the crash and
+/// watch handlers, the game thread) are `extern "C"` or `extern "system"`: a panic that left one
+/// would abort the process with "panic in a function that cannot unwind" (#682).
+pub fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
+        p.downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic with no message".to_string())
+    })
 }
 
 // ---- bindings ----------------------------------------------------------------------------------
@@ -170,12 +227,14 @@ pub extern "C" fn acnh_platform_decommit(addr: u64, size: u64) {
 
 #[cfg(windows)]
 struct ThreadStart {
-    fn_: extern "C" fn(*mut c_void),
+    // `C-unwind`, as on the Unix hosts: a C++ exception the start function lets out passes this frame (to the
+    // unhandled-exception filter, which writes the CRASH report) instead of aborting here (issue #682).
+    fn_: extern "C-unwind" fn(*mut c_void),
     arg: *mut c_void,
 }
 
 #[cfg(windows)]
-unsafe extern "system" fn thread_entry(p: *mut c_void) -> u32 {
+unsafe extern "system-unwind" fn thread_entry(p: *mut c_void) -> u32 {
     // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back and
     // frees it here, before the function runs (which may end the thread with `exit_thread`).
     let ThreadStart { fn_, arg } = *unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
@@ -187,17 +246,22 @@ unsafe extern "system" fn thread_entry(p: *mut c_void) -> u32 {
 #[cfg(windows)]
 #[no_mangle]
 pub extern "C" fn acnh_platform_start_thread(
-    fn_: extern "C" fn(*mut c_void),
+    fn_: extern "C-unwind" fn(*mut c_void),
     arg: *mut c_void,
     stack_size: usize,
 ) {
     let raw = Box::into_raw(Box::new(ThreadStart { fn_, arg })).cast::<c_void>();
-    // SAFETY: `raw` is the boxed start struct and `thread_entry` matches the thread start routine.
+    // SAFETY: `raw` is the boxed start struct; `thread_entry` matches the thread start routine, differing only in
+    // that an unwind may leave it (the calling convention is the same), and an unwind that does leaves for the
+    // OS's own thread start (the unhandled-exception filter), not for Rust.
     let h = unsafe {
         CreateThread(
             std::ptr::null(),
             stack_size,
-            Some(thread_entry),
+            Some(std::mem::transmute::<
+                unsafe extern "system-unwind" fn(*mut c_void) -> u32,
+                unsafe extern "system" fn(*mut c_void) -> u32,
+            >(thread_entry)),
             raw,
             STACK_SIZE_PARAM_IS_A_RESERVATION,
             std::ptr::null_mut(),
@@ -849,5 +913,56 @@ mod tests {
         assert_eq!(data_root_value(Some("/srv/data"), "default"), "/srv/data");
         assert_eq!(data_root_value(None, "default"), "default");
         assert_eq!(data_root_value(Some(""), "default"), "");
+    }
+
+    #[test]
+    fn a_panic_is_caught_with_its_message() {
+        assert_eq!(catch_panic(|| 5), Ok(5));
+        let r = std::panic::catch_unwind(|| {
+            // The default hook would print to the test's stderr; the message is what matters.
+            catch_panic(|| -> i32 { panic!("boom {}", 1) })
+        });
+        assert_eq!(r.unwrap(), Err("boom 1".to_string()));
+        assert_eq!(
+            catch_panic(|| -> i32 { panic!("plain") }),
+            Err("plain".to_string())
+        );
+    }
+
+    #[test]
+    fn exe_va_moves_an_address_into_the_linker_space() {
+        let base = 0x7FF6_0000_0000u64;
+        assert_eq!(exe_va(base, base), 0x140000000);
+        assert_eq!(exe_va(base + 0x1234, base), 0x140001234);
+        // An address below the exe's base wraps, as the C++ unsigned subtraction did.
+        assert_eq!(exe_va(base - 16, base), 0x140000000 - 16);
+    }
+
+    #[test]
+    fn watch_hex_parses_like_strtoull() {
+        assert_eq!(parse_hex("1f"), 0x1f);
+        assert_eq!(parse_hex("0x1F"), 0x1f);
+        assert_eq!(parse_hex("  0X2a  "), 0x2a);
+        assert_eq!(parse_hex(""), 0);
+        assert_eq!(parse_hex("nonsense"), 0);
+        assert_eq!(parse_hex("1fzz"), 0x1f);
+        assert_eq!(parse_hex("fffffffffffffffff"), u64::MAX);
+    }
+
+    #[test]
+    fn crash_watch_and_throw_lines_keep_the_cpp_text() {
+        assert_eq!(
+            crash_line(0xC0000005, "acnh.exe+1234", 0xdead),
+            "CRASH: exception c0000005 at acnh.exe+1234 (tools/symbolize.py for the exe), data address dead"
+        );
+        assert_eq!(
+            watch_line(0x4000, 0x12345678, "acnh", 0x5678),
+            "WATCH: 4000 written (now 12345678) at acnh.exe+5678 (tools/symbolize.py)"
+        );
+        assert_eq!(
+            throw_stack_line(&[0x140001000, 0x140002000]),
+            "C++ throw, host stack: 140001000 140002000"
+        );
+        assert_eq!(throw_stack_line(&[]), "C++ throw, host stack:");
     }
 }

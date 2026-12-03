@@ -168,6 +168,15 @@ void page_nav_item() {
 std::string g_toast;
 double g_toast_until = 0;
 bool g_restart_note = false;
+#if defined(__ANDROID__)
+// A restart or a return to the start screen asked for: it pushes the island first (up to ~3 s), which holds this
+// frame. The notice is drawn first: the action runs two frames later (#677: a silent freeze looked like a crash).
+enum class Pending { none, restart, start_screen };
+Pending g_pending = Pending::none;
+int g_pending_frames = 0;
+void ask_after_notice(Pending what);
+void run_pending();
+#endif
 void drag_scroll(bool horizontal = false);  // below: a finger dragged over a list scrolls it
 void section(const char* key);
 
@@ -175,6 +184,23 @@ void toast(const std::string& text) {
     g_toast = text;
     g_toast_until = ImGui::GetTime() + 4.0;
 }
+
+#if defined(__ANDROID__)
+void ask_after_notice(Pending what) {
+    if (g_pending != Pending::none) return;  // already on its way
+    toast(tr("common.saving_island"));
+    g_pending = what;
+    g_pending_frames = 2;
+}
+
+void run_pending() {
+    if (g_pending == Pending::none || --g_pending_frames > 0) return;
+    const Pending what = g_pending;
+    g_pending = Pending::none;
+    if (what == Pending::restart) plat::restart_app();
+    else plat::open_start_screen();
+}
+#endif
 
 // config.ini written; a failure said once a session (a setting that won't stay is otherwise a mystery; nx.log has why)
 void save_settings() {
@@ -721,7 +747,7 @@ void page_game() {
         if (ImGui::Button(tr("game.start_screen.button"), ImVec2(w, 0))) {
             game_clock_save();
             save_settings();
-            plat::open_start_screen();
+            ask_after_notice(Pending::start_screen);
         }
         page_nav_item();
     });
@@ -2228,6 +2254,9 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     ImGui::EndChild();  // ##page_panel
     // Footer: restart note or toast, controller prompt bar, and quit.
     {
+#if defined(__ANDROID__)
+        run_pending();  // here, drawn every frame while the screen is open
+#endif
         const char* msg = nullptr;
         if (ImGui::GetTime() < g_toast_until)
             msg = g_toast.c_str();
@@ -2243,7 +2272,7 @@ bool settings_draw(float scale, ImFont* title, float opening) {
                 if (theme_button(tr("common.restart_now"), ImVec2(0, 0), kThemeSun)) {
                     game_clock_save();  // a faster or stopped clock's last seconds (saved every 10 s otherwise)
                     save_settings();
-                    plat::restart_app();
+                    ask_after_notice(Pending::restart);
                 }
                 ImGui::SameLine();
             }
@@ -2311,6 +2340,9 @@ bool settings_draw(float scale, ImFont* title, float opening) {
          (!back_to_sidebar && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
         open = false;
     if (g_must_quit) open = true;
+#if defined(__ANDROID__)
+    if (g_pending != Pending::none) open = true;  // let the saving toast finish and the pending restart/start run
+#endif
     ImGui::End();
     return open;
 }

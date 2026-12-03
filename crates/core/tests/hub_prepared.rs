@@ -6,9 +6,10 @@ use acnh_core::platform::{AppDirs, Os};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 fn dirs(root: &Path, name: &str) -> AppDirs {
     AppDirs {
@@ -693,4 +694,199 @@ fn desktop_pull_cancel_keeps_the_old_game_and_the_stage() {
     });
     assert_eq!(fs::read(install.join("game/old")).unwrap(), b"old");
     assert!(client.data.join(".prepared-staging").is_dir());
+}
+
+fn pull_desktop_counting(server: &AppDirs, client: &AppDirs, source: &Path) -> (PathBuf, usize) {
+    let written = Arc::new(AtomicUsize::new(0));
+    let dest = std::thread::scope(|s| {
+        let (a, mut b) = MemoryTransport::pair();
+        let mut a = CountingTransport {
+            inner: a,
+            written: Arc::clone(&written),
+            limit: None,
+        };
+        let worker = s.spawn(move || {
+            hub::serve_prepared(&mut a, server, "client", Os::Linux, source).unwrap();
+        });
+        let dest =
+            hub::pull_prepared_desktop(&mut b, client, "hub", Os::Linux, u64::MAX, &|| false)
+                .unwrap();
+        worker.join().unwrap();
+        dest
+    });
+    (dest, written.load(Ordering::SeqCst))
+}
+
+fn snapshot_tree(root: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+    let dir = if prefix.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(prefix)
+    };
+    let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().into_string().unwrap();
+        if name == ".prepared-index.json" {
+            continue;
+        }
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if entry.file_type().unwrap().is_dir() {
+            snapshot_tree(root, &rel, out);
+        } else {
+            out.push((rel, fs::read(entry.path()).unwrap()));
+        }
+    }
+}
+
+#[test]
+fn desktop_pull_skips_unchanged_installed_files_on_second_pull() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let romfs = vec![0x65; CHUNK_SIZE * 2 + 17];
+    let analysis = vec![0x41; CHUNK_SIZE + 3];
+    fs::write(source.join("romfs.pak"), &romfs).unwrap();
+    fs::write(source.join("analysis/main.bin"), &analysis).unwrap();
+    fs::create_dir_all(client.install()).unwrap();
+
+    let (dest, first_written) = pull_desktop_counting(&server, &client, &source);
+    assert!(first_written > CHUNK_SIZE * 3);
+    let mut before = Vec::new();
+    snapshot_tree(&dest, "", &mut before);
+
+    let (dest2, second_written) = pull_desktop_counting(&server, &client, &source);
+    assert_eq!(dest2, dest);
+    assert!(
+        second_written < 4096,
+        "second pull should send no file bodies, sent {second_written} bytes"
+    );
+    let mut after = Vec::new();
+    snapshot_tree(&dest2, "", &mut after);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn desktop_pull_resends_only_the_changed_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let romfs = vec![0x65; CHUNK_SIZE * 2 + 17];
+    let analysis = vec![0x41; CHUNK_SIZE + 3];
+    fs::write(source.join("romfs.pak"), &romfs).unwrap();
+    fs::write(source.join("analysis/main.bin"), &analysis).unwrap();
+    fs::create_dir_all(client.install()).unwrap();
+
+    let (_, _) = pull_desktop_counting(&server, &client, &source);
+    let (_, baseline_written) = pull_desktop_counting(&server, &client, &source);
+
+    fs::write(source.join("fonts/shared_0.ttf"), b"updated font").unwrap();
+    let (dest, changed_written) = pull_desktop_counting(&server, &client, &source);
+    assert!(changed_written > baseline_written);
+    assert!(
+        changed_written < baseline_written + 256,
+        "expected only the 12-byte font change, sent {changed_written} vs baseline {baseline_written}"
+    );
+    assert_eq!(
+        fs::read(dest.join("fonts/shared_0.ttf")).unwrap(),
+        b"updated font"
+    );
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), romfs);
+    assert_eq!(fs::read(dest.join("analysis/main.bin")).unwrap(), analysis);
+    assert_eq!(
+        fs::read(dest.join("spirv.pak")).unwrap(),
+        b"synthetic shaders"
+    );
+    assert_eq!(
+        fs::read(dest.join("mods/ptbr/romfs/Pack/test.pack")).unwrap(),
+        b"synthetic mod"
+    );
+}
+
+#[test]
+fn desktop_pull_rehashes_and_resends_same_size_file_with_stale_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let romfs = vec![0x65; CHUNK_SIZE * 2 + 17];
+    fs::write(source.join("romfs.pak"), &romfs).unwrap();
+    fs::create_dir_all(client.install()).unwrap();
+
+    let (dest, _) = pull_desktop_counting(&server, &client, &source);
+    let font_path = dest.join("fonts/shared_0.ttf");
+    let tampered = b"tampered! font";
+    assert_eq!(tampered.len(), "synthetic font".len());
+    fs::write(&font_path, tampered).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&font_path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(12345))
+        .unwrap();
+
+    let (_, second_written) = pull_desktop_counting(&server, &client, &source);
+    assert!(
+        second_written < CHUNK_SIZE,
+        "unchanged romfs.pak should not be re-sent, sent {second_written} bytes"
+    );
+    assert_eq!(fs::read(&font_path).unwrap(), b"synthetic font");
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), romfs);
+}
+
+#[test]
+fn prepared_index_is_written_after_pull_and_never_served_by_hub() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let (dest, _) = pull_desktop_counting(&server, &client, &source);
+    let index_path = dest.join(".prepared-index.json");
+    assert!(index_path.is_file());
+    let index: serde_json::Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    let files = index["files"].as_array().unwrap();
+    assert_eq!(files.len(), 5);
+    assert!(files
+        .iter()
+        .all(|entry| entry["path"].as_str() != Some(".prepared-index.json")));
+
+    // A `.prepared-index.json` sitting inside a served folder must never enter a manifest.
+    fs::write(source.join(".prepared-index.json"), b"do not serve").unwrap();
+    fs::write(
+        source.join("analysis/.prepared-index.json"),
+        b"do not serve",
+    )
+    .unwrap();
+    fs::write(
+        source.join("mods/ptbr/romfs/.prepared-index.json"),
+        b"do not serve",
+    )
+    .unwrap();
+
+    let client2 = dirs(temp.path(), "client2");
+    pair(&server, &client2);
+    fs::create_dir_all(client2.install()).unwrap();
+    let (dest2, _) = pull_desktop_counting(&server, &client2, &source);
+    assert!(!dest2.join("analysis/.prepared-index.json").exists());
+    assert!(!dest2.join("mods/ptbr/romfs/.prepared-index.json").exists());
+    assert_ne!(
+        fs::read(dest2.join(".prepared-index.json")).unwrap(),
+        b"do not serve"
+    );
 }

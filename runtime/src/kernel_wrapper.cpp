@@ -19,6 +19,7 @@
 
 #include <acnh_runtime.h>
 
+#include "host_guard.h"
 #include "ipc.h"
 #include "kernel.h"
 #include "kernel_state.h"
@@ -155,7 +156,19 @@ void host_vm_query(uint64_t addr, uint64_t* out_addr, uint64_t* out_size, uint32
     if (out_state) *out_state = v.state;
     if (out_perm) *out_perm = v.perm;
 }
-void host_call_guest(AcnhCpu* cpu, uint64_t target) { call(*reinterpret_cast<CPU*>(cpu), target); }
+// The root of a guest thread (Rust's thread_main_trampoline calls it). A C++ exception must not leave it: above it are
+// Rust frames and the thread's start routine, and a guest longjmp with no setjmp frame, or a host exception from the
+// guest's calls, would unwind into them. It ends in nx::fatal here, as the guest main thread's catch does.
+// Only std::exception and LongJmp are caught: a forced unwind (pthread_exit on glibc, the guest's ExitThread) passes.
+void host_call_guest(AcnhCpu* cpu, uint64_t target) {
+    try {
+        call(*reinterpret_cast<CPU*>(cpu), target);
+    } catch (const LongJmp& j) {
+        fatal("longjmp to buffer %llx with no setjmp frame", (unsigned long long)j.buf);
+    } catch (const std::exception& e) {
+        fatal("host exception: %s", e.what());
+    }
+}
 void host_cpu_profile_register(const char* name) { cpu_profile_register(name); }
 void host_init_tls_block(uint64_t block) { init_tls_block(block); }
 uint64_t host_get_info(uint32_t info_type, uint32_t handle, uint64_t sub, uint32_t* out_rc) {
@@ -338,52 +351,52 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhKernelHost host{};
-        host.monotonic_ns = host_monotonic_ns;
-        host.sleep_ns = host_sleep_ns;
-        host.yield_thread = host_yield_thread;
-        host.current_thread_id = host_current_thread_id;
-        host.set_thread_name = host_set_thread_name;
-        host.start_thread = host_start_thread;
+        host.monotonic_ns = nx::guarded<host_monotonic_ns>;
+        host.sleep_ns = nx::guarded<host_sleep_ns>;
+        host.yield_thread = nx::guarded<host_yield_thread>;
+        host.current_thread_id = nx::guarded<host_current_thread_id>;
+        host.set_thread_name = nx::guarded<host_set_thread_name>;
+        host.start_thread = nx::guarded<host_start_thread>;
         host.exit_thread = host_exit_thread;
         host.exit_process = host_exit_process;
-        host.window_minimized = host_window_minimized;
-        host.data_root = host_data_root;
-        host.profile_samples = host_profile_samples;
-        host.log = host_log;
+        host.window_minimized = nx::guarded<host_window_minimized>;
+        host.data_root = nx::guarded<host_data_root>;
+        host.profile_samples = nx::guarded<host_profile_samples>;
+        host.log = nx::guarded<host_log>;
         host.fatal = host_fatal;
-        host.describe = host_describe;
-        host.kernel_alloc = host_kernel_alloc;
-        host.commit = host_commit;
-        host.decommit = host_decommit;
-        host.vm_set = host_vm_set;
-        host.vm_query = host_vm_query;
+        host.describe = nx::guarded<host_describe>;
+        host.kernel_alloc = nx::guarded<host_kernel_alloc>;
+        host.commit = nx::guarded<host_commit>;
+        host.decommit = nx::guarded<host_decommit>;
+        host.vm_set = nx::guarded<host_vm_set>;
+        host.vm_query = nx::guarded<host_vm_query>;
         host.call_guest = host_call_guest;
-        host.cpu_profile_register = host_cpu_profile_register;
-        host.init_tls_block = host_init_tls_block;
-        host.get_info = host_get_info;
-        host.set_thread_core_mask = host_set_thread_core_mask;
-        host.map_transfer_memory = host_map_transfer_memory;
-        host.unmap_transfer_memory = host_unmap_transfer_memory;
-        host.is_hades = host_is_hades;
-        host.get_trace = host_get_trace;
-        host.get_frame = host_get_frame;
-        host.get_guest_base = host_get_guest_base;
-        host.get_region_bounds = host_get_region_bounds;
-        host.obj_signaled = host_obj_signaled;
-        host.obj_consume = host_obj_consume;
-        host.event_signal = host_event_signal;
-        host.event_clear = host_event_clear;
-        host.on_thread_created = host_on_thread_created;
-        host.on_thread_exited = host_on_thread_exited;
-        host.on_event_created = host_on_event_created;
-        host.on_transfer_memory_created = host_on_transfer_memory_created;
-        host.host_object_release = host_object_release;
-        host.service_make = host_service_make;
-        host.service_name = host_service_name;
-        host.service_dispatch = host_service_dispatch;
-        host.service_drop = host_service_drop;
-        host.shared_mem_create = host_shared_mem_create;
-        host.shared_mem_map = host_shared_mem_map;
+        host.cpu_profile_register = nx::guarded<host_cpu_profile_register>;
+        host.init_tls_block = nx::guarded<host_init_tls_block>;
+        host.get_info = nx::guarded<host_get_info>;
+        host.set_thread_core_mask = nx::guarded<host_set_thread_core_mask>;
+        host.map_transfer_memory = nx::guarded<host_map_transfer_memory>;
+        host.unmap_transfer_memory = nx::guarded<host_unmap_transfer_memory>;
+        host.is_hades = nx::guarded<host_is_hades>;
+        host.get_trace = nx::guarded<host_get_trace>;
+        host.get_frame = nx::guarded<host_get_frame>;
+        host.get_guest_base = nx::guarded<host_get_guest_base>;
+        host.get_region_bounds = nx::guarded<host_get_region_bounds>;
+        host.obj_signaled = nx::guarded<host_obj_signaled>;
+        host.obj_consume = nx::guarded<host_obj_consume>;
+        host.event_signal = nx::guarded<host_event_signal>;
+        host.event_clear = nx::guarded<host_event_clear>;
+        host.on_thread_created = nx::guarded<host_on_thread_created>;
+        host.on_thread_exited = nx::guarded<host_on_thread_exited>;
+        host.on_event_created = nx::guarded<host_on_event_created>;
+        host.on_transfer_memory_created = nx::guarded<host_on_transfer_memory_created>;
+        host.host_object_release = nx::guarded<host_object_release>;
+        host.service_make = nx::guarded<host_service_make>;
+        host.service_name = nx::guarded<host_service_name>;
+        host.service_dispatch = nx::guarded<host_service_dispatch>;
+        host.service_drop = nx::guarded<host_service_drop>;
+        host.shared_mem_create = nx::guarded<host_shared_mem_create>;
+        host.shared_mem_map = nx::guarded<host_shared_mem_map>;
         acnh_kernel_set_host(&host);
     });
 }

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 fail=0
-files="runtime/src/ui/i18n.cpp runtime/src/ui/i18n_launcher.inc runtime/src/platform_sdl_wrapper.cpp
+files="runtime/src/ui/i18n.cpp runtime/src/ui/i18n_launcher.inc runtime/src/platform_win_host.cpp
 runtime/src/platform_unix_host.cpp runtime/src/platform_wrapper.cpp runtime/src/files_wrapper.cpp
 runtime/src/nextendo.cpp crates/runtime/src/files/ffi_extra.rs crates/runtime/src/files/mod.rs
 android/java/io/github/acnhrecomp/Home.java android/java/io/github/acnhrecomp/Prepare.java ios/Info.plist.in"

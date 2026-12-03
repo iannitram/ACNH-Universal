@@ -22,8 +22,13 @@ extern "C" {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn acnh_platform_host_main_thread_named();
     fn acnh_platform_host_start_memory_guard();
-    fn acnh_platform_host_game_thread();
     fn acnh_platform_host_crash_dump(sig: c_int, pc: u64, data_addr: u64) -> bool;
+}
+
+extern "C-unwind" {
+    // `C-unwind`: on glibc a guest ExitThread on the game thread is a forced unwind (`pthread_exit`) out of this
+    // call into `run_game` (issue #682). The C++ catches every exception it throws itself.
+    fn acnh_platform_host_game_thread();
 }
 
 #[cfg(target_os = "ios")]
@@ -168,7 +173,7 @@ fn player_main(argc: c_int, argv: *const *const c_char) -> c_int {
 }
 
 /// The game thread's start: boot, then end the process (as the C++ lambdas did).
-extern "C" fn run_game(_arg: *mut c_void) {
+extern "C-unwind" fn run_game(_arg: *mut c_void) {
     #[cfg(target_os = "ios")]
     {
         // The iPad's pre-boot steps are Rust (the download check and the relay's pull); the boot

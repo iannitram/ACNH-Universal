@@ -29,6 +29,8 @@
 #include <cstdlib>
 #include <string>
 
+#include "host_guard.h"
+
 // crates/runtime/src/appgame_ios.rs
 extern "C" {
 void acnh_appgame_free(char*);
@@ -745,24 +747,24 @@ static bool first_start_impl() {
     }
 }
 
-extern "C" bool nx_appgame_first_start() {
+extern "C" bool nx_appgame_first_start() try {
     bool r = first_start_impl();
     // Whatever the outcome, the black alert-level window must not stay over the game (or the sync prompt after this).
     dispatch_async(dispatch_get_main_queue(), ^{ close_window(); });
     return r;
-}
+} NX_HOST_GUARD_CATCH("nx_appgame_first_start")
 
 // Where the game is: the shared host's game_root (platform_unix_host.cpp) looks here when the bundle has no game/.
-extern "C" const char* nx_appgame_game_dir() {
+extern "C" const char* nx_appgame_game_dir() try {
     static std::string dir;
     if (dir.empty()) dir = std::string(game_path().UTF8String);
     return dir.c_str();
-}
+} NX_HOST_GUARD_CATCH("nx_appgame_game_dir")
 
 // Whether the downloaded game (Application Support/game/manifest.json) is of the build and runtime this app was compiled
 // for. game/ outlives an app update and a SideStore re-sign, and the game's code is linked into the player, so
 // crates/runtime/src/platform/unix_main.rs asks at every start and offers the matching download (nx_appgame_first_start)
 // when it is not.
-extern "C" bool nx_appgame_game_matches() {
+extern "C" bool nx_appgame_game_matches() try {
     return acnh_appgame_installed_ok(support_root().UTF8String, kAbi, kBuilds);
-}
+} NX_HOST_GUARD_CATCH("nx_appgame_game_matches")

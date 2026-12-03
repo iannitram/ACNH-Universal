@@ -1,5 +1,6 @@
 // Thin C++ wrapper forwarding thermal, performance hints, window/picker state, volume, and
 // platform helpers to platform/ (mod.rs, thermal.rs, perf_hint.rs, sdl/) (`acnh_platform_*`).
+#include "host_guard.h"
 #include "platform.h"
 
 #include <algorithm>
@@ -462,9 +463,10 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhPlatformHost h{};
-        h.log = host_log;
-        h.monotonic_ns = host_monotonic_ns;
+        h.log = nx::guarded<host_log>;
+        h.monotonic_ns = nx::guarded<host_monotonic_ns>;
 #if defined(__ANDROID__)
+        // The Android entries below call libandroid and sysfs only; nothing there throws, so they are not wrapped.
         h.thermal_headroom = android_thermal_headroom;
         h.adpf_create_session = host_adpf_create;
         h.adpf_close_session = host_adpf_close;
@@ -701,11 +703,11 @@ void thread_cpu_watch() { acnh_platform_thread_cpu_watch(); }  // NX_THREAD_CPU
 
 // ---- the host callbacks the Rust SDL loop uses (each host adds its own sample_input and quit) ----
 
-extern "C" void acnh_platform_host_ui_event(const void* event) {
+extern "C" void acnh_platform_host_ui_event(const void* event) try {
     nx::ui::ui_event(*static_cast<const SDL_Event*>(event));
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_ui_event")
 
-extern "C" size_t acnh_platform_host_window_title(char* out, size_t cap) {
+extern "C" size_t acnh_platform_host_window_title(char* out, size_t cap) try {
     const std::string title = nx_game_window_title(nx::game::kInfo.title);
     if (out && cap) {
         const size_t n = std::min(title.size(), cap - 1);
@@ -713,15 +715,15 @@ extern "C" size_t acnh_platform_host_window_title(char* out, size_t cap) {
         out[n] = '\0';
     }
     return title.size();
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_window_title")
 
-extern "C" void acnh_platform_host_set_window_icon(void* window) {
+extern "C" void acnh_platform_host_set_window_icon(void* window) try {
     set_window_icon(static_cast<SDL_Window*>(window));
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_set_window_icon")
 
-extern "C" void acnh_platform_host_set_app_metadata() {
+extern "C" void acnh_platform_host_set_app_metadata() try {
     SDL_SetAppMetadata("ACNH Universal", NX_VERSION_STRING, "io.github.acnhrecomp");
-}
+} NX_HOST_GUARD_CATCH("acnh_platform_host_set_app_metadata")
 
 extern "C" [[noreturn]] void acnh_platform_host_exit_process(int code) { exit_process(code); }
 

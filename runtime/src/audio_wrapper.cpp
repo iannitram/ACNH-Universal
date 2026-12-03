@@ -12,6 +12,7 @@
 
 #include <acnh_runtime.h>
 
+#include "host_guard.h"
 #include "kernel.h"
 #include "platform.h"
 
@@ -44,15 +45,15 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhAudioHost host{};
-        host.audio_open = host_audio_open;
-        host.audio_submit = host_audio_submit;
-        host.audio_queued = host_audio_queued;
-        host.monotonic_ns = host_monotonic_ns;
-        host.sleep_ns = host_sleep_ns;
-        host.log = host_log;
-        host.signal_out_event = host_signal_out_event;
-        host.clear_out_event = host_clear_out_event;
-        host.signal_frame_event = host_signal_frame_event;
+        host.audio_open = nx::guarded<host_audio_open>;
+        host.audio_submit = nx::guarded<host_audio_submit>;
+        host.audio_queued = nx::guarded<host_audio_queued>;
+        host.monotonic_ns = nx::guarded<host_monotonic_ns>;
+        host.sleep_ns = nx::guarded<host_sleep_ns>;
+        host.log = nx::guarded<host_log>;
+        host.signal_out_event = nx::guarded<host_signal_out_event>;
+        host.clear_out_event = nx::guarded<host_clear_out_event>;
+        host.signal_frame_event = nx::guarded<host_signal_frame_event>;
         acnh_audio_set_host(&host);
     });
 }

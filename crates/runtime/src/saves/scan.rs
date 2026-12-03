@@ -308,16 +308,18 @@ pub(crate) fn load_users_locked(data_root: &str, st: &mut UsersState) {
     if let Ok(contents) = fs::read_to_string(&path) {
         for raw_line in contents.lines() {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            if line.len() < 33 || line.as_bytes()[32] != b' ' {
-                continue;
-            }
-            let Ok(hi) = u64::from_str_radix(&line[..16], 16) else {
+            let parsed = (|| -> Option<(u64, u64, String)> {
+                let hi = u64::from_str_radix(line.get(..16)?, 16).ok()?;
+                let lo = u64::from_str_radix(line.get(16..32)?, 16).ok()?;
+                if line.as_bytes().get(32) != Some(&b' ') {
+                    return None;
+                }
+                Some((hi, lo, truncate_utf8(line.get(33..)?, 31)))
+            })();
+            let Some((hi, lo, nickname)) = parsed else {
+                host_log("users: skipping a users.txt line that is not a valid record");
                 continue;
             };
-            let Ok(lo) = u64::from_str_radix(&line[16..32], 16) else {
-                continue;
-            };
-            let nickname = truncate_utf8(&line[33..], 31);
             let rec = UserRecord { lo, hi, nickname };
             if rec.valid() && st.users.len() < ACNH_MAX_USERS {
                 st.users.push(rec);
