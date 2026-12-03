@@ -3,7 +3,9 @@
 //! Only the player build (the `acnh_sdl_host` SDL host, on Linux or macOS) has this module: `cargo
 //! test` links its own `main`, and iOS keeps its C++ `main` in `platform_mac_wrapper.cpp`.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
+#[cfg(target_os = "macos")]
+use std::ffi::{CStr, CString};
 
 use super::sdl;
 use super::unix;
@@ -13,6 +15,7 @@ extern "C" {
     fn acnh_platform_host_report_mode() -> bool;
     fn acnh_platform_host_load_game() -> bool;
     fn acnh_platform_host_after_sdl_start();
+    #[cfg(target_os = "macos")]
     fn acnh_platform_host_main_thread_named();
     fn acnh_platform_host_start_memory_guard();
     fn acnh_platform_host_game_thread();
@@ -212,7 +215,7 @@ unsafe fn signal_pc(uc: *mut c_void) -> u64 {
 unsafe fn signal_pc(uc: *mut c_void) -> u64 {
     // SAFETY: the kernel passes a ucontext_t whose mcontext holds the pc.
     let uc = unsafe { &*uc.cast::<libc::ucontext_t>() };
-    uc.uc_mcontext.pc as u64
+    uc.uc_mcontext.pc
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
