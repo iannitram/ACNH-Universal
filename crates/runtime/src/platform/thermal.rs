@@ -88,12 +88,51 @@ pub extern "C" fn acnh_platform_thermal_parse_mode(s: *const c_char) -> i32 {
     parse_thermal_mode(cstr_or_empty(s))
 }
 
+/// Android's game mode as a thermal mode (-1: none; the settings decide). Set by acnh_platform_set_game_mode.
+static GAME_MODE_THERMAL: AtomicI32 = AtomicI32::new(-1);
+
+/// Android's GameManager mode (#681): 2 performance -> thermal "performance", 3 battery -> "cool", anything else
+/// (1 standard, 4 custom, 0 unsupported) leaves the settings' choice.
+pub fn game_mode_thermal(game_mode: i32) -> i32 {
+    match game_mode {
+        2 => 0,
+        3 => 2,
+        _ => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn acnh_platform_set_game_mode(game_mode: i32) {
+    let t = game_mode_thermal(game_mode);
+    if GAME_MODE_THERMAL.swap(t, Ordering::Relaxed) != t {
+        host_log(&format!(
+            "game mode: {} (thermal {})",
+            match game_mode {
+                1 => "standard",
+                2 => "performance",
+                3 => "battery",
+                4 => "custom",
+                _ => "unsupported",
+            },
+            match t {
+                0 => "performance",
+                2 => "cool",
+                _ => "from the settings",
+            }
+        ));
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn acnh_platform_thermal_mode() -> i32 {
     if let Ok(env) = std::env::var("NX_THERMAL") {
         if !env.is_empty() {
             return parse_thermal_mode(&env);
         }
+    }
+    let gm = GAME_MODE_THERMAL.load(Ordering::Relaxed);
+    if gm >= 0 {
+        return gm;
     }
     static CACHE: OnceLock<Mutex<(u64, i32)>> = OnceLock::new();
     let mu = CACHE.get_or_init(|| Mutex::new((u64::MAX, 1)));
@@ -1009,5 +1048,19 @@ pub unsafe extern "C" fn acnh_platform_governor_reset_on_resume(g: *mut AcnhTher
     if !g.is_null() {
         // SAFETY: Valid pointer per caller contract.
         unsafe { (&mut *g).reset_on_resume() };
+    }
+}
+
+#[cfg(test)]
+mod game_mode_tests {
+    use super::game_mode_thermal;
+
+    #[test]
+    fn game_modes_map_to_thermal_modes() {
+        assert_eq!(game_mode_thermal(2), 0);
+        assert_eq!(game_mode_thermal(3), 2);
+        for other in [0, 1, 4, 99] {
+            assert_eq!(game_mode_thermal(other), -1);
+        }
     }
 }
