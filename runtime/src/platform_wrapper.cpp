@@ -456,6 +456,18 @@ bool sdl_start() { return acnh_platform_sdl_start(); }
 }
 void* sdl_native_window() { return acnh_platform_sdl_native_window(); }
 
+// ---- audio, moved to crates/runtime/src/platform/sdl/audio.rs (all SDL hosts; Android keeps its own) ----
+
+bool audio_open(AudioDone done, int channels) { return acnh_platform_audio_open(done, channels); }
+
+bool audio_submit(const void* data, size_t bytes, void* ctx) {
+    return acnh_platform_audio_submit(data, bytes, ctx);
+}
+
+uint32_t audio_queued() { return acnh_platform_audio_queued(); }
+
+void audio_pause(bool paused) { acnh_platform_audio_pause(paused); }
+
 // ---- the host callbacks the Rust SDL loop uses (each host adds its own sample_input and quit) ----
 
 extern "C" void acnh_platform_host_ui_event(const void* event) {
