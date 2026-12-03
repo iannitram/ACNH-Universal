@@ -650,15 +650,16 @@ elseif(IOS)
         message(FATAL_ERROR "MoltenVK not found at ${NX_IOS_MOLTENVK}: run tools/build_ios.sh <sdk>")
     endif()
     # save-relay in the player (issue #172): the Rust runtime library, built by tools/build_ios.sh
-    # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
-    # acnh_relay_after_game (platform_mac_wrapper.cpp calls them); the generic block below links it.
+    # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports
+    # acnh_relay_before_game and acnh_relay_after_game (crates/runtime/src/platform/unix_main.rs and the shared C++ host
+    # call them); the generic block below links it.
     if(NOT NX_RUNTIME_ARCHIVE)
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE is not set: run tools/build_ios.sh <sdk> (it builds libacnh_runtime.a)")
     endif()
     # The small .ipa's first-start download (issue #231): Objective-C++ beside the player, a background URLSession and
     # its screens; its plan, checks and Dropbox sign-in are in the Rust runtime library above (appgame_ios.rs).
     enable_language(OBJCXX)
-    add_executable(${NX_GAME} MACOSX_BUNDLE ${NX_RUNTIME_SOURCES} runtime/src/platform_mac_wrapper.cpp
+    add_executable(${NX_GAME} MACOSX_BUNDLE ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp
                    runtime/src/cpu_profile.cpp runtime/src/app_icon.cpp runtime/src/appgame_ios.mm)
     set_source_files_properties(runtime/src/appgame_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
     target_compile_definitions(${NX_GAME} PRIVATE NX_APPGAME_ABI="${NX_GAME_ABI}")
@@ -695,8 +696,8 @@ elseif(APPLE)
     # (brew install sdl3 vulkan-headers vulkan-loader molten-vk).
     find_package(SDL3 REQUIRED CONFIG)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS /opt/homebrew/include /usr/local/include)
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_mac_wrapper.cpp runtime/src/cpu_profile.cpp
-                   runtime/src/app_icon.cpp runtime/src/test_virtual_pad.cpp)
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp
+                   runtime/src/cpu_profile.cpp runtime/src/app_icon.cpp runtime/src/test_virtual_pad.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
     target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3)
     if(NX_GAME_FROM_FOLDER)
@@ -717,14 +718,15 @@ elseif(APPLE)
     endif()
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
     # The executable loads near 0x1_0000_0000, below the guest ranges (0x40_0000_0000 and up). The game runs on its
-    # own thread with a 64 MiB stack (platform_mac_wrapper.cpp), so the main thread's stack size does not matter.
+    # own thread with a 64 MiB stack (crates/runtime/src/platform/unix_main.rs), so the main thread's stack size does
+    # not matter.
 elseif(UNIX)
     # Linux: SDL3 (window, input, audio) and the system Vulkan loader, as on macOS. SDL3 from the distribution or a
     # local build (-DCMAKE_PREFIX_PATH=<its install prefix>).
     find_package(SDL3 REQUIRED CONFIG)
     find_package(Threads REQUIRED)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS "${NX_VULKAN_SDK}/include" /usr/include /usr/local/include)
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_linux_wrapper.cpp runtime/src/cpu_profile.cpp
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp runtime/src/cpu_profile.cpp
                    runtime/src/app_icon.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
     target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
@@ -750,7 +752,7 @@ elseif(UNIX)
         nx_add_soft_fma(${NX_GAME})
     endif()
     # The executable (PIE) loads near 0x55_5555_0000_0000, far above the guest ranges (0x40_0000_0000 and up). The
-    # game runs on its own thread with a 64 MiB stack (platform_linux_wrapper.cpp).
+    # game runs on its own thread with a 64 MiB stack (crates/runtime/src/platform/unix_main.rs).
 else()
     # Windows: SDL3 (window, input, audio, pickers: platform_sdl_wrapper.cpp) from SDL's VC development package
     # (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the OS part in platform_win_wrapper.cpp, and the
@@ -835,7 +837,8 @@ endif()
 set(NX_RUNTIME_ARCHIVE "" CACHE FILEPATH "Rust runtime static library")
 set(NX_RUNTIME_INCLUDE "" CACHE PATH "Directory containing cbindgen's acnh_runtime.h")
 if(NX_RUNTIME_ARCHIVE OR NX_RUNTIME_INCLUDE)
-    # The header is optional on iOS, whose player declares the two relay functions itself (platform_mac_wrapper.cpp).
+    # The header is optional on iOS, whose player declares the relay functions it calls itself
+    # (crates/runtime/src/platform/unix_main.rs and platform_wrapper.cpp).
     if(NOT EXISTS "${NX_RUNTIME_ARCHIVE}" OR (NOT IOS AND NOT EXISTS "${NX_RUNTIME_INCLUDE}/acnh_runtime.h"))
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE and NX_RUNTIME_INCLUDE must name built runtime artifacts")
     endif()

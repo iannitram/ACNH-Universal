@@ -64,7 +64,7 @@ pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &s
         let path = format!("{data_dir}/{mod_name}.bin");
         let mut f = match File::open(&path) {
             Ok(f) => f,
-            Err(_) => fatal_msg(&format!("missing {path} (run tools/nso2bin.py)")),
+            Err(_) => fatal_msg(&format!("missing {path} (run Prepare again)")),
         };
         let have = f.metadata().map(|m| m.len()).unwrap_or(0);
         if have != image {

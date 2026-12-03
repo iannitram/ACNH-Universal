@@ -1,6 +1,6 @@
 //! The SDL3 window, event loop, pickers and Vulkan surface hand-off, moved from
-//! `runtime/src/platform_sdl_wrapper.cpp`, `platform_linux_wrapper.cpp` and
-//! `platform_mac_wrapper.cpp`.
+//! `runtime/src/platform_sdl_wrapper.cpp` and the former Linux, macOS and iOS host wrappers (the
+//! C++ hooks now in `platform_unix_host.cpp`).
 //!
 //! The window and its surface are made on the main thread; the game's threads ask for them with
 //! [`run_on_main`] and wait. Input, audio and the settings-screen hooks stay in C++: the loop calls
@@ -13,13 +13,20 @@ use std::thread::ThreadId;
 
 use crate::sync::LockExt;
 
+mod audio;
 mod event_loop;
 mod input;
+#[cfg(not(target_os = "windows"))]
+mod pads;
 mod pick;
 /// cbindgen:ignore
-mod sys;
+pub(crate) mod sys;
 mod window;
 
+pub use audio::{
+    acnh_platform_audio_open, acnh_platform_audio_pause, acnh_platform_audio_queued,
+    acnh_platform_audio_submit,
+};
 pub use event_loop::{
     acnh_platform_sdl_main_loop, acnh_platform_sdl_start, acnh_platform_vulkan_create_surface,
     acnh_platform_vulkan_get_instance_proc_addr, acnh_platform_vulkan_surface_extension,
@@ -43,8 +50,28 @@ pub use window::{
 extern "C" {
     /// `nx::ui::ui_event`: the settings screen and its own input.
     fn acnh_platform_host_ui_event(event: *const c_void);
-    /// Each turn of the loop: the host's keyboard/gamepad sample into the pad snapshot.
+    /// Each turn of the loop: the host's keyboard/gamepad sample into the pad snapshot (Windows).
+    #[cfg(target_os = "windows")]
     fn acnh_platform_host_sample_input();
+    /// Before the pads are read each turn: the Mac's scripted test gamepad (the Linux host does
+    /// nothing).
+    #[cfg(not(target_os = "windows"))]
+    fn acnh_platform_host_before_input();
+    /// Player 1's settings-screen and iOS-touch tail of the sample; returns `ui`.
+    #[cfg(not(target_os = "windows"))]
+    fn acnh_platform_host_input_tail(
+        p1: *mut crate::input::AcnhPadState,
+        ui_keys: u64,
+        usb: *mut u8,
+        mods: *mut u64,
+        controls: *mut bool,
+    ) -> bool;
+    /// `nx::ui::ui_key_buttons`: the buttons the settings screen acts on by itself for a key.
+    #[cfg(not(target_os = "windows"))]
+    fn acnh_platform_host_ui_key_buttons(key: i32) -> u64;
+    /// `nx::ui::ui_text_field`.
+    #[cfg(not(target_os = "windows"))]
+    fn acnh_platform_host_ui_text_field() -> bool;
     /// A quit request: the island backup and the game clock are written, then the process ends.
     fn acnh_platform_host_on_quit();
     /// The host's own main-thread work (rumble), queued from other threads.
@@ -75,7 +102,28 @@ extern "C" {
 mod host_stubs {
     use super::*;
     pub unsafe fn acnh_platform_host_ui_event(_event: *const c_void) {}
+    #[cfg(target_os = "windows")]
     pub unsafe fn acnh_platform_host_sample_input() {}
+    #[cfg(not(target_os = "windows"))]
+    pub unsafe fn acnh_platform_host_before_input() {}
+    #[cfg(not(target_os = "windows"))]
+    pub unsafe fn acnh_platform_host_input_tail(
+        _p1: *mut crate::input::AcnhPadState,
+        _ui_keys: u64,
+        _usb: *mut u8,
+        _mods: *mut u64,
+        _controls: *mut bool,
+    ) -> bool {
+        false
+    }
+    #[cfg(not(target_os = "windows"))]
+    pub unsafe fn acnh_platform_host_ui_key_buttons(_key: i32) -> u64 {
+        0
+    }
+    #[cfg(not(target_os = "windows"))]
+    pub unsafe fn acnh_platform_host_ui_text_field() -> bool {
+        false
+    }
     pub unsafe fn acnh_platform_host_on_quit() {}
     pub unsafe fn acnh_platform_host_drain_main_work() {}
     pub unsafe fn acnh_platform_host_set_sdl_window(_window: *mut c_void) {}
@@ -172,8 +220,17 @@ fn drain_host_work() {
 }
 
 fn sample_input() {
+    #[cfg(target_os = "windows")]
     // SAFETY: the host samples its own input state on this (main) thread.
-    unsafe { acnh_platform_host_sample_input() };
+    unsafe {
+        acnh_platform_host_sample_input()
+    };
+    #[cfg(not(target_os = "windows"))]
+    {
+        // SAFETY: the host's pre-input poll only touches its own input state on this (main) thread.
+        unsafe { acnh_platform_host_before_input() };
+        pads::sample_input();
+    }
 }
 
 /// The window title from the host, as a C string SDL can read.

@@ -121,6 +121,51 @@ fn a_leftover_old_folder_is_removed_first() {
     assert!(!old_left);
 }
 
+#[cfg(unix)]
+#[test]
+fn install_sets_modes_by_file_content() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn stage(dir: &Path, name: &str, data: &[u8]) -> BundleFile {
+        let path = dir.join(name);
+        fs::write(&path, data).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        BundleFile {
+            path: name.into(),
+            size: data.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(data)),
+        }
+    }
+
+    let base = tmp("inst-modes");
+    let (staged, dir) = (base.join("staged"), base.join("install"));
+    fs::create_dir_all(&staged).unwrap();
+    let files = vec![
+        stage(&staged, "acnh", b"\x7fELF\x02\x01\x01\x00"),
+        stage(&staged, "libfoo.so.1", b"\x7fELF\x02\x01\x01\x00"),
+        stage(&staged, "run.sh", b"#!/bin/sh\necho hi\n"),
+        stage(&staged, "data.txt", b"plain text\n"),
+    ];
+    let b = Bundle {
+        target: Os::Linux,
+        version: "3.0.2".into(),
+        commit: "c".into(),
+        build_id: "x".into(),
+        files,
+    };
+    install(&b, &staged, &dir).unwrap();
+    let mode = |name: &str| fs::metadata(dir.join(name)).unwrap().permissions().mode() & 0o777;
+    let modes = [
+        mode("acnh"),
+        mode("libfoo.so.1"),
+        mode("run.sh"),
+        mode("data.txt"),
+    ];
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(modes, [0o700, 0o700, 0o700, 0o600]);
+}
+
 #[test]
 fn a_failed_verify_changes_nothing() {
     let base = tmp("inst-bad");
