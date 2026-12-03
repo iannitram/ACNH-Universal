@@ -609,18 +609,18 @@ fn set_env_default(env_from_config: &mut HashSet<String>, name: &str, value: &st
     if std::env::var_os(name).is_some() {
         return;
     }
-    std::env::set_var(name, value);
+    crate::env::set(name, value);
     env_from_config.insert(name.to_string());
 }
 
 fn unset_env(env_from_config: &mut HashSet<String>, name: &str) {
     env_from_config.insert(name.to_string());
-    std::env::remove_var(name);
+    crate::env::remove(name);
 }
 
 #[cfg(any(target_os = "android", test))]
 fn set_env_force(env_from_config: &mut HashSet<String>, name: &str, value: &str) {
-    std::env::set_var(name, value);
+    crate::env::set(name, value);
     env_from_config.insert(name.to_string());
 }
 
@@ -1520,6 +1520,23 @@ video.frame_rate = 60
         assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
         assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
         assert_eq!(std::env::var("NX_MODS").unwrap(), "speedfix60");
+    }
+
+    #[test]
+    fn config_apply_from_sections_sets_speedfix_and_present_interval() {
+        let g = TestGuard::new("speedfix_sections");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+        fs::write(
+            g.dir.join("config.ini"),
+            "[mods]\nspeedfix = 1\n\n[video]\nframe_rate = 60\n",
+        )
+        .unwrap();
+
+        config_load();
+        config_apply();
+
+        assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
+        assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
     }
 
     #[test]
