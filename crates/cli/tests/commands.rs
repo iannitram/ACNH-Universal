@@ -268,3 +268,171 @@ fn help_exits_0_for_check_and_build_without_a_game() {
         assert!(out.contains("--game <folder> is needed"), "{out}");
     }
 }
+
+fn skip_space(line: &[u8], mut i: usize) -> usize {
+    while i < line.len() && line[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// A quoted JSON string from `i`: its raw text with quotes, and where it ends.
+fn read_quoted(line: &[u8], i: usize) -> Option<(String, usize)> {
+    if line.get(i) != Some(&b'"') {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < line.len() {
+        match line[j] {
+            b'\\' => j = (j + 2).min(line.len()),
+            b'"' => {
+                let raw = std::str::from_utf8(&line[i..=j]).ok()?.to_owned();
+                return Some((raw, j + 1));
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// One JSON object line's fields, in order: the key unquoted, the value as written.
+fn json_fields(line: &str) -> Option<Vec<(String, String)>> {
+    let bytes = line.as_bytes();
+    let mut i = skip_space(bytes, 0);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let mut fields = Vec::new();
+    loop {
+        i = skip_space(bytes, i);
+        if bytes.get(i) == Some(&b'}') {
+            i += 1;
+            break;
+        }
+        let (key, next) = read_quoted(bytes, i)?;
+        let key = key[1..key.len() - 1].to_owned();
+        i = skip_space(bytes, next);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i = skip_space(bytes, i + 1);
+        let (value, next) = if bytes.get(i) == Some(&b'"') {
+            read_quoted(bytes, i)?
+        } else {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b',' && bytes[i] != b'}' {
+                i += 1;
+            }
+            (
+                std::str::from_utf8(&bytes[start..i])
+                    .ok()?
+                    .trim()
+                    .to_owned(),
+                i,
+            )
+        };
+        fields.push((key, value));
+        i = skip_space(bytes, next);
+        match bytes.get(i) {
+            Some(&b',') => i += 1,
+            Some(&b'}') => {
+                i += 1;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    if skip_space(bytes, i) != bytes.len() {
+        return None;
+    }
+    Some(fields)
+}
+
+const PLAYLOG_KEYS: [&str; 7] = ["time", "part", "day", "place", "result", "fps", "note"];
+
+fn playlog_keys(fields: &[(String, String)]) -> Vec<&str> {
+    fields.iter().map(|(key, _)| key.as_str()).collect()
+}
+
+#[test]
+fn playlog_appends_one_json_line_per_run() {
+    let root = temp("playlog");
+    let execute = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_acnh-universal"))
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    let first = execute(&[
+        "playlog", "--part", "a", "--day", "1", "--place", "Tent", "--result", "ok",
+    ]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = execute(&[
+        "playlog",
+        "--part",
+        "b",
+        "--day",
+        "2",
+        "--place",
+        "Nook's Cranny",
+        "--result",
+        "fail",
+        "--fps",
+        "30",
+        "--note",
+        "a note",
+    ]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let text = fs::read_to_string(root.join("playlog.jsonl")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    for line in &lines {
+        let fields = json_fields(line).unwrap_or_else(|| panic!("not a JSON object: {line}"));
+        assert_eq!(playlog_keys(&fields), PLAYLOG_KEYS, "{line}");
+    }
+    let first_fields = json_fields(lines[0]).unwrap();
+    assert_eq!(first_fields[5].1, "null", "{text}");
+    let second_fields = json_fields(lines[1]).unwrap();
+    assert_eq!(second_fields[5].1, "30", "{text}");
+    assert_eq!(second_fields[6].1, "\"a note\"", "{text}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_playlog_template_has_the_writers_keys_and_valid_values() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("docs/playlog.template.jsonl");
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let mut lines = 0;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        lines += 1;
+        let fields = json_fields(line).unwrap_or_else(|| panic!("not a JSON object: {line}"));
+        assert_eq!(playlog_keys(&fields), PLAYLOG_KEYS, "{line}");
+        assert!(fields[0].1.starts_with('"'), "time is not a string: {line}");
+        assert!(
+            matches!(fields[1].1.as_str(), "\"a\"" | "\"b\"" | "\"c\"" | "\"d\""),
+            "part is not a-d: {line}"
+        );
+        assert!(
+            fields[2].1.parse::<u32>().is_ok(),
+            "day is not a number: {line}"
+        );
+        assert!(
+            matches!(fields[4].1.as_str(), "\"ok\"" | "\"fail\""),
+            "result is not ok or fail: {line}"
+        );
+    }
+    assert!(lines > 0, "{} has no lines", path.display());
+}
