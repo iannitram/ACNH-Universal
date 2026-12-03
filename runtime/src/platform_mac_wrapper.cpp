@@ -11,18 +11,12 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <cstdlib>
-#include <mach/mach.h>
 #if TARGET_OS_IPHONE
+#include <mach/mach.h>
 #include <mach/vm_map.h>
-#else
-#include <mach/mach_vm.h>
 #endif
-#include <mach/thread_switch.h>
-#include <pthread/qos.h>
-#include <sched.h>
 #include <signal.h>
 #include <sys/mman.h>
-#include <time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -30,9 +24,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
-#include <cerrno>
 #include <chrono>
-#include <climits>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -93,6 +85,10 @@ void game_clock_save();     // game_clock.cpp: a faster clock's gained time into
 
 namespace nx::plat {
 
+#if !TARGET_OS_IPHONE
+void thread_cpu_watch();  // platform_wrapper.cpp -> crates/runtime/src/platform/unix.rs (NX_THREAD_CPU)
+#endif
+
 namespace {
 
 // Work for the main thread (rumble), queued from other threads and run between event polls.
@@ -104,13 +100,11 @@ SDL_Window* g_window = nullptr;  // the Rust SDL loop sets it (acnh_platform_hos
 }  // namespace
 
 // ---- memory ---------------------------------------------------------------------------------------------------
+// The Mac's reserve/commit/decommit live in Rust (crates/runtime/src/platform/unix.rs). The iPad keeps its
+// vm_allocate branch here, and game_root below still uses choose_game_root.
 
-// No MAP_FIXED_NOREPLACE on Darwin: ask for the address as a hint and give it back if the kernel chose another.
-// macOS 27 ignores mmap's address hint below 0x70_0000_0000 (the mapping lands up there), and MAP_FIXED would
-// silently replace whatever is already mapped. mach_vm_allocate (vm_allocate on iOS, where mach_vm.h is refused)
-// with VM_FLAGS_FIXED takes the exact range or fails when any of it is in use.
-bool reserve(uint64_t addr, uint64_t size) {
 #if TARGET_OS_IPHONE
+bool reserve(uint64_t addr, uint64_t size) {
     vm_address_t a = addr;
     if (vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED) != KERN_SUCCESS) {
         vm_address_t r = addr;  // name what is in the way (svcs and the guest layout are in runtime.h)
@@ -129,110 +123,12 @@ bool reserve(uint64_t addr, uint64_t size) {
         return false;
     }
     return true;
-#else
-    mach_vm_address_t a = addr;
-    if (mach_vm_allocate(mach_task_self(), &a, size, VM_FLAGS_FIXED) != KERN_SUCCESS) {
-        mach_vm_address_t r = addr;  // name what is in the way (svcs and the guest layout are in runtime.h)
-        mach_vm_size_t rs = 0;
-        vm_region_basic_info_data_64_t info;
-        mach_msg_type_number_t n = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t obj;
-        if (mach_vm_region(mach_task_self(), &r, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &n, &obj) ==
-            KERN_SUCCESS)
-            nx::log("memory: %llx (+%llx) overlaps a mapping at %llx (+%llx)", (unsigned long long)addr,
-                    (unsigned long long)size, (unsigned long long)r, (unsigned long long)rs);
-        return false;
-    }
-    if (mprotect(reinterpret_cast<void*>(addr), size, PROT_NONE) != 0) {
-        mach_vm_deallocate(mach_task_self(), addr, size);
-        return false;
-    }
-    return true;
+}
 #endif
-}
 
-bool commit(uint64_t addr, uint64_t size) {
-    uint64_t page = uint64_t(getpagesize()) - 1;  // 16 KiB on Apple silicon
-    uint64_t a = addr & ~page, e = (addr + size + page) & ~page;
-    return mprotect(reinterpret_cast<void*>(a), e - a, PROT_READ | PROT_WRITE) == 0;
-}
-
-// The guest frees 4 KiB pages; Apple silicon pages are 16 KiB, and mprotect would take the neighbours of a partly
-// freed page with it (SIGBUS in Wonder when nn::os's VAMM unmapped single pages). Only whole host pages are
-// released; the freed part of a shared one is zeroed, which is what the guest would see if it maps it again.
-void decommit(uint64_t addr, uint64_t size) {
-    uint64_t page = uint64_t(getpagesize());
-    uint64_t lo = (addr + page - 1) & ~(page - 1), hi = (addr + size) & ~(page - 1);
-    if (lo >= hi) {
-        std::memset(reinterpret_cast<void*>(addr), 0, size);
-        return;
-    }
-    if (addr < lo) std::memset(reinterpret_cast<void*>(addr), 0, lo - addr);
-    if (hi < addr + size) std::memset(reinterpret_cast<void*>(hi), 0, addr + size - hi);
-    madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_FREE);
-    mprotect(reinterpret_cast<void*>(lo), hi - lo, PROT_NONE);
-}
-
-// ---- threads and time -----------------------------------------------------------------------------------------
-
-struct ThreadStart {
-    ThreadFn fn;
-    void* arg;
-};
-
-static void* thread_entry(void* p) {
-    ThreadStart s = *static_cast<ThreadStart*>(p);
-    delete static_cast<ThreadStart*>(p);
-    // The game's threads (render, jobs, audio) are latency critical: default QoS lets macOS run them on the M1's
-    // efficiency cores and stretch their sleeps and wakeups.
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-    s.fn(s.arg);
-    return nullptr;
-}
-
-void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
-    pthread_attr_t a;
-    pthread_attr_init(&a);
-    pthread_attr_setstacksize(&a, (stack_size + 0x3FFF) & ~size_t(0x3FFF));
-    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-    pthread_t t;
-    pthread_create(&t, &a, thread_entry, new ThreadStart{fn, arg});
-    pthread_attr_destroy(&a);
-}
-
-void exit_thread() { pthread_exit(nullptr); }
-void exit_process(int code) { _exit(code); }
-
-void sleep_ns(int64_t ns) {
-    timespec ts{time_t(ns / 1000000000), long(ns % 1000000000)};
-    nanosleep(&ts, nullptr);
-}
-
-// macOS sched_yield drops the caller to priority 0 for a while: measured 20-180 us per call on the M1, and Wonder's
-// job system yields after every job item and in its barriers, so the main thread spent ~60% of its frame there and
-// the game's governor fell to 30 fps (docs/nvn/DEBUG.md #44). thread_switch with no hint (2-4 us) gives the core to
-// another ready thread without that penalty. NX_YIELD=sched: the old call.
-void yield() {
-    static const bool sched = [] {
-        const char* e = std::getenv("NX_YIELD");
-        return e && std::strcmp(e, "sched") == 0;
-    }();
-    if (sched)
-        sched_yield();
-    else
-        thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
-}
-void set_thread_name(const char* name) { pthread_setname_np(name); }  // Darwin: the calling thread only
-
-int64_t current_thread_id() {
-    uint64_t tid = 0;
-    pthread_threadid_np(nullptr, &tid);
-    return int64_t(tid);
-}
+// threads, time and files live in Rust (crates/runtime/src/platform/unix.rs).
 
 bool profile(const int64_t*, const uint64_t* const*, size_t, int, const std::string&) { return false; }  // use Instruments
-
-uint64_t monotonic_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 // ---- files and output -----------------------------------------------------------------------------------------
 
@@ -240,25 +136,7 @@ FILE* fopen_utf8(const std::string& path, const char* mode) { return std::fopen(
 int64_t ftell64(FILE* f) { return ftello(f); }
 int fseek64(FILE* f, int64_t off, int origin) { return fseeko(f, off, origin); }
 
-uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
-    if (size > uint64_t(SSIZE_MAX)) return 0;  // the game passes -1 as "everything": fread read nothing
-    int fd = fileno(f);
-    uint64_t done = 0;
-    while (done < size) {
-        ssize_t n = pread(fd, static_cast<uint8_t*>(buf) + done, size_t(size - done), off + int64_t(done));
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        done += uint64_t(n);
-    }
-    return done;
-}
-
 void log_line(const char* line) { std::fprintf(stderr, "%s\n", line); }
-
-std::string data_root() {
-    const char* r = std::getenv("NX_DATA_ROOT");
-    return r ? r : nx::game::kInfo.pc_data_root;
-}
 
 // The game inside the app (Contents/Resources/game on the Mac, ACNH.app/game on the iPad), or NX_GAME_ROOT from the
 // launcher; the data root otherwise (a development build).
@@ -375,6 +253,8 @@ extern "C" bool acnh_platform_host_input_tail(AcnhPadState* p1, uint64_t ui_keys
 // ---- per-thread CPU (NX_THREAD_CPU=<seconds>) ---------------------------------------------------------------------
 // Every that many seconds, the threads that used the most CPU over the interval, by name, as a share of one core:
 // what the process spends, where (the replay, the game's threads, Metal's, the audio...), to cut its heat.
+// The Mac's lives in Rust (crates/runtime/src/platform/unix.rs); the iPad keeps this one.
+#if TARGET_OS_IPHONE
 namespace {
 void thread_cpu_watch() {
     const char* e = std::getenv("NX_THREAD_CPU");
@@ -425,6 +305,7 @@ void thread_cpu_watch() {
     }).detach();
 }
 }  // namespace
+#endif
 
 #if TARGET_OS_IPHONE
 // save-relay inside the player (crates/runtime, relay.rs; issue #172). The Rust half pulls the island before the game
@@ -677,7 +558,11 @@ int main(int argc, char** argv) {
 #ifdef NX_GAME_DYNAMIC
     if (!nx::plat::load_game_or_explain()) return 1;  // game_folder.cpp
 #endif
+#if TARGET_OS_IPHONE
     thread_cpu_watch();              // NX_THREAD_CPU
+#else
+    nx::plat::thread_cpu_watch();    // NX_THREAD_CPU, in platform_wrapper.cpp -> Rust
+#endif
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps Cocoa's
     // event loop.
