@@ -96,12 +96,15 @@ fn prepare_reaches_the_rust_shader_extraction() {
     assert!(message.contains("stage shaders"), "{message}");
 }
 
-fn make_completed_stage(out: &Path, stage: Stage) {
+fn make_completed_stage(out: &Path, stage: Stage, target: Os) {
     make(&outputs(out, stage));
     if stage == Stage::Recompile {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let hash = recomp_hash(&root).unwrap();
         std::fs::write(out.join("gen/.recomp-hash"), format!("{hash}\n")).unwrap();
+    }
+    if stage == Stage::Build {
+        stamp_player(out, target);
     }
 }
 
@@ -110,7 +113,7 @@ fn the_tools_stage_reruns_when_the_tools_are_gone_though_its_record_stands() {
     let req = request("tools-lost", Os::Linux);
     std::fs::write(req.out.join(".prepare-tools.json"), "{}").unwrap();
     for stage in STAGES {
-        make_completed_stage(&req.out, stage);
+        make_completed_stage(&req.out, stage, req.target);
     }
     let mut fake = stand_in_fake();
     fake.tools_lost = true;
