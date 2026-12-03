@@ -229,7 +229,8 @@ fn aoc_link_target(root: &Path, link: &Path) -> Option<PathBuf> {
     }
     let game = fs::canonicalize(game_raw).ok()?;
     let target = fs::canonicalize(link).ok()?;
-    if target.is_dir() && target.starts_with(game.join("aoc")) {
+    let aoc_root = game.join("aoc");
+    if target.is_dir() && target.starts_with(&aoc_root) && target != aoc_root {
         Some(target)
     } else {
         None
@@ -341,6 +342,10 @@ pub fn serve_prepared(
         for (i, entry) in manifest.files.iter().enumerate() {
             if have.contains(&i) {
                 continue;
+            }
+            let meta = fs::symlink_metadata(&paths[i])?;
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != entry.size {
+                return Err(hub_error("a build file changed while serving"));
             }
             let mut source = File::open(&paths[i])?;
             let mut remaining = entry.size;

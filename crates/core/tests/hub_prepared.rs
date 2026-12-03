@@ -1036,3 +1036,65 @@ fn linux_prepared_refuses_aoc_symlink_without_game_source() {
         "unexpected error: {err}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_aoc_file_symlink() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc")).unwrap();
+    fs::write(game.join("aoc/1000.bin"), b"dlc file").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc/1000.bin"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_linux_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set"),
+        "unexpected error: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_aoc_symlink_to_aoc_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc/1000")).unwrap();
+    fs::write(game.join("aoc/1000/data"), b"dlc data").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_linux_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set"),
+        "unexpected error: {err}"
+    );
+}
