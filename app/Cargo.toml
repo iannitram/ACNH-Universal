@@ -44,7 +44,7 @@ slint-build = "1.13"
 # player through its Rust API (#172), so those builds stay free of its dependencies.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 acnh-core = { path = "../crates/core", features = ["hub", "relay", "cloud-stream"] }
-save-relay = { git = "https://github.com/iannitram/save-relay", rev = "132b9e57c7a46c596aacbd3d0a56a2579d89b9bc" }
+save-relay = { git = "https://github.com/iannitram/save-relay", rev = "1bb84b888f43c531afe3181b0888098979df71cb" }
 
 [dev-dependencies]
 acnh-app = { path = ".", features = ["test-support"] }

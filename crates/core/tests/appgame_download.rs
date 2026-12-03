@@ -68,6 +68,7 @@ impl DownloadTransport for FakeTransport {
         &mut self,
         path: &str,
         offset: u64,
+        _total: u64,
         out: &mut dyn Write,
     ) -> acnh_core::Result<u64> {
         self.range_calls.push((path.to_owned(), offset));
@@ -123,6 +124,123 @@ fn decoy_entries() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// A [`GameSource`] that records every `read_bounded` and `fetch(path, start, len)` call, so a
+/// test can prove the download reads the manifest once and payload bytes only by bounded ranges.
+#[cfg(feature = "relay")]
+mod counting {
+    use save_relay::gamefiles::{GameSource, RangeAnswer};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    struct Calls {
+        fetch: Mutex<Vec<(String, u64, u64)>>,
+        read: Mutex<Vec<String>>,
+    }
+
+    #[derive(Clone)]
+    pub struct CountingSource {
+        manifest: Vec<u8>,
+        files: BTreeMap<String, Vec<u8>>,
+        calls: Arc<Calls>,
+    }
+
+    impl CountingSource {
+        pub fn new(manifest: Vec<u8>, files: BTreeMap<String, Vec<u8>>) -> Self {
+            Self {
+                manifest,
+                files,
+                calls: Arc::new(Calls {
+                    fetch: Mutex::new(Vec::new()),
+                    read: Mutex::new(Vec::new()),
+                }),
+            }
+        }
+
+        pub fn fetches(&self) -> Vec<(String, u64, u64)> {
+            self.calls.fetch.lock().unwrap().clone()
+        }
+
+        pub fn reads(&self) -> Vec<String> {
+            self.calls.read.lock().unwrap().clone()
+        }
+    }
+
+    impl GameSource for CountingSource {
+        fn service(&self) -> &'static str {
+            "fake"
+        }
+
+        fn read_bounded(&self, path: &str, max: usize) -> save_relay::Result<Vec<u8>> {
+            self.calls.read.lock().unwrap().push(path.to_owned());
+            if path.ends_with("manifest.json") {
+                if self.manifest.len() > max {
+                    return Err(save_relay::Error::ManifestInvalid(
+                        "manifest too long".into(),
+                    ));
+                }
+                Ok(self.manifest.clone())
+            } else if let Some(data) = self.files.get(path) {
+                Ok(data.clone())
+            } else {
+                Err(save_relay::Error::NotFound(path.to_owned()))
+            }
+        }
+
+        fn fetch(&self, path: &str, start: u64, len: u64) -> save_relay::Result<RangeAnswer> {
+            self.calls
+                .fetch
+                .lock()
+                .unwrap()
+                .push((path.to_owned(), start, len));
+            let data = self
+                .files
+                .get(path)
+                .ok_or_else(|| save_relay::Error::NotFound(path.to_owned()))?;
+            let size = data.len() as u64;
+            let end = start.saturating_add(len).min(size);
+            let body = data[start as usize..end as usize].to_vec();
+            let content_range = if body.is_empty() {
+                None
+            } else {
+                Some(format!("bytes {start}-{}/{size}", end - 1))
+            };
+            Ok(RangeAnswer {
+                status: 206,
+                content_range,
+                content_encoding: None,
+                content_type: None,
+                identity: Some("rev".into()),
+                body,
+            })
+        }
+    }
+}
+
+#[cfg(feature = "relay")]
+fn counting_source(
+    build_id: &str,
+    abi: &str,
+    entries: Vec<(&str, Vec<u8>)>,
+) -> counting::CountingSource {
+    let mut files = BTreeMap::new();
+    let mut manifest_files = Vec::new();
+    for (rel, data) in entries {
+        manifest_files.push(ManifestFile {
+            path: rel.to_owned(),
+            size: data.len() as u64,
+            sha256: sha256_hex(&data),
+        });
+        files.insert(format!("acnh-universal-game/linux/{rel}"), data);
+    }
+    let manifest = Manifest {
+        version: 1,
+        build_id: build_id.to_owned(),
+        nx_game_abi: abi.to_owned(),
+        files: manifest_files,
+    };
+    counting::CountingSource::new(manifest.to_json().into_bytes(), files)
+}
+
 #[test]
 fn download_full_installs_game_read_only() {
     let tmp = TempDir::new().unwrap();
@@ -130,7 +248,15 @@ fn download_full_installs_game_read_only() {
     let dest = private.join(GAME_DIR);
     let mut transport = FakeTransport::from_files(BUILD_ID, ABI, decoy_entries());
 
-    let out = download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut transport).unwrap();
+    let out = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap();
     assert_eq!(out, dest);
     assert!(!private.join(PARTIAL_DIR).exists());
     assert!(dest.join("manifest.json").is_file());
@@ -152,7 +278,15 @@ fn download_resumes_after_partial_failure() {
     let mut transport = FakeTransport::from_files(BUILD_ID, ABI, entries.clone());
     transport.fail_after_on = Some(("romfs.pak".to_owned(), 300));
 
-    let err = download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut transport).unwrap_err();
+    let err = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("simulated network drop"));
     assert!(!dest.exists(), "game/ must not exist after partial failure");
     assert!(private.join(PARTIAL_DIR).is_dir());
@@ -161,7 +295,15 @@ fn download_resumes_after_partial_failure() {
     // Second run: should skip completed files and request romfs.pak starting at offset 300.
     transport.range_calls.clear();
     transport.bytes_sent = 0;
-    download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut transport).unwrap();
+    download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap();
 
     assert!(dest.is_dir());
     assert!(!private.join(PARTIAL_DIR).exists());
@@ -181,7 +323,7 @@ fn download_refetches_corrupted_file_and_refuses_persistent_mismatch() {
     // Corrupt once: recovers on retry.
     let mut recover = FakeTransport::from_files(BUILD_ID, ABI, decoy_entries());
     recover.corrupt_once = Some(("spirv.pak".to_owned(), vec![b'X'; 512]));
-    download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut recover).unwrap();
+    download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut recover).unwrap();
     assert_eq!(fs::read(dest.join("spirv.pak")).unwrap(), vec![b'S'; 512]);
     let spirv_calls: Vec<u64> = recover
         .range_calls
@@ -197,7 +339,7 @@ fn download_refetches_corrupted_file_and_refuses_persistent_mismatch() {
     let dest2 = private2.join(GAME_DIR);
     let mut fail = FakeTransport::from_files(BUILD_ID, ABI, decoy_entries());
     fail.corrupt_always = Some(("spirv.pak".to_owned(), vec![b'X'; 512]));
-    let err = download(&private2, &dest2, 1024 * 1024, BUILD_ID, ABI, &mut fail).unwrap_err();
+    let err = download(&private2, &dest2, 1024 * 1024, &[BUILD_ID], ABI, &mut fail).unwrap_err();
     assert!(err.to_string().contains("spirv.pak"));
     assert!(!dest2.exists());
 }
@@ -213,7 +355,7 @@ fn download_refuses_mismatched_build_id_or_abi() {
         &private,
         &dest,
         1024 * 1024,
-        BUILD_ID,
+        &[BUILD_ID],
         ABI,
         &mut wrong_build,
     )
@@ -230,7 +372,15 @@ fn download_refuses_mismatched_build_id_or_abi() {
     assert!(wrong_build.range_calls.is_empty());
 
     let mut wrong_abi = FakeTransport::from_files(BUILD_ID, "deadbeef0000", decoy_entries());
-    let err2 = download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut wrong_abi).unwrap_err();
+    let err2 = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut wrong_abi,
+    )
+    .unwrap_err();
     let msg2 = err2.to_string();
     assert!(msg2.contains(ABI), "should name expected ABI: {msg2}");
     assert!(
@@ -247,7 +397,7 @@ fn download_refuses_insufficient_free_space_before_requests() {
     let dest = private.join(GAME_DIR);
     let mut transport = FakeTransport::from_files(BUILD_ID, ABI, decoy_entries());
 
-    let err = download(&private, &dest, 100, BUILD_ID, ABI, &mut transport).unwrap_err();
+    let err = download(&private, &dest, 100, &[BUILD_ID], ABI, &mut transport).unwrap_err();
     assert!(err.to_string().contains("not enough free space"));
     assert!(transport.range_calls.is_empty());
     assert!(!private.join(PARTIAL_DIR).exists());
@@ -260,13 +410,13 @@ fn download_replaces_an_older_game_and_handles_empty_files() {
     let private = tmp.path().join("private");
     let dest = private.join(GAME_DIR);
     let mut first = FakeTransport::from_files(BUILD_ID, ABI, decoy_entries());
-    download(&private, &dest, 1 << 30, BUILD_ID, ABI, &mut first).unwrap();
+    download(&private, &dest, 1 << 30, &[BUILD_ID], ABI, &mut first).unwrap();
 
     let mut newer = decoy_entries();
     newer[3] = ("romfs.pak", vec![b'N'; 300]);
     newer.push(("aoc/empty.bin", Vec::new()));
     let mut second = FakeTransport::from_files(BUILD_ID, ABI, newer);
-    download(&private, &dest, 1 << 30, BUILD_ID, ABI, &mut second).unwrap();
+    download(&private, &dest, 1 << 30, &[BUILD_ID], ABI, &mut second).unwrap();
     assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), vec![b'N'; 300]);
     assert_eq!(fs::metadata(dest.join("aoc/empty.bin")).unwrap().len(), 0);
     assert!(!private.join(PARTIAL_DIR).exists());
@@ -292,7 +442,7 @@ fn bad_manifests_are_refused() {
             entry("a.bin", &hash)
         )),
     ] {
-        let parsed = Manifest::from_json(bad.as_bytes()).and_then(|m| m.validate(BUILD_ID, ABI));
+        let parsed = Manifest::from_json(bad.as_bytes()).and_then(|m| m.validate(&[BUILD_ID], ABI));
         assert!(parsed.is_err(), "{bad}");
     }
     assert!(Manifest::from_json(b"not json").is_err());
@@ -308,12 +458,12 @@ fn bad_manifests_are_refused() {
     assert!(Manifest::from_json(deep.as_bytes()).is_err());
     // No build id or ABI: parses (they default to empty) but never validates.
     assert!(Manifest::from_json(br#"{"version":1,"files":[]}"#)
-        .and_then(|m| m.validate(BUILD_ID, ABI))
+        .and_then(|m| m.validate(&[BUILD_ID], ABI))
         .is_err());
     let ok = manifest(entry("a.bin", &hash));
     Manifest::from_json(ok.as_bytes())
         .unwrap()
-        .validate(BUILD_ID, ABI)
+        .validate(&[BUILD_ID], ABI)
         .unwrap();
 }
 
@@ -393,53 +543,53 @@ fn the_stepwise_api_applies_the_same_resume_rule() {
 #[test]
 fn remote_download_transport_downloads_and_reports_missing_manifest() {
     use acnh_core::relay::download_game_from_remote;
-    use save_relay::remote::{Precondition, Remote, RemoteEntry};
+    use save_relay::gamefiles::{GameSource, RangeAnswer};
     use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    struct MemRemote(Mutex<BTreeMap<String, Vec<u8>>>);
-    impl Remote for MemRemote {
-        fn get(&self, path: &str) -> save_relay::Result<(Vec<u8>, String)> {
+    struct MemSource(Mutex<BTreeMap<String, Vec<u8>>>);
+    impl GameSource for MemSource {
+        fn service(&self) -> &'static str {
+            "fake"
+        }
+        fn read_bounded(&self, path: &str, _max: usize) -> save_relay::Result<Vec<u8>> {
             self.0
                 .lock()
                 .unwrap()
                 .get(path)
                 .cloned()
-                .map(|b| (b, "etag".into()))
                 .ok_or_else(|| save_relay::Error::NotFound(path.to_owned()))
         }
-        fn put(&self, path: &str, data: &[u8], _pre: &Precondition) -> save_relay::Result<String> {
-            self.0
-                .lock()
-                .unwrap()
-                .insert(path.to_owned(), data.to_vec());
-            Ok("etag".into())
-        }
-        fn list(&self, _prefix: &str) -> save_relay::Result<Vec<RemoteEntry>> {
-            Ok(vec![])
-        }
-        fn delete(&self, path: &str) -> save_relay::Result<()> {
-            self.0.lock().unwrap().remove(path);
-            Ok(())
-        }
-        fn mkcol(&self, _path: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn copy(&self, _from: &str, _to: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn move_to(&self, _from: &str, _to: &str) -> save_relay::Result<()> {
-            Ok(())
+        fn fetch(&self, path: &str, start: u64, len: u64) -> save_relay::Result<RangeAnswer> {
+            let map = self.0.lock().unwrap();
+            let data = map
+                .get(path)
+                .ok_or_else(|| save_relay::Error::NotFound(path.to_owned()))?;
+            let size = data.len() as u64;
+            let end = start.saturating_add(len).min(size);
+            let body = data[start as usize..end as usize].to_vec();
+            let content_range = if body.is_empty() {
+                None
+            } else {
+                Some(format!("bytes {start}-{}/{size}", end.saturating_sub(1)))
+            };
+            Ok(RangeAnswer {
+                status: 206,
+                content_range,
+                content_encoding: None,
+                content_type: None,
+                identity: Some("rev".into()),
+                body,
+            })
         }
     }
 
     let tmp = TempDir::new().unwrap();
     let private = tmp.path().join("private");
     let dest = private.join(GAME_DIR);
-    let empty_remote: Arc<dyn Remote> = Arc::new(MemRemote(Mutex::new(BTreeMap::new())));
-    let err =
-        download_game_from_remote(empty_remote, &private, &dest, 1024 * 1024, "linux", "", "")
-            .unwrap_err();
+    let empty = MemSource(Mutex::new(BTreeMap::new()));
+    let err = download_game_from_remote(&empty, &private, &dest, 1024 * 1024, "linux", &[], "")
+        .unwrap_err();
     assert!(err.to_string().contains("No prepared game"));
 
     let mut map = BTreeMap::new();
@@ -469,33 +619,40 @@ fn remote_download_transport_downloads_and_reports_missing_manifest() {
         "acnh-universal-game/linux/manifest.json".into(),
         manifest.to_json().into_bytes(),
     );
-    let remote: Arc<dyn Remote> = Arc::new(MemRemote(Mutex::new(map)));
+    let source = MemSource(Mutex::new(map));
     // The caller's expectations are checked: a different build id is refused.
     let err = download_game_from_remote(
-        Arc::clone(&remote),
+        &source,
         &private,
         &dest,
         1024 * 1024,
         "linux",
-        "other-build",
+        &["other-build"],
         ABI,
     )
     .unwrap_err();
     assert!(err.to_string().contains("build id mismatch"));
     let err = download_game_from_remote(
-        Arc::clone(&remote),
+        &source,
         &private,
         &dest,
         1024 * 1024,
         "linux",
-        BUILD_ID,
+        &[BUILD_ID],
         "other-abi",
     )
     .unwrap_err();
     assert!(err.to_string().contains("NX_GAME_ABI mismatch"));
-    let installed =
-        download_game_from_remote(remote, &private, &dest, 1024 * 1024, "linux", BUILD_ID, ABI)
-            .expect("remote download should succeed");
+    let installed = download_game_from_remote(
+        &source,
+        &private,
+        &dest,
+        1024 * 1024,
+        "linux",
+        &[BUILD_ID],
+        ABI,
+    )
+    .expect("remote download should succeed");
     assert_eq!(installed, dest);
     assert!(dest.join("analysis/main.bin").is_file());
     assert!(dest.join("libacnh_game.so").is_file());
@@ -509,7 +666,7 @@ fn manifest_allows_omitted_build_id_and_abi() {
     assert!(parsed.build_id.is_empty());
     assert!(parsed.nx_game_abi.is_empty());
     parsed
-        .validate("", "")
+        .validate(&[], "")
         .expect("empty expected build_id/abi validates");
 }
 
@@ -528,7 +685,15 @@ fn a_watched_download_reports_progress_to_the_manifest_total() {
         FakeTransport::from_files(BUILD_ID, ABI, decoy_entries()),
         &mut watch,
     );
-    download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut transport).unwrap();
+    download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap();
     assert!(seen.iter().all(|(done, all)| *all == total && done <= all));
     assert_eq!(seen.last(), Some(&(total, total)));
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
@@ -544,14 +709,22 @@ fn a_cancelled_download_stops_and_keeps_partial_files_for_a_resume() {
         FakeTransport::from_files(BUILD_ID, ABI, decoy_entries()),
         &mut watch,
     );
-    let err = download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut transport).unwrap_err();
+    let err = download(
+        &private,
+        &dest,
+        1024 * 1024,
+        &[BUILD_ID],
+        ABI,
+        &mut transport,
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("download cancelled"), "{err}");
     assert!(!dest.exists());
     assert!(private.join(PARTIAL_DIR).is_dir());
 
     // The same call without the cancel finishes from what is there.
     let mut again = FakeTransport::from_files(BUILD_ID, ABI, decoy_entries());
-    download(&private, &dest, 1024 * 1024, BUILD_ID, ABI, &mut again).unwrap();
+    download(&private, &dest, 1024 * 1024, &[BUILD_ID], ABI, &mut again).unwrap();
     assert!(dest.join("romfs.pak").is_file());
 }
 
@@ -571,7 +744,7 @@ fn scan_and_write_make_a_manifest_with_a_real_size_and_hash() {
     let raw = std::fs::read(root.join("manifest.json")).unwrap();
     let parsed = Manifest::from_json(&raw).unwrap();
     assert_eq!(parsed, manifest);
-    parsed.validate(BUILD_ID, ABI).unwrap();
+    parsed.validate(&[BUILD_ID], ABI).unwrap();
     let paths: Vec<_> = parsed.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["fonts/a b\u{e9}.ttf", "romfs.pak"]);
     let romfs = parsed.files.iter().find(|f| f.path == "romfs.pak").unwrap();
@@ -606,43 +779,48 @@ fn write_refuses_a_manifest_that_does_not_match_the_files() {
 #[test]
 fn remote_download_fetches_the_manifest_once() {
     use acnh_core::relay::download_game_from_remote;
-    use save_relay::remote::{Precondition, Remote, RemoteEntry};
+    use save_relay::gamefiles::{GameSource, RangeAnswer};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
 
     struct One {
         manifest: Vec<u8>,
         body: Vec<u8>,
         manifest_gets: AtomicUsize,
     }
-    impl Remote for One {
-        fn get(&self, path: &str) -> save_relay::Result<(Vec<u8>, String)> {
+    impl GameSource for One {
+        fn service(&self) -> &'static str {
+            "fake"
+        }
+        fn read_bounded(&self, path: &str, _max: usize) -> save_relay::Result<Vec<u8>> {
             if path.ends_with("manifest.json") {
                 self.manifest_gets.fetch_add(1, Ordering::SeqCst);
-                Ok((self.manifest.clone(), "e".into()))
+                Ok(self.manifest.clone())
             } else if path.ends_with("data.bin") {
-                Ok((self.body.clone(), "e".into()))
+                Ok(self.body.clone())
             } else {
                 Err(save_relay::Error::NotFound(path.to_owned()))
             }
         }
-        fn put(&self, _: &str, _: &[u8], _: &Precondition) -> save_relay::Result<String> {
-            Ok("e".into())
-        }
-        fn list(&self, _: &str) -> save_relay::Result<Vec<RemoteEntry>> {
-            Ok(vec![])
-        }
-        fn delete(&self, _: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn mkcol(&self, _: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn copy(&self, _: &str, _: &str) -> save_relay::Result<()> {
-            Ok(())
-        }
-        fn move_to(&self, _: &str, _: &str) -> save_relay::Result<()> {
-            Ok(())
+        fn fetch(&self, path: &str, start: u64, len: u64) -> save_relay::Result<RangeAnswer> {
+            if !path.ends_with("data.bin") {
+                return Err(save_relay::Error::NotFound(path.to_owned()));
+            }
+            let size = self.body.len() as u64;
+            let end = start.saturating_add(len).min(size);
+            let body = self.body[start as usize..end as usize].to_vec();
+            let content_range = if body.is_empty() {
+                None
+            } else {
+                Some(format!("bytes {start}-{}/{size}", end.saturating_sub(1)))
+            };
+            Ok(RangeAnswer {
+                status: 206,
+                content_range,
+                content_encoding: None,
+                content_type: None,
+                identity: Some("rev".into()),
+                body,
+            })
         }
     }
 
@@ -661,23 +839,213 @@ fn remote_download_fetches_the_manifest_once() {
             sha256: sha,
         }],
     };
-    let remote = Arc::new(One {
+    let source = One {
         manifest: manifest.to_json().into_bytes(),
         body,
         manifest_gets: AtomicUsize::new(0),
-    });
+    };
     let tmp = TempDir::new().unwrap();
     let private = tmp.path().join("private");
     let dest = private.join(GAME_DIR);
     download_game_from_remote(
-        Arc::clone(&remote) as Arc<dyn Remote>,
+        &source,
         &private,
         &dest,
         1024 * 1024,
         "linux",
-        BUILD_ID,
+        &[BUILD_ID],
         ABI,
     )
     .unwrap();
-    assert_eq!(remote.manifest_gets.load(Ordering::SeqCst), 1);
+    assert_eq!(source.manifest_gets.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn remote_download_uses_bounded_ranges_and_never_reads_a_whole_payload() {
+    use acnh_core::relay::download_game_from_remote;
+    use save_relay::gamefiles::DEFAULT_CHUNK;
+
+    // One byte past a whole chunk, so the file can only arrive in several ranges.
+    let len = DEFAULT_CHUNK as usize + 123;
+    let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+    let source = counting_source(BUILD_ID, ABI, vec![("romfs.pak", payload.clone())]);
+
+    let tmp = TempDir::new().unwrap();
+    let private = tmp.path().join("private");
+    let dest = private.join(GAME_DIR);
+    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", &[BUILD_ID], ABI)
+        .unwrap();
+
+    let fetches = source.fetches();
+    assert!(
+        fetches.len() >= 2,
+        "expected several ranges, got {fetches:?}"
+    );
+    assert!(
+        fetches
+            .iter()
+            .all(|(path, _, len)| path.ends_with("romfs.pak") && (1..=DEFAULT_CHUNK).contains(len)),
+        "{fetches:?}"
+    );
+    // The manifest is read once and the payload is never read whole.
+    assert_eq!(
+        source.reads(),
+        vec!["acnh-universal-game/linux/manifest.json".to_owned()]
+    );
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), payload);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn remote_download_resumes_a_partial_payload_from_its_length() {
+    use acnh_core::relay::download_game_from_remote;
+
+    let payload: Vec<u8> = (0..1000).map(|i| (i % 253) as u8).collect();
+    let prefix = 321usize;
+    let source = counting_source(BUILD_ID, ABI, vec![("romfs.pak", payload.clone())]);
+
+    let tmp = TempDir::new().unwrap();
+    let private = tmp.path().join("private");
+    let partial = private.join(PARTIAL_DIR);
+    fs::create_dir_all(&partial).unwrap();
+    fs::write(partial.join("romfs.pak"), &payload[..prefix]).unwrap();
+
+    let dest = private.join(GAME_DIR);
+    download_game_from_remote(&source, &private, &dest, 1 << 30, "linux", &[BUILD_ID], ABI)
+        .unwrap();
+
+    let fetches = source.fetches();
+    assert_eq!(fetches.len(), 1, "{fetches:?}");
+    assert_eq!(fetches[0].0, "acnh-universal-game/linux/romfs.pak");
+    assert_eq!(
+        fetches[0].1, prefix as u64,
+        "the first payload fetch must continue at the existing length"
+    );
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), payload);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn relay_download_reads_the_manifest_once_on_the_non_dropbox_path() {
+    use acnh_core::relay::{download_game_from_relay, SaveRelay};
+    use save_relay::local::LocalStore;
+    use save_relay::platform::AppDirs;
+    use save_relay::remote::MemoryRemote;
+    use std::sync::Arc;
+
+    let entries = decoy_entries();
+    let source = counting_source(BUILD_ID, ABI, entries.clone());
+
+    let tmp = TempDir::new().unwrap();
+    let store_root = tmp.path().join("store");
+    let dirs = AppDirs {
+        config: store_root.join("config"),
+        data: store_root.join("data"),
+    };
+    fs::create_dir_all(&dirs.config).unwrap();
+    fs::create_dir_all(&dirs.data).unwrap();
+    let relay = SaveRelay::new(
+        Arc::new(MemoryRemote::new()),
+        LocalStore::new(dirs),
+        "device",
+    )
+    .with_game_source(Box::new(source.clone()));
+
+    let private = tmp.path().join("private");
+    let dest = private.join(GAME_DIR);
+    download_game_from_relay(&relay, &private, &dest, 1 << 30, "linux", &[BUILD_ID], ABI).unwrap();
+
+    assert_eq!(
+        source
+            .reads()
+            .iter()
+            .filter(|path| path.ends_with("manifest.json"))
+            .count(),
+        1,
+        "the manifest must be read exactly once: {:?}",
+        source.reads()
+    );
+    assert_eq!(fs::read(dest.join("romfs.pak")).unwrap(), entries[3].1);
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn remote_download_checks_the_callers_build_id_before_fetching_payload() {
+    use acnh_core::relay::download_game_from_remote;
+
+    let source = counting_source(BUILD_ID, ABI, decoy_entries());
+    let tmp = TempDir::new().unwrap();
+    let private = tmp.path().join("private");
+    let dest = private.join(GAME_DIR);
+
+    let err = download_game_from_remote(
+        &source,
+        &private,
+        &dest,
+        1 << 30,
+        "linux",
+        &["THE_APPS_BUILD"],
+        ABI,
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("THE_APPS_BUILD"), "{message}");
+    assert!(message.contains(BUILD_ID), "{message}");
+    assert_eq!(
+        source.reads(),
+        vec!["acnh-universal-game/linux/manifest.json".to_owned()],
+        "only the manifest may be read before the refusal"
+    );
+    assert!(
+        source.fetches().is_empty(),
+        "nothing past the manifest may be fetched: {:?}",
+        source.fetches()
+    );
+    assert!(!dest.exists());
+}
+
+fn manifest_for(build_id: &str, abi: &str) -> Manifest {
+    Manifest {
+        version: 1,
+        build_id: build_id.to_owned(),
+        nx_game_abi: abi.to_owned(),
+        files: Vec::new(),
+    }
+}
+
+#[test]
+fn the_app_accepts_each_supported_build_id_and_refuses_any_other() {
+    use acnh_core::appgame::{supported_build_ids, EXPECTED_NX_GAME_ABI};
+
+    let ids = supported_build_ids();
+    assert_eq!(ids.len(), acnh_core::version::ALL.len());
+    for id in &ids {
+        manifest_for(id, EXPECTED_NX_GAME_ABI)
+            .validate(&ids, EXPECTED_NX_GAME_ABI)
+            .unwrap_or_else(|e| panic!("{id} is supported but refused: {e}"));
+    }
+    let err = manifest_for("0123456789ABCDEF0123456789ABCDEF", EXPECTED_NX_GAME_ABI)
+        .validate(&ids, EXPECTED_NX_GAME_ABI)
+        .unwrap_err();
+    assert!(err.to_string().contains("build id mismatch"), "{err}");
+}
+
+#[test]
+fn the_app_refuses_a_manifest_with_another_abi_than_its_own() {
+    use acnh_core::appgame::{supported_build_ids, EXPECTED_NX_GAME_ABI};
+
+    let ids = supported_build_ids();
+    let err = manifest_for(ids[0], "deadbeef0000")
+        .validate(&ids, EXPECTED_NX_GAME_ABI)
+        .unwrap_err();
+    assert!(err.to_string().contains("NX_GAME_ABI mismatch"), "{err}");
+}
+
+#[test]
+fn the_embedded_abi_equals_what_prepare_computes_for_this_tree() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let computed = acnh_core::prepare::nx_game_abi(&root);
+    assert_ne!(computed, "unknown", "the runtime headers must be readable");
+    assert_eq!(acnh_core::appgame::EXPECTED_NX_GAME_ABI, computed);
 }

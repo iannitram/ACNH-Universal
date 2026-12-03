@@ -698,6 +698,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caseless"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1028,6 +1037,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "craft-atomic"
+version = "0.1.0"
+source = "git+https://github.com/iannitram/craft-libs?rev=72ae8f3640bc605f489a5eb46bcc0f4aa9dc649c#72ae8f3640bc605f489a5eb46bcc0f4aa9dc649c"
+dependencies = [
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -4398,16 +4415,20 @@ dependencies = [
 
 [[package]]
 name = "save-relay"
-version = "1.0.0-rc.1"
-source = "git+https://github.com/iannitram/save-relay?rev=132b9e57c7a46c596aacbd3d0a56a2579d89b9bc#132b9e57c7a46c596aacbd3d0a56a2579d89b9bc"
+version = "1.0.0-rc.3"
+source = "git+https://github.com/iannitram/save-relay?rev=1bb84b888f43c531afe3181b0888098979df71cb#1bb84b888f43c531afe3181b0888098979df71cb"
 dependencies = [
+ "caseless",
+ "craft-atomic",
  "getrandom 0.2.17",
  "keyring",
  "quick-xml 0.32.0",
+ "rustix 1.1.6",
  "serde",
  "serde-saphyr",
  "serde_json",
  "sha2 0.10.9",
+ "unicode-normalization",
  "ureq",
  "windows-sys 0.61.2",
 ]
@@ -5440,6 +5461,15 @@ name = "unicode-linebreak"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-script"
