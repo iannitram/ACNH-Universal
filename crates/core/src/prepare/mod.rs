@@ -2,9 +2,8 @@
 //! a hub. The Rust replacement of upstream's `tools/setup_acnh.py` and the scripts it ran
 //! (`acnh_version.py`, `nso2bin.py`, `pack_romfs.py`, `pack_spirv.py`, `extract_shaders.py`,
 //! `sarc_endian.py`, `msg_rewrap.py`, `make_button_font.py`, `make_button_glyphs.py`), stage by
-//! stage (`recipe::Stage`), each skipped when its output is already there. Every stage except
-//! `Stage::Recompile` (`python3 -m recomp` until #49) runs in Rust, bar the shader scripts of
-//! `tools/maxwell` (`shaders.rs`).
+//! stage (`recipe::Stage`), each skipped when its output is already there. Every stage runs in
+//! Rust, including the shaders (`shaders.rs`).
 //!
 //! Everything a prepare writes is made from my game folder: it stays in `out` on the hub, and
 //! reaches my other devices only through the hub, over the home network (M11, M14).

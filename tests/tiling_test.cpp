@@ -5,7 +5,7 @@
 //       compares the fast GOB copies with a byte-by-byte reference (the GOB address formula applied to every byte)
 //       over many sizes, block sizes, block heights and depths, then times a 1920x1080 RGBA8 level.
 //   tiling_test <name.tiled.bin> <name.txt> <outdir>
-//       untiles a texture extracted by `tools/maxwell/bntx.py --extract` (name.txt: width height layers levels
+//       untiles an extracted texture (name.txt: width height layers levels
 //       block_w block_h bytes_per_block block_height_gobs format, then the file's mip offsets), checks the mip
 //       offsets against block_linear_layout(), and writes <outdir>/<name>.linear.bin (all levels, level-major) and
 //       <outdir>/<name>.levels.txt (per level: offset layer_size width height width_blocks height_blocks) for
