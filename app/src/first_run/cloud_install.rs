@@ -1,9 +1,17 @@
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::runner::{os_slug, sync_island};
 use crate::vm::first_run::Event;
-use acnh_core::platform::{AppDirs, Os};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use acnh_core::platform::AppDirs;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use acnh_core::platform::Os;
+use std::path::Path;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU8;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::Arc;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
