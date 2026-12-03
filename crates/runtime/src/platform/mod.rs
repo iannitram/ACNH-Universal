@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(s.ready, 2);
         assert_eq!(s.outcome, 4);
         assert_eq!(s.last_unix, 1_700_000_000);
-        assert_eq!(s.service[0] as u8, b'N');
+        assert_eq!(s.service[0].to_ne_bytes()[0], b'N');
         assert!(s.can_set_up);
 
         // Setup is offered only for StartedOff with Not now remembered.
@@ -559,7 +559,7 @@ mod tests {
         let long = "x".repeat(200);
         let s = save_sync_status_from(true, 0, 0, 0, &long, false);
         assert_eq!(s.service[63], 0);
-        assert_eq!(s.service[62] as u8, b'x');
+        assert_eq!(s.service[62].to_ne_bytes()[0], b'x');
     }
 
     #[test]
