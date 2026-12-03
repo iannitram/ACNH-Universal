@@ -51,12 +51,21 @@ fn android_delivery_builds_from_the_prepared_folder_and_lands_where_the_app_down
     assert_eq!(out, delivery);
     // The Android build makes its own game library: the host player's stage is not run.
     assert!(!seen.is_empty() && !seen.contains(&Stage::Build));
-    // The script gets the folders Prepare made, not the checkout's own.
+    // The script gets NX_VPX_DIR and the folders Prepare made, not the checkout's own.
     let script = fake
         .args
         .iter()
-        .find(|a| a.first().is_some_and(|x| x == "tools/build_android.sh"))
+        .find(|a| {
+            without_env(a)
+                .first()
+                .is_some_and(|x| x == "tools/build_android.sh")
+        })
         .expect("tools/build_android.sh ran");
+    assert_eq!(script[0], "env");
+    assert_eq!(
+        script[1],
+        format!("NX_VPX_DIR={}", req.out.join("vpx-android").display())
+    );
     let after = |flag: &str| {
         let i = script.iter().position(|a| a == flag).unwrap();
         PathBuf::from(&script[i + 1])
@@ -72,6 +81,7 @@ fn android_delivery_builds_from_the_prepared_folder_and_lands_where_the_app_down
     let abi = acnh_core::prepare::nx_game_abi(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     assert_eq!(manifest.nx_game_abi, abi);
     let paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+    assert!(paths.contains(&"acnh.apk"));
     assert!(paths.contains(&"analysis/main.bin"));
     assert!(paths.contains(&"libacnh_game.so"));
     assert!(paths.contains(&"romfs.pak"));
@@ -94,6 +104,7 @@ fn android_delivery_never_stages_a_library_it_did_not_build() {
     let apk = req.out.join("apk-android");
     std::fs::create_dir_all(&apk).unwrap();
     std::fs::write(apk.join("libacnh_game.so"), b"stale-elf").unwrap();
+    std::fs::write(apk.join("acnh.apk"), b"stale-apk").unwrap();
     std::fs::write(req.out.join("libacnh_game.so"), b"stale-elf").unwrap();
     // The script runs but makes no library (the game target is not in the build).
     let mut fake = android_fake();
@@ -110,10 +121,9 @@ fn android_delivery_never_stages_a_library_it_did_not_build() {
         matches!(&error, Error::Build(m) if m.contains("libacnh_game.so was not built")),
         "{error:?}"
     );
-    assert!(fake
-        .args
-        .iter()
-        .any(|a| a.first().is_some_and(|x| x == "tools/build_android.sh")));
+    assert!(fake.args.iter().any(|a| without_env(a)
+        .first()
+        .is_some_and(|x| x == "tools/build_android.sh")));
     assert!(!delivery.exists());
 }
 
@@ -142,9 +152,9 @@ fn android_refuses_a_prepared_folder_without_a_build_id_before_any_script() {
             "{error:?}"
         );
         assert!(
-            fake.args
-                .iter()
-                .all(|a| a.first().is_none_or(|x| x != "tools/build_android.sh")),
+            fake.args.iter().all(|a| without_env(a)
+                .first()
+                .is_none_or(|x| x != "tools/build_android.sh")),
             "{ini:?}"
         );
         assert!(!delivery.exists());
@@ -168,10 +178,9 @@ fn android_refuses_when_the_runtime_headers_are_missing_before_any_script() {
         matches!(&error, Error::Build(m) if m.contains("ABI of the Android game folder is unknown")),
         "{error:?}"
     );
-    assert!(fake
-        .args
-        .iter()
-        .all(|a| a.first().is_none_or(|x| x != "tools/build_android.sh")));
+    assert!(fake.args.iter().all(|a| without_env(a)
+        .first()
+        .is_none_or(|x| x != "tools/build_android.sh")));
     assert!(!delivery.exists());
 }
 
@@ -230,4 +239,102 @@ fn android_delivery_rebuilds_a_truncated_pack_whose_key_record_is_missing() {
     std::fs::write(&pak, &whole[..whole.len() / 2]).unwrap();
     run(&req);
     assert_eq!(std::fs::read(&pak).unwrap(), whole);
+}
+
+#[cfg(unix)]
+struct StagesFaked(ProcessRunner);
+
+#[cfg(unix)]
+impl ScriptRunner for StagesFaked {
+    fn run(&mut self, stage: Stage, args: &[String]) -> Result<(), Vec<String>> {
+        self.0.run(stage, args)
+    }
+
+    fn tools(&mut self, _req: &Request) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn game(&mut self, _req: &Request) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn version(&mut self, _req: &Request) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn recompile(&mut self, _req: &Request) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn shaders(&mut self, _req: &Request) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn fonts(&mut self, _req: &Request) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn build(&mut self, _req: &Request) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn root(&self) -> PathBuf {
+        self.0.root()
+    }
+
+    fn finish(&mut self) -> Result<(), Vec<String>> {
+        self.0.finish()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn android_stub_script_receives_nx_vpx_dir_and_delivers_apk_with_manifest_hash() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (req, delivery, tmp) = android_request("android-stub-script");
+    let root = tmp.path().join("src");
+    let headers = root.join("runtime/include/nx");
+    std::fs::create_dir_all(&headers).unwrap();
+    for h in ["cpu.h", "module.h", "runtime.h"] {
+        std::fs::write(headers.join(h), h.as_bytes()).unwrap();
+    }
+    let tools = root.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let env_log = tmp.path().join("nx_vpx_dir.txt");
+    let script_path = tools.join("build_android.sh");
+    std::fs::write(
+        &script_path,
+        format!(
+            "#!/bin/sh\nset -eu\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    --out) out=$2; shift 2 ;;\n    *) shift ;;\n  esac\ndone\nprintf '%s\\n' \"${{NX_VPX_DIR:-}}\" > '{}'\nmkdir -p \"$out\"\nprintf 'fake lib' > \"$out/libacnh_game.so\"\nprintf 'fake apk' > \"$out/acnh.apk\"\n",
+            env_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut runner = StagesFaked(ProcessRunner::new(root, 0));
+    let out = prepare_with(&req, Hub::StrixHalo, &mut runner, tmp.path(), &mut |_| {}).unwrap();
+    assert_eq!(out, delivery);
+
+    let recorded_vpx = std::fs::read_to_string(&env_log).unwrap();
+    assert_eq!(
+        recorded_vpx.trim_end_matches('\n'),
+        req.out.join("vpx-android").display().to_string()
+    );
+
+    let delivered_apk = delivery.join("acnh.apk");
+    assert_eq!(std::fs::read(&delivered_apk).unwrap(), b"fake apk");
+    let manifest_bytes = std::fs::read(delivery.join("manifest.json")).unwrap();
+    let manifest = acnh_core::appgame::Manifest::from_json(&manifest_bytes).unwrap();
+    let apk_entry = manifest
+        .files
+        .iter()
+        .find(|f| f.path == "acnh.apk")
+        .expect("acnh.apk is in manifest.json");
+    assert_eq!(apk_entry.size, b"fake apk".len() as u64);
+    assert_eq!(
+        apk_entry.sha256,
+        acnh_core::appgame::sha256_file(&delivered_apk).unwrap()
+    );
 }
