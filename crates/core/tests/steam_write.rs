@@ -215,9 +215,11 @@ mod running {
         let dir = tempfile::tempdir().unwrap();
         if let Some(script) = script {
             let pgrep = dir.path().join("pgrep");
-            // Write a fresh file and rename it into place, so another thread's concurrent
-            // fork cannot still hold a write descriptor for `pgrep` when it is exec'd
-            // (which makes the spawn fail with ETXTBSY, "Text file busy").
+            // Write the script under a temporary name, sync and close it, then rename it into
+            // place, so the file is complete before it is exec'd. This does not stop a
+            // concurrent fork from briefly holding a write descriptor on the same inode (which
+            // makes the spawn fail with ETXTBSY, "Text file busy"); `steam_running_on` retries
+            // that case.
             let tmp = dir.path().join("pgrep.tmp");
             let mut file = std::fs::File::create(&tmp).unwrap();
             file.write_all(script.as_bytes()).unwrap();
