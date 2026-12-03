@@ -2,7 +2,10 @@
 // image and archive here is built up from made-up headers, offsets and tiny fake shader bytes. No
 // game file is used. The expected outputs are recorded once from
 // `python tools/maxwell/exefs_shaders.py` and `python tools/maxwell/model_shaders.py`; the normal
-// tests compare the Rust output to those files byte for byte.
+// tests compare the Rust output to those files byte for byte. The recorded blocks are kept as
+// `<output name>.hex` (lowercase hex, 64 characters per line, LF) because the game-data guard
+// (M14) refuses binary files whatever their name; the test decodes them. `manifest.tsv` is text
+// and is kept as it is.
 use acnh_core::maxwell::{exefs, model};
 use sha1::{Digest, Sha1};
 use std::fs;
@@ -272,8 +275,49 @@ fn files_in(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The file names the Rust extract must write for a recorded directory. The repository's
+/// game-data guard (SPEC.md M14) refuses binary files, so each recorded block is kept as
+/// `<output name>.hex`; `manifest.tsv` is text and is kept as it is. Anything else in a recorded
+/// directory is a mistake.
+fn expected_output_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = files_in(dir)
+        .into_iter()
+        .map(|file| match file.strip_suffix(".hex") {
+            Some(output) => output.to_string(),
+            None if file == "manifest.tsv" => file,
+            None => panic!(
+                "{} holds a recorded file not named *.hex: {file}",
+                dir.display()
+            ),
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Decodes a recorded `.hex` file back to the exact bytes it stands for.
+fn decode_hex(path: &Path) -> Vec<u8> {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    assert!(
+        digits.len().is_multiple_of(2),
+        "{}: odd number of hex digits",
+        path.display()
+    );
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        _ => panic!("{}: not lowercase hex: {:?}", path.display(), b as char),
+    };
+    digits
+        .chunks(2)
+        .map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1]))
+        .collect()
+}
+
 fn compare_dirs(got: &Path, want: &Path) {
-    let want_files = files_in(want);
+    let want_files = expected_output_names(want);
     let got_files = files_in(got);
     assert_eq!(
         got_files,
@@ -283,9 +327,9 @@ fn compare_dirs(got: &Path, want: &Path) {
         want.display()
     );
     for file in want_files {
-        let want_bytes = fs::read(want.join(&file)).unwrap();
         let got_bytes = fs::read(got.join(&file)).unwrap();
         if file == "manifest.tsv" {
+            let want_bytes = fs::read(want.join(&file)).unwrap();
             assert_eq!(
                 to_lf(got_bytes),
                 to_lf(want_bytes),
@@ -293,7 +337,15 @@ fn compare_dirs(got: &Path, want: &Path) {
                 got.display()
             );
         } else {
-            assert_eq!(got_bytes, want_bytes, "{}: {file} differs", got.display());
+            let hex_path = want.join(format!("{file}.hex"));
+            let want_bytes = decode_hex(&hex_path);
+            assert_eq!(
+                got_bytes,
+                want_bytes,
+                "{}: {file} differs from {}",
+                got.display(),
+                hex_path.display()
+            );
         }
     }
 }
@@ -314,7 +366,7 @@ fn exefs_matches_the_recorded_python_output_and_skips_the_known_block() {
 
     let outcome =
         exefs::extract_in(&repo, &main, &out).unwrap_or_else(|error| panic!("exefs: {error}"));
-    compare_dirs(&out, &fixture_dir().join("exefs"));
+    compare_dirs(&out, &fixture_dir().join("exefs_blocks"));
     assert_eq!(outcome.written, 2, "the known block was not skipped");
     assert!(
         !out.join(format!("code_{}.bin", hashes[1])).exists(),
