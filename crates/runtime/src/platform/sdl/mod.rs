@@ -14,6 +14,7 @@ use std::thread::ThreadId;
 use crate::sync::LockExt;
 
 mod event_loop;
+mod input;
 mod pick;
 /// cbindgen:ignore
 mod sys;
