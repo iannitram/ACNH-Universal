@@ -174,15 +174,19 @@ float dynamic_render_scale();
 // The settings' defaults that differ on phones: there the 3D picture's rows follow the GPU ("auto", above) and FSR
 // brings it to the screen's size.
 #if defined(__ANDROID__)
+inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "auto";
 inline constexpr const char* kDefaultUpscaler = "fsr";
 inline constexpr const char* kDefaultAspect = "auto";  // the whole phone screen (20:9 ...), no side bars
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
+inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "native";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "auto";  // iPad / iPhone screen's own shape
 #else
-inline constexpr const char* kDefaultResolution = "native";
+inline constexpr bool kComputer = true;
+// Computers render at 1080 rows unless config.ini or a preset chooses another resolution (#669).
+inline constexpr const char* kDefaultResolution = "1080";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "16:9";
 #endif

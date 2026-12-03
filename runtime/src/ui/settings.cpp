@@ -1175,8 +1175,8 @@ void page_video() {
               w);
     });
     row("video.framerate", PER_DEVICE("video.framerate.desc"), [&](float w) {
-        // No choice yet: 60 with SpeedFix on, else 30, as config_apply applies.
-        const std::string speedfix = config_get("mods.speedfix", "0");
+        // No choice yet: 60 with SpeedFix on (the computer default), else 30, as config_apply applies.
+        const std::string speedfix = config_get("mods.speedfix", plat::kComputer ? "1" : "0");
         const bool speedfix_on = speedfix == "1" || speedfix == "on" || speedfix == "true";
         choice("video.frame_rate", config_get("video.frame_rate", speedfix_on ? "60" : "30"),
                {{"30", console("video.framerate.30")}, {"60", tr("video.framerate.60")}}, w, [&](const std::string& v) {

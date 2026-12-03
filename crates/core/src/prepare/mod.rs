@@ -53,11 +53,28 @@ pub use tools::*;
 /// The file a packaged source holds at its root: the commit the tree was cut from.
 const SOURCE_FILE: &str = "SOURCE";
 
-/// Fan mod choices, off on a fresh install.
+/// Fan mod choices: pt-BR is off on a fresh install; SpeedFix is on by default on computers
+/// (Linux, Windows, macOS) and off on Android and iOS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FanMods {
     pub ptbr: bool,
     pub speedfix: bool,
+}
+
+impl FanMods {
+    /// The choices `config` gives `target`: pt-BR stays opt-in everywhere; SpeedFix is on by
+    /// default on a computer unless `mods.speedfix` says otherwise, and off by default on
+    /// Android and iOS.
+    pub fn for_target(config: &Config, target: Os) -> FanMods {
+        let speedfix = match config.get("mods.speedfix") {
+            Some(value) => matches!(value, "1" | "true" | "on"),
+            None => target.is_computer(),
+        };
+        FanMods {
+            ptbr: config.enabled("mods.ptbr"),
+            speedfix,
+        }
+    }
 }
 
 /// What a prepare is asked to do.
@@ -520,6 +537,40 @@ mod tests {
             fan_mods: FanMods::default(),
             delivery: None,
             install: None,
+        }
+    }
+
+    #[test]
+    fn fan_mods_default_to_speedfix_on_computers_only() {
+        for target in [Os::Linux, Os::Windows, Os::Mac] {
+            let mods = FanMods::for_target(&Config::default(), target);
+            assert!(!mods.ptbr, "{target:?}: pt-BR stays opt-in");
+            assert!(
+                mods.speedfix,
+                "{target:?}: a computer's SpeedFix is on by default"
+            );
+        }
+        for target in [Os::Android, Os::Ios] {
+            let mods = FanMods::for_target(&Config::default(), target);
+            assert!(!mods.ptbr);
+            assert!(!mods.speedfix, "{target:?} keeps the SpeedFix off");
+        }
+    }
+
+    #[test]
+    fn explicit_fan_mod_settings_win_over_the_target_default() {
+        let mut config = Config::default();
+        config.set("mods.ptbr", "1");
+        config.set("mods.speedfix", "0");
+        for target in [Os::Linux, Os::Windows, Os::Mac, Os::Android, Os::Ios] {
+            let mods = FanMods::for_target(&config, target);
+            assert!(mods.ptbr);
+            assert!(!mods.speedfix, "{target:?}: the explicit off wins");
+        }
+        config.set("mods.speedfix", "on");
+        for target in [Os::Android, Os::Ios] {
+            let mods = FanMods::for_target(&config, target);
+            assert!(mods.speedfix, "{target:?}: an explicit on wins");
         }
     }
 

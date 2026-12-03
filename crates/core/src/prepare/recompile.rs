@@ -86,7 +86,8 @@ pub(super) fn prepared_gen(
     }
 }
 
-pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()> {
+pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
     let ver_ini = std::fs::read_to_string(req.out.join("version.ini"))
         .ok()
         .and_then(|s| Config::parse(&s).ok())
@@ -121,14 +122,18 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
         } else {
             None
         };
-        let variant = speedfix_args(
+        let (variant, warning) = speedfix_args(
             req.fan_mods.speedfix,
             module,
             &version,
             &game_src,
+            root,
             &req.out,
             false,
-        )?;
+        );
+        if let Some(warning) = warning {
+            warnings.push(warning);
+        }
         let pch = variant.get(1).cloned();
         h.extend(variant);
         let profile = if h.is_empty() {
@@ -183,7 +188,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
         }
         crate::platform::atomic_write(&prof_file, format!("{profile}\n").as_bytes())?;
     }
-    Ok(())
+    Ok(warnings)
 }
 
 #[cfg(test)]

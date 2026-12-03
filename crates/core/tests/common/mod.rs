@@ -6,9 +6,9 @@ pub use acnh_core::error::Error;
 pub use acnh_core::gamefolder::GameFolder;
 pub use acnh_core::platform::{AppDirs, Os, Vars};
 pub use acnh_core::prepare::{
-    delivery_folder, delivery_subfolder, install_mod_archive, install_mods, player_hash,
-    prepare_installed, prepare_with, recomp_hash, recomp_hash_with, rust_version, speedfix_args,
-    speedfix_patch, toolchain_with, Missing, ProcessRunner, Request, ScriptRunner,
+    delivery_folder, delivery_subfolder, find_speedfix_patch, install_mod_archive, install_mods,
+    player_hash, prepare_installed, prepare_with, recomp_hash, recomp_hash_with, rust_version,
+    speedfix_args, toolchain_with, Missing, ProcessRunner, Request, ScriptRunner,
 };
 pub use acnh_core::recipe::{Hub, Stage, STAGES};
 pub use acnh_core::version::Version;

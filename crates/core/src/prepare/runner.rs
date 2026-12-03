@@ -33,7 +33,10 @@ pub trait ScriptRunner {
 
     /// The Rust recompile stage. The default runs it (`rust_recompile`).
     fn recompile(&mut self, req: &Request) -> Result<()> {
-        rust_recompile(req, &self.root(), 0)
+        for warning in rust_recompile(req, &self.root(), 0)? {
+            self.warn(&warning);
+        }
+        Ok(())
     }
 
     /// Wait for any first-pass setup child before shaders inspect its output.
@@ -331,7 +334,10 @@ impl ScriptRunner for ProcessRunner {
     }
 
     fn recompile(&mut self, req: &Request) -> Result<()> {
-        rust_recompile(req, &self.root, self.jobs)
+        for warning in rust_recompile(req, &self.root, self.jobs)? {
+            self.warn(&warning);
+        }
+        Ok(())
     }
 
     fn build(&mut self, req: &Request) -> Result<()> {

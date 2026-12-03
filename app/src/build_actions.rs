@@ -147,10 +147,7 @@ impl BuildActions {
             target,
             jobs: 0,
             source: None,
-            fan_mods: prepare::FanMods {
-                ptbr: config.enabled("mods.ptbr"),
-                speedfix: config.enabled("mods.speedfix"),
-            },
+            fan_mods: prepare::FanMods::for_target(config, target),
             delivery: prepare::delivery_subfolder(target)
                 .filter(|_| self.os == Os::Mac)
                 .map(|subfolder| prepare::delivery_folder(launcher, home, subfolder)),

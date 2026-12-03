@@ -189,45 +189,74 @@ fn a_packaged_source_from_another_commit_is_refused() {
 }
 
 #[test]
-fn speedfix_patch_selection_preserves_sources_and_rejects_old_output_after_game_change() {
+fn speedfix_patch_prefers_the_game_folder_and_falls_back_to_the_cache() {
     let dir = std::env::temp_dir().join(format!("acnh-speedfix-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let game = dir.join("game");
     let out = dir.join("out");
+    let root = dir.join("root");
     std::fs::create_dir_all(&game).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     let old = out.join("speedfix_main.pchtxt");
     std::fs::write(&old, "synthetic old patch").unwrap();
     assert_eq!(
-        speedfix_patch(&game, &out, "3.0.3", false),
+        find_speedfix_patch(&game, &root, &out, "3.0.3", false),
         Some(old.clone())
     );
-    assert_eq!(speedfix_patch(&game, &out, "3.0.3", true), None);
+    assert_eq!(find_speedfix_patch(&game, &root, &out, "3.0.3", true), None);
+    let cached = root.join("private/mods_cache/speedfix_main.pchtxt");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, "synthetic cached patch").unwrap();
+    assert_eq!(
+        find_speedfix_patch(&game, &root, &out, "3.0.3", true),
+        Some(cached.clone())
+    );
     let patch302 = game.join("speedfix_main_302.pchtxt");
     std::fs::write(&patch302, "synthetic patch").unwrap();
     assert_eq!(
-        speedfix_patch(&game, &out, "3.0.2", true),
+        find_speedfix_patch(&game, &root, &out, "3.0.2", true),
         Some(patch302.clone())
     );
-    assert!(old.is_file() && patch302.is_file());
+    assert!(old.is_file() && cached.is_file() && patch302.is_file());
     assert_eq!(
-        speedfix_args(false, "main", "3.0.2", &game, &out, true).unwrap(),
-        Vec::<String>::new()
+        speedfix_args(false, "main", "3.0.2", &game, &root, &out, true),
+        (Vec::<String>::new(), None)
     );
     assert_eq!(
-        speedfix_args(true, "main", "3.0.2", &game, &out, true).unwrap(),
-        vec!["--variant".to_owned(), patch302.display().to_string()]
+        speedfix_args(true, "main", "3.0.2", &game, &root, &out, true),
+        (
+            vec!["--variant".to_owned(), patch302.display().to_string()],
+            None
+        )
     );
     for version in ["1.0.0", "2.0.7"] {
         assert_eq!(
-            speedfix_args(true, "main", version, &game, &out, true).unwrap(),
-            Vec::<String>::new()
+            speedfix_args(true, "main", version, &game, &root, &out, true),
+            (Vec::<String>::new(), None)
         );
     }
     assert_eq!(
-        speedfix_args(true, "sdk", "3.0.2", &game, &out, true).unwrap(),
-        Vec::<String>::new()
+        speedfix_args(true, "sdk", "3.0.2", &game, &root, &out, true),
+        (Vec::<String>::new(), None)
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_speedfix_patch_warns_and_builds_without_it() {
+    let dir = std::env::temp_dir().join(format!("acnh-speedfix-missing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let game = dir.join("game");
+    let out = dir.join("out");
+    let root = dir.join("root");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+
+    let (args, warning) = speedfix_args(true, "main", "3.0.3", &game, &root, &out, true);
+    assert!(args.is_empty());
+    let warning = warning.expect("SpeedFix on without a patch says so");
+    assert!(warning.contains("no speedfix_main.pchtxt"), "{warning}");
+    assert!(warning.contains("30 fps"), "{warning}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

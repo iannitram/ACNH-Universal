@@ -4,12 +4,14 @@
 //! assembles the player, packs the contained folder and remembers the game folder.
 
 use super::{
-    app_out_dir_for, assemble, delivery_folder, delivery_subfolder, pack_folder, FanMods, Request,
+    app_out_dir_for, assemble, bundle_mods_optional, bundled_mods_folder, delivery_folder,
+    delivery_subfolder, pack_folder, FanMods, ProcessRunner, Request,
 };
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::gamefolder::GameFolder;
 use crate::platform::{AppDirs, Os};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The settings file at `path`; a missing file is empty settings.
@@ -42,15 +44,37 @@ pub fn local_request(
         target,
         jobs: 0,
         source: None,
-        fan_mods: FanMods {
-            ptbr: config.enabled("mods.ptbr"),
-            speedfix: config.enabled("mods.speedfix"),
-        },
+        fan_mods: FanMods::for_target(&config, target),
         delivery: delivery_subfolder(target)
             .filter(|_| deliver)
             .map(|subfolder| delivery_folder(&launcher, home, subfolder)),
         install: (target == Os::Mac).then(|| dirs.install()),
     })
+}
+
+/// Puts the bundled mods (`tools/bundle_mods.sh`) beside the player in the install folder, so
+/// the runtime finds `<install>/mods/bundle.txt` and copies the SpeedFix's files into the data
+/// root. They are optional: offline, the install goes without them and the runtime's fallback
+/// log says why 60 runs at 30.
+fn install_bundled_mods(out: &Path, install: &Path) -> Result<()> {
+    let (dest, mods, cache) = bundled_mods_folder(out);
+    let mut runner = ProcessRunner::new(super::repo_root(), 0);
+    let Some(bundle) = bundle_mods_optional(&mut runner, &dest, &cache, &mods) else {
+        return Ok(());
+    };
+    fs::create_dir_all(install)?;
+    let staging = install.join(".mods-new");
+    let _ = fs::remove_dir_all(&staging);
+    crate::fsutil::copy_tree_following_links(&bundle, &staging)?;
+    let target = install.join("mods");
+    let old = install.join(".mods-old");
+    let _ = fs::remove_dir_all(&old);
+    if target.exists() {
+        fs::rename(&target, &old)?;
+    }
+    fs::rename(&staging, &target)?;
+    let _ = fs::remove_dir_all(&old);
+    Ok(())
 }
 
 /// What follows a prepare that made `out` for `target`: the bare player becomes a
@@ -69,6 +93,7 @@ pub fn finish_local_build(
     }
     let player = assemble(target, &out.join("build"), &dirs.install())?;
     if target == Os::current() && matches!(target, Os::Linux | Os::Windows) {
+        install_bundled_mods(out, &dirs.install())?;
         let local_data = dirs.data.parent().unwrap_or(&dirs.data);
         let app_dir = app_out_dir_for(target, launcher, local_data, home);
         pack_folder(&std::env::current_exe()?, &dirs.install(), out, &app_dir)?;
@@ -143,7 +168,7 @@ mod tests {
         let request = local_request(&dirs, &home, game(), Os::Linux, out.clone(), true).unwrap();
         assert_eq!(request.out, out);
         assert!(request.fan_mods.ptbr);
-        assert!(!request.fan_mods.speedfix);
+        assert!(request.fan_mods.speedfix);
         assert_eq!(request.delivery, None);
         assert_eq!(request.install, None);
         let apple = local_request(&dirs, &home, game(), Os::Ios, out.clone(), true).unwrap();

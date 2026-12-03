@@ -146,9 +146,12 @@ pub fn install_mods(
     Ok(warnings)
 }
 
-/// Finds a player-supplied SpeedFix patch without using a stale output patch after a game change.
-pub fn speedfix_patch(
+/// Finds a player-supplied SpeedFix patch without using a stale output patch after a game
+/// change. The order is the game folder, `<game>/exefs/`, `<root>/private/mods_cache/` (the
+/// same name), then the output folder's copy as before. A later download location goes here.
+pub fn find_speedfix_patch(
     game: &Path,
+    root: &Path,
     output: &Path,
     version: &str,
     source_changed: bool,
@@ -163,6 +166,7 @@ pub fn speedfix_patch(
         candidates.push(game.join(patch_name));
         candidates.push(game.join("exefs").join(patch_name));
     }
+    candidates.push(root.join("private/mods_cache").join(patch_name));
     let output_patch = output.join("speedfix_main.pchtxt");
     let stale_marker = output.join(".speedfix-old-patch");
     let stale = std::fs::metadata(&output_patch)
@@ -185,22 +189,35 @@ pub fn speedfix_patch(
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Returns `["--variant", <patch>]` when SpeedFix is enabled for `main` on 3.0.2 or 3.0.3.
+/// The `["--variant", <patch>]` arguments when SpeedFix is enabled for `main` on 3.0.2 or
+/// 3.0.3, and the warning when it is on but no patch is found. A missing patch no longer
+/// fails the prepare: it builds without the SpeedFix and the game runs at 30.
 pub fn speedfix_args(
     enabled: bool,
     module: &str,
     version: &str,
     game: &Path,
+    root: &Path,
     output: &Path,
     source_changed: bool,
-) -> Result<Vec<String>> {
+) -> (Vec<String>, Option<String>) {
     if !enabled || module != "main" || !matches!(version, "3.0.2" | "3.0.3") {
-        return Ok(Vec::new());
+        return (Vec::new(), None);
     }
-    let patch = speedfix_patch(game, output, version, source_changed).ok_or_else(|| {
-        Error::Build("SpeedFix is enabled but no patch for this game version was found".into())
-    })?;
-    Ok(vec!["--variant".to_owned(), patch.display().to_string()])
+    match find_speedfix_patch(game, root, output, version, source_changed) {
+        Some(patch) => (
+            vec!["--variant".to_owned(), patch.display().to_string()],
+            None,
+        ),
+        None => (
+            Vec::new(),
+            Some(
+                "SpeedFix is on but no speedfix_main.pchtxt was found (game folder, \
+                 private/mods_cache): building without it, the game will run at 30 fps"
+                    .to_owned(),
+            ),
+        ),
+    }
 }
 
 /// Happy Home Paradise's add-on index (`01006F80023273E8`): the game mounts it as `DLC01:`
