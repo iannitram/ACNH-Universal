@@ -20,6 +20,8 @@
 #include <nx/game.h>
 
 #include "brand.h"
+#include "nfp_host.h"
+#include "ui/amiibo_importer.h"
 #include "ui/ui.h"
 
 #ifndef NX_VERSION_STRING
@@ -451,6 +453,66 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
 bool sdl_start() { return acnh_platform_sdl_start(); }
 [[noreturn]] void sdl_main_loop() { acnh_platform_sdl_main_loop(); }
 void* sdl_native_window() { return acnh_platform_sdl_native_window(); }
+
+// ---- the settings screen and nfp hooks the Rust input sample uses -------------------------------
+
+extern "C" uint64_t acnh_platform_input_ui_key_buttons(int key) { return nx::ui::ui_key_buttons(key); }
+extern "C" bool acnh_platform_input_ui_text_field() { return nx::ui::ui_text_field(); }
+extern "C" bool acnh_platform_input_ui_visible() { return nx::ui::ui_visible(); }
+extern "C" bool acnh_platform_input_ui_pad(uint64_t buttons, int32_t lx, int32_t ly, uint64_t own_keys) {
+    return nx::ui::ui_pad(buttons, lx, ly, own_keys);
+}
+extern "C" uint64_t acnh_platform_input_ui_filter_game_buttons(uint64_t buttons, bool captured) {
+    return nx::ui::ui_filter_game_buttons(buttons, captured);
+}
+extern "C" void acnh_platform_input_amiibo_poll() { nx::ui::amiibo_importer_poll(); }
+extern "C" void acnh_platform_input_nfp_poll() { nx::nfp_host::poll(); }
+
+// ---- the pad, rumble and controller names the HLE and the settings screen read ------------------
+
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+static std::string input_controller_name() {
+    std::array<char, 512> buf{};
+    const size_t n = acnh_platform_input_controller_name(buf.data(), buf.size());
+    if (n < buf.size()) return std::string(buf.data(), n);
+    std::string out(n + 1, '\0');
+    acnh_platform_input_controller_name(out.data(), out.size());
+    out.resize(n);
+    return out;
+}
+
+static std::string input_controller_kind() {
+    std::array<char, 512> buf{};
+    const size_t n = acnh_platform_input_controller_kind(buf.data(), buf.size());
+    if (n < buf.size()) return std::string(buf.data(), n);
+    std::string out(n + 1, '\0');
+    acnh_platform_input_controller_kind(out.data(), out.size());
+    out.resize(n);
+    return out;
+}
+
+void read_pad(PadState& p) {
+    AcnhPadState a{};
+    std::memcpy(&a, &p, sizeof a);
+    acnh_platform_input_read_pad(&a);
+    std::memcpy(&p, &a, sizeof p);
+}
+
+bool read_player_pad(int index, PadState& p) {
+    AcnhPadState a{};
+    std::memcpy(&a, &p, sizeof a);
+    if (!acnh_platform_input_read_player_pad(index, &a)) return false;
+    std::memcpy(&p, &a, sizeof p);
+    return true;
+}
+
+void rumble(float low_freq, float high_freq, uint32_t duration_ms) {
+    acnh_platform_input_rumble(low_freq, high_freq, duration_ms);
+}
+
+std::string controller_name() { return input_controller_name(); }
+std::string controller_kind() { return input_controller_kind(); }
+#endif
 
 // ---- the host callbacks the Rust SDL loop uses (each host adds its own sample_input and quit) ----
 

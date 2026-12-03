@@ -14,6 +14,7 @@ use std::thread::ThreadId;
 use crate::sync::LockExt;
 
 mod event_loop;
+mod input;
 mod pick;
 /// cbindgen:ignore
 mod sys;
@@ -39,10 +40,8 @@ pub use window::{
 /// cbindgen:ignore
 #[allow(unused_doc_comments)]
 extern "C" {
-    /// `nx::ui::ui_event`: the settings screen and its own input.
+    /// The settings screen and its own input.
     fn acnh_platform_host_ui_event(event: *const c_void);
-    /// Each turn of the loop: the host's keyboard/gamepad sample into the pad snapshot.
-    fn acnh_platform_host_sample_input();
     /// A quit request: the island backup and the game clock are written, then the process ends.
     fn acnh_platform_host_on_quit();
     /// The host's own main-thread work (rumble), queued from other threads.
@@ -51,6 +50,9 @@ extern "C" {
     fn acnh_platform_host_set_sdl_window(window: *mut c_void);
     /// `nx_game_window_title(nx::game::kInfo.title)`, copied into `out`; the full length is returned.
     fn acnh_platform_host_window_title(out: *mut c_char, cap: usize) -> usize;
+    /// iPad: the host's drawn-touch, gamepad and keyboard sample.
+    #[cfg(target_os = "ios")]
+    fn acnh_platform_host_sample_input();
     /// `nx::plat::set_window_icon`.
     fn acnh_platform_host_set_window_icon(window: *mut c_void);
     /// `SDL_SetAppMetadata` with the player's `NX_VERSION_STRING`.
@@ -137,11 +139,6 @@ pub(super) fn drain() {
 fn drain_host_work() {
     // SAFETY: `acnh_platform_host_drain_main_work` only touches the host's own queue.
     unsafe { acnh_platform_host_drain_main_work() };
-}
-
-fn sample_input() {
-    // SAFETY: the host samples its own input state on this (main) thread.
-    unsafe { acnh_platform_host_sample_input() };
 }
 
 /// The window title from the host, as a C string SDL can read.

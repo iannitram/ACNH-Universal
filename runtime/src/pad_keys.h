@@ -1,9 +1,17 @@
-// The PC keyboard's keys on the pad (platform_sdl.cpp, platform_linux.cpp, platform_mac.cpp). No SDL calls here:
-// tests/pad_keys_test.cpp.
+// The PC keyboard's keys on the pad (the Rust rule in crates/runtime/src/platform/sdl/input.rs).
+//
+// The iPad host still compiles this interface; the rule itself lives in Rust, tested by cargo.
 #pragma once
 #include <cstdint>
 
-#include "platform.h"
+extern "C" {
+void* acnh_platform_pad_keys_new(void);
+void acnh_platform_pad_keys_free(void* keys);
+void acnh_platform_pad_keys_update(void* keys, const bool* held, uint64_t now_ms, uint64_t frame, bool known,
+                                   bool typing);
+bool acnh_platform_pad_keys_held(const void* keys, int key);
+bool acnh_platform_pad_keys_button(const void* keys, int key);
+}
 
 namespace nx::plat {
 
@@ -25,29 +33,21 @@ public:
         bool typing = false;  // keyboard_typing()
     };
 
+    PadKeys() : impl_(acnh_platform_pad_keys_new()) {}
+    ~PadKeys() { acnh_platform_pad_keys_free(impl_); }
+    PadKeys(const PadKeys&) = delete;
+    PadKeys& operator=(const PadKeys&) = delete;
+
     // Each sample. held: SDL_GetKeyboardState, null while the window does not have the focus.
     void update(const bool* held, uint64_t now_ms, const Game& game) {
-        for (int i = 0; i < kKeys; i++) {
-            Key& k = keys_[i];
-            if (!held || !held[i]) {
-                k = {};
-                continue;
-            }
-            if (!k.held) k = {true, false, false, now_ms, game.frame};
-            k.typed |= game.typing;
-            k.button = !key_types(i) || (!k.typed && (game.known || (now_ms - k.ms >= 120 && game.frame >= k.frame + 2)));
-        }
+        acnh_platform_pad_keys_update(impl_, held, now_ms, game.frame, game.known, game.typing);
     }
 
-    bool held(int key) const { return key > 0 && key < kKeys && keys_[key].held; }      // for a stick
-    bool button(int key) const { return key > 0 && key < kKeys && keys_[key].button; }  // for a button
+    bool held(int key) const { return key > 0 && key < kKeys && acnh_platform_pad_keys_held(impl_, key); }
+    bool button(int key) const { return key > 0 && key < kKeys && acnh_platform_pad_keys_button(impl_, key); }
 
 private:
-    struct Key {
-        bool held = false, typed = false, button = false;
-        uint64_t ms = 0, frame = 0;  // when it was pressed
-    };
-    Key keys_[kKeys];
+    void* impl_;
 };
 
 }  // namespace nx::plat

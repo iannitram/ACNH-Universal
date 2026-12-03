@@ -9,6 +9,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 
+use super::input;
 use super::sys::*;
 use super::window;
 
@@ -201,7 +202,7 @@ unsafe fn dispatch(event: &mut SdlEvent) {
 fn turn() {
     super::drain();
     super::drain_host_work();
-    super::sample_input();
+    input::sample_input();
 }
 
 /// The main thread's event loop, for the rest of the process.

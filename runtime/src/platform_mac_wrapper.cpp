@@ -299,6 +299,7 @@ bool save_sync_now() { return false; }
 bool save_sync_set_up() { return false; }
 #endif
 
+#if TARGET_OS_IPHONE
 // ---- input: first SDL gamepad + keyboard (sampled on the main thread) -----------------------------------------
 
 // Input options from config.ini (the settings screen writes them), re-read when the config changes.
@@ -697,6 +698,8 @@ bool read_player_pad(int index, PadState& p) {
     return true;
 }
 
+#endif
+
 // ---- audio: SDL3 stream, s16 stereo 48 kHz, fed from the queue of submitted buffers ----------------------------
 
 namespace {
@@ -938,7 +941,9 @@ extern "C" void acnh_platform_host_drain_main_work() {
     for (auto& fn : work) fn();
 }
 
+#if TARGET_OS_IPHONE
 extern "C" void acnh_platform_host_sample_input() { sample_input(); }
+#endif
 
 extern "C" void acnh_platform_host_on_quit() {
     nx::olsc_backup_on_exit();

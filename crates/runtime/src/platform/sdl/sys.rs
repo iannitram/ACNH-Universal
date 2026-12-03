@@ -17,6 +17,12 @@ pub struct SdlWindow {
     _private: [u8; 0],
 }
 
+/// `SDL_Gamepad` (`SDL_gamepad.h`): opaque here.
+#[repr(C)]
+pub struct SdlGamepad {
+    _private: [u8; 0],
+}
+
 /// `SDL_DialogFileFilter` (`SDL_dialog.h`): a name and the extensions it matches.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -54,9 +60,78 @@ pub const SDL_FILEDIALOG_OPENFOLDER: i32 = 2;
 
 pub const SDL_GETEVENT: i32 = 2; // SDL_events.h (SDL_EventAction)
 
-pub const SDL_SCANCODE_RETURN: i32 = 40; // SDL_scancode.h
+pub const SDL_SCANCODE_UNKNOWN: i32 = 0; // SDL_scancode.h
+pub const SDL_SCANCODE_A: i32 = 4;
+pub const SDL_SCANCODE_C: i32 = 6;
+pub const SDL_SCANCODE_D: i32 = 7;
+pub const SDL_SCANCODE_E: i32 = 8;
+pub const SDL_SCANCODE_F: i32 = 9;
+pub const SDL_SCANCODE_I: i32 = 12;
+pub const SDL_SCANCODE_J: i32 = 13;
+pub const SDL_SCANCODE_K: i32 = 14;
+pub const SDL_SCANCODE_L: i32 = 15;
+pub const SDL_SCANCODE_Q: i32 = 20;
+pub const SDL_SCANCODE_S: i32 = 22;
+pub const SDL_SCANCODE_W: i32 = 26;
+pub const SDL_SCANCODE_X: i32 = 27;
+pub const SDL_SCANCODE_Z: i32 = 29;
+pub const SDL_SCANCODE_RETURN: i32 = 40;
+pub const SDL_SCANCODE_ESCAPE: i32 = 41;
+pub const SDL_SCANCODE_BACKSPACE: i32 = 42;
+pub const SDL_SCANCODE_SPACE: i32 = 44;
 pub const SDL_SCANCODE_F11: i32 = 68;
-pub const SDL_KMOD_ALT: u16 = 0x0100 | 0x0200; // SDL_keycode.h, SDL_KMOD_LALT | SDL_KMOD_RALT
+pub const SDL_SCANCODE_RIGHT: i32 = 79;
+pub const SDL_SCANCODE_LEFT: i32 = 80;
+pub const SDL_SCANCODE_DOWN: i32 = 81;
+pub const SDL_SCANCODE_UP: i32 = 82;
+pub const SDL_SCANCODE_KP_ENTER: i32 = 88;
+pub const SDL_SCANCODE_LSHIFT: i32 = 225;
+pub const SDL_SCANCODE_COUNT: i32 = 512;
+pub const SDL_KMOD_LSHIFT: u16 = 0x0001; // SDL_keycode.h
+pub const SDL_KMOD_RSHIFT: u16 = 0x0002;
+pub const SDL_KMOD_LCTRL: u16 = 0x0040;
+pub const SDL_KMOD_RCTRL: u16 = 0x0080;
+pub const SDL_KMOD_LALT: u16 = 0x0100;
+pub const SDL_KMOD_RALT: u16 = 0x0200;
+pub const SDL_KMOD_LGUI: u16 = 0x0400;
+pub const SDL_KMOD_RGUI: u16 = 0x0800;
+pub const SDL_KMOD_NUM: u16 = 0x1000;
+pub const SDL_KMOD_CAPS: u16 = 0x2000;
+pub const SDL_KMOD_SCROLL: u16 = 0x8000;
+pub const SDL_KMOD_CTRL: u16 = SDL_KMOD_LCTRL | SDL_KMOD_RCTRL;
+pub const SDL_KMOD_SHIFT: u16 = SDL_KMOD_LSHIFT | SDL_KMOD_RSHIFT;
+pub const SDL_KMOD_ALT: u16 = SDL_KMOD_LALT | SDL_KMOD_RALT;
+pub const SDL_KMOD_GUI: u16 = SDL_KMOD_LGUI | SDL_KMOD_RGUI;
+
+pub const SDL_BUTTON_LMASK: u32 = 1; // SDL_mouse.h
+
+// Gamepad types and positions (`SDL_gamepad.h`).
+pub const SDL_GAMEPAD_TYPE_XBOX360: i32 = 2;
+pub const SDL_GAMEPAD_TYPE_XBOXONE: i32 = 3;
+pub const SDL_GAMEPAD_TYPE_PS3: i32 = 4;
+pub const SDL_GAMEPAD_TYPE_PS4: i32 = 5;
+pub const SDL_GAMEPAD_TYPE_PS5: i32 = 6;
+pub const SDL_GAMEPAD_BUTTON_SOUTH: i32 = 1;
+pub const SDL_GAMEPAD_BUTTON_EAST: i32 = 2;
+pub const SDL_GAMEPAD_BUTTON_WEST: i32 = 3;
+pub const SDL_GAMEPAD_BUTTON_NORTH: i32 = 4;
+pub const SDL_GAMEPAD_BUTTON_BACK: i32 = 5;
+pub const SDL_GAMEPAD_BUTTON_GUIDE: i32 = 6;
+pub const SDL_GAMEPAD_BUTTON_START: i32 = 7;
+pub const SDL_GAMEPAD_BUTTON_LEFT_STICK: i32 = 8;
+pub const SDL_GAMEPAD_BUTTON_RIGHT_STICK: i32 = 9;
+pub const SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: i32 = 10;
+pub const SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: i32 = 11;
+pub const SDL_GAMEPAD_BUTTON_DPAD_UP: i32 = 12;
+pub const SDL_GAMEPAD_BUTTON_DPAD_DOWN: i32 = 13;
+pub const SDL_GAMEPAD_BUTTON_DPAD_LEFT: i32 = 14;
+pub const SDL_GAMEPAD_BUTTON_DPAD_RIGHT: i32 = 15;
+pub const SDL_GAMEPAD_AXIS_LEFTX: i32 = 0;
+pub const SDL_GAMEPAD_AXIS_LEFTY: i32 = 1;
+pub const SDL_GAMEPAD_AXIS_RIGHTX: i32 = 2;
+pub const SDL_GAMEPAD_AXIS_RIGHTY: i32 = 3;
+pub const SDL_GAMEPAD_AXIS_LEFT_TRIGGER: i32 = 4;
+pub const SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: i32 = 5;
 
 // Event types (`SDL_events.h`): the enum is sequential where noted; the offsets are the header's.
 pub const SDL_EVENT_QUIT: u32 = 0x100;
@@ -285,6 +360,37 @@ extern "C" {
         max: u32,
     ) -> i32;
     pub fn SDL_Delay(ms: u32);
+    pub fn SDL_GetTicks() -> u64;
+    pub fn SDL_free(mem: *mut c_void);
+
+    pub fn SDL_GetGamepads(count: *mut i32) -> *mut u32;
+    pub fn SDL_IsGamepad(id: u32) -> bool;
+    pub fn SDL_OpenGamepad(id: u32) -> *mut SdlGamepad;
+    pub fn SDL_CloseGamepad(pad: *mut SdlGamepad);
+    pub fn SDL_GamepadConnected(pad: *mut SdlGamepad) -> bool;
+    pub fn SDL_GetGamepadID(pad: *mut SdlGamepad) -> u32;
+    pub fn SDL_GetGamepadName(pad: *mut SdlGamepad) -> *const c_char;
+    pub fn SDL_GetGamepadNameForID(id: u32) -> *const c_char;
+    pub fn SDL_GetGamepadType(pad: *mut SdlGamepad) -> i32;
+    pub fn SDL_GetGamepadTypeForID(id: u32) -> i32;
+    pub fn SDL_GetGamepadVendor(pad: *mut SdlGamepad) -> u16;
+    pub fn SDL_GetGamepadVendorForID(id: u32) -> u16;
+    pub fn SDL_GetGamepadProduct(pad: *mut SdlGamepad) -> u16;
+    pub fn SDL_GetGamepadStringForType(type_: i32) -> *const c_char;
+    pub fn SDL_GetGamepadButton(pad: *mut SdlGamepad, button: i32) -> bool;
+    pub fn SDL_GetGamepadAxis(pad: *mut SdlGamepad, axis: i32) -> i16;
+    pub fn SDL_SetGamepadPlayerIndex(pad: *mut SdlGamepad, index: i32) -> bool;
+    pub fn SDL_RumbleGamepad(pad: *mut SdlGamepad, low: u16, high: u16, duration: u32) -> bool;
+    pub fn SDL_GetJoystickNameForID(id: u32) -> *const c_char;
+    pub fn SDL_GetJoystickVendorForID(id: u32) -> u16;
+    pub fn SDL_GetJoystickProductForID(id: u32) -> u16;
+
+    pub fn SDL_GetKeyboardState(numkeys: *mut i32) -> *const bool;
+    pub fn SDL_GetModState() -> u16;
+    pub fn SDL_GetScancodeFromName(name: *const c_char) -> i32;
+    pub fn SDL_StartTextInput(window: *mut SdlWindow) -> bool;
+    pub fn SDL_StopTextInput(window: *mut SdlWindow);
+    pub fn SDL_GetMouseState(x: *mut f32, y: *mut f32) -> u32;
 
     pub fn SDL_Vulkan_LoadLibrary(path: *const c_char) -> bool;
     pub fn SDL_Vulkan_GetVkGetInstanceProcAddr() -> *mut c_void;
