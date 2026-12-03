@@ -705,7 +705,7 @@ fn pull_desktop_counting(server: &AppDirs, client: &AppDirs, source: &Path) -> (
             written: Arc::clone(&written),
             limit: None,
         };
-        let worker = s.spawn(|| {
+        let worker = s.spawn(move || {
             hub::serve_prepared(&mut a, server, "client", Os::Linux, source).unwrap();
         });
         let dest =
