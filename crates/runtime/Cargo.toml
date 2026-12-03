@@ -17,6 +17,10 @@ crate-type = ["rlib", "staticlib"]
 # Build the C++ player (renderer, games/acnh, ui/) from build.rs through CMake and link this
 # library into it. Off by default: the workspace builds and tests without a C++ toolchain.
 player = ["dep:cmake"]
+# Link the SDL3 window, event loop and pickers (`src/platform/sdl`): their SDL and `acnh_platform_host_*`
+# symbols are defined by the C++ player, so only the player's staticlib build (build.rs) turns this on.
+# Without it the same code compiles against no-op stand-ins, so workspace builds and tests link nothing extra.
+sdl-host = []
 
 [dependencies]
 

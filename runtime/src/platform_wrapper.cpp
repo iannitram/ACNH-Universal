@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -449,7 +450,10 @@ int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface
 }
 
 bool sdl_start() { return acnh_platform_sdl_start(); }
-[[noreturn]] void sdl_main_loop() { acnh_platform_sdl_main_loop(); }
+[[noreturn]] void sdl_main_loop() {
+    acnh_platform_sdl_main_loop();  // cbindgen declares it without noreturn; it never returns
+    std::abort();
+}
 void* sdl_native_window() { return acnh_platform_sdl_native_window(); }
 
 // ---- the host callbacks the Rust SDL loop uses (each host adds its own sample_input and quit) ----

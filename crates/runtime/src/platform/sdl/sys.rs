@@ -235,6 +235,7 @@ const _: () = assert!(std::mem::offset_of!(VkMetalSurfaceCreateInfoEXT, p_layer)
 
 // ---- SDL3 functions ---------------------------------------------------------------------------
 
+#[cfg(all(feature = "sdl-host", not(test)))]
 extern "C" {
     pub fn SDL_GetError() -> *const c_char;
     pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> bool;
@@ -252,7 +253,7 @@ extern "C" {
     pub fn SDL_GetWindowSize(window: *mut SdlWindow, w: *mut i32, h: *mut i32) -> bool;
     pub fn SDL_GetWindowFlags(window: *mut SdlWindow) -> u64;
     pub fn SDL_GetWindowProperties(window: *mut SdlWindow) -> u32;
-    pub fn SDL_RaiseWindow(window: *mut SdlWindow);
+    pub fn SDL_RaiseWindow(window: *mut SdlWindow) -> bool;
     pub fn SDL_ShowWindow(window: *mut SdlWindow) -> bool;
     pub fn SDL_SetWindowPosition(window: *mut SdlWindow, x: i32, y: i32) -> bool;
     pub fn SDL_SetWindowFullscreen(window: *mut SdlWindow, on: bool) -> bool;
@@ -308,6 +309,160 @@ extern "C" {
         props: u32,
     );
 }
+
+/// Without the `sdl-host` feature (workspace builds and tests) nothing links SDL: these stand in.
+#[cfg(not(all(feature = "sdl-host", not(test))))]
+#[allow(unused_variables, clippy::missing_safety_doc)]
+mod stubs {
+    use super::*;
+    pub unsafe fn SDL_GetError() -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_SetHint(_name: *const c_char, _value: *const c_char) -> bool {
+        false
+    }
+    pub unsafe fn SDL_Init(_flags: u32) -> bool {
+        false
+    }
+    pub unsafe fn SDL_CreateProperties() -> u32 {
+        0
+    }
+    pub unsafe fn SDL_DestroyProperties(_props: u32) {}
+    pub unsafe fn SDL_SetStringProperty(
+        _props: u32,
+        _name: *const c_char,
+        _value: *const c_char,
+    ) -> bool {
+        false
+    }
+    pub unsafe fn SDL_SetNumberProperty(_props: u32, _name: *const c_char, _value: i64) -> bool {
+        false
+    }
+    pub unsafe fn SDL_SetPointerProperty(
+        _props: u32,
+        _name: *const c_char,
+        _value: *mut c_void,
+    ) -> bool {
+        false
+    }
+    pub unsafe fn SDL_CreateWindow(
+        _title: *const c_char,
+        _w: i32,
+        _h: i32,
+        _flags: u64,
+    ) -> *mut SdlWindow {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_CreateWindowWithProperties(_props: u32) -> *mut SdlWindow {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_GetWindowSizeInPixels(
+        _window: *mut SdlWindow,
+        _w: *mut i32,
+        _h: *mut i32,
+    ) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetWindowSize(_window: *mut SdlWindow, _w: *mut i32, _h: *mut i32) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetWindowFlags(_window: *mut SdlWindow) -> u64 {
+        0
+    }
+    pub unsafe fn SDL_GetWindowProperties(_window: *mut SdlWindow) -> u32 {
+        0
+    }
+    pub unsafe fn SDL_RaiseWindow(_window: *mut SdlWindow) -> bool {
+        false
+    }
+    pub unsafe fn SDL_ShowWindow(_window: *mut SdlWindow) -> bool {
+        false
+    }
+    pub unsafe fn SDL_SetWindowPosition(_window: *mut SdlWindow, _x: i32, _y: i32) -> bool {
+        false
+    }
+    pub unsafe fn SDL_SetWindowFullscreen(_window: *mut SdlWindow, _on: bool) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetPointerProperty(
+        props: u32,
+        _name: *const c_char,
+        _default_value: *mut c_void,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_GetDisplayForWindow(_window: *mut SdlWindow) -> u32 {
+        0
+    }
+    pub unsafe fn SDL_GetCurrentDisplayMode(_display: u32) -> *const SdlDisplayMode {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetDisplayName(_display: u32) -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetCurrentVideoDriver() -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_ShowSimpleMessageBox(
+        flags: u32,
+        _title: *const c_char,
+        _message: *const c_char,
+        _window: *mut SdlWindow,
+    ) -> bool {
+        false
+    }
+    pub unsafe fn SDL_OpenURL(_url: *const c_char) -> bool {
+        false
+    }
+    pub unsafe fn SDL_PollEvent(_event: *mut SdlEvent) -> bool {
+        false
+    }
+    pub unsafe fn SDL_PumpEvents() {}
+    pub unsafe fn SDL_PeepEvents(
+        events: *mut SdlEvent,
+        _numevents: i32,
+        _action: i32,
+        _min: u32,
+        _max: u32,
+    ) -> i32 {
+        0
+    }
+    pub unsafe fn SDL_Delay(_ms: u32) {}
+    pub unsafe fn SDL_Vulkan_LoadLibrary(_path: *const c_char) -> bool {
+        false
+    }
+    pub unsafe fn SDL_Vulkan_GetVkGetInstanceProcAddr() -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_Vulkan_GetInstanceExtensions(_count: *mut u32) -> *const *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_Vulkan_CreateSurface(
+        window: *mut SdlWindow,
+        _instance: *mut c_void,
+        _allocator: *mut c_void,
+        _surface: *mut u64,
+    ) -> bool {
+        false
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub unsafe fn SDL_Metal_CreateView(_window: *mut SdlWindow) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub unsafe fn SDL_Metal_GetLayer(_view: *mut c_void) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_ShowFileDialogWithProperties(
+        kind: i32,
+        _callback: Option<extern "C" fn(*mut c_void, *const *const c_char, i32)>,
+        _userdata: *mut c_void,
+        _props: u32,
+    ) {
+    }
+}
+#[cfg(not(all(feature = "sdl-host", not(test))))]
+pub use stubs::*;
 
 /// The one `vkCreateMetalSurfaceEXT` the Mac/iPad surface hand-off needs.
 #[cfg(any(target_os = "macos", target_os = "ios"))]

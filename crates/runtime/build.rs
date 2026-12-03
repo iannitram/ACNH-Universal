@@ -60,6 +60,8 @@ fn player(manifest: &Path, out: &Path) -> Result<(), Box<dyn Error>> {
             "--locked",
             "--lib",
             "--no-default-features",
+            "--features",
+            "sdl-host",
             "--manifest-path",
         ])
         .arg(manifest.join("Cargo.toml"))

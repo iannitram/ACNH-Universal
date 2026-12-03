@@ -4,7 +4,9 @@
 //! Input and audio stay C++: the loop calls the host's `sample_input` and its settings-screen
 //! `ui_event` around each event. The other platform hosts keep their OS glue.
 
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void};
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+use std::ffi::{CStr, CString};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
@@ -328,7 +330,7 @@ pub unsafe extern "C" fn acnh_platform_vulkan_create_surface(
 ) -> i32 {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        return create_metal_surface(instance, native_window, surface, gipa);
+        create_metal_surface(instance, native_window, surface, gipa)
     }
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
@@ -396,7 +398,7 @@ unsafe fn create_metal_surface(
     let get_proc: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void =
         unsafe { std::mem::transmute(gipa) };
     // SAFETY: the name is NUL-terminated and the function pointer is called with it.
-    let create_ptr = unsafe { get_proc(instance, b"vkCreateMetalSurfaceEXT\0".as_ptr().cast()) };
+    let create_ptr = unsafe { get_proc(instance, c"vkCreateMetalSurfaceEXT".as_ptr()) };
     if create_ptr.is_null() {
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }

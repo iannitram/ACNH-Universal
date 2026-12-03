@@ -925,6 +925,8 @@ static void relay_terminate() {}
 
 // ---- the per-host callbacks the Rust SDL loop uses ------------------------------------------------------------
 
+namespace nx::plat {
+
 extern "C" void acnh_platform_host_set_sdl_window(void* window) {
     g_window = static_cast<SDL_Window*>(window);
 }
@@ -957,6 +959,8 @@ extern "C" void acnh_platform_host_touch_up(int64_t finger) { touch_input_up(fin
 // No end of a finger comes for the app that left the screen.
 extern "C" void acnh_platform_host_touch_clear() { touch_input_clear(); }
 #endif
+
+}  // namespace nx::plat
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------
 

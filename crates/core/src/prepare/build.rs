@@ -65,6 +65,9 @@ pub(super) fn build_runtime(
             "-p".to_owned(),
             "acnh-runtime".to_owned(),
             "--release".to_owned(),
+            // The player links SDL: this archive's window, loop and pickers call the C++ host.
+            "--features".to_owned(),
+            "sdl-host".to_owned(),
             "--target-dir".to_owned(),
             target.display().to_string(),
         ],

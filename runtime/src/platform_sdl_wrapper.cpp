@@ -258,7 +258,7 @@ static void sample_gamepads(const InputOptions& opt, PadState& p) {
 PadKeys g_keys;
 static_assert(PadKeys::kKeys == SDL_SCANCODE_COUNT);
 
-static void sample_input() {
+void sample_input() {
     PadState p;
     const InputOptions& opt = input_options();
     sample_gamepads(opt, p);

@@ -140,7 +140,7 @@ if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed | grep 
     echo "error: the Rust target $rust_target is missing: rustup target add $rust_target" >&2
     exit 1
 fi
-IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --locked -p acnh-runtime --release --target "$rust_target"
+IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --locked -p acnh-runtime --release --features sdl-host --target "$rust_target"
 cargo_target=${CARGO_TARGET_DIR:-$root/target}
 case "$cargo_target" in /*) ;; *) cargo_target=$root/$cargo_target ;; esac
 runtime_lib=$cargo_target/$rust_target/release/libacnh_runtime.a

@@ -38,6 +38,7 @@ pub use window::{
 
 /// cbindgen:ignore
 #[allow(unused_doc_comments)]
+#[cfg(all(feature = "sdl-host", not(test)))]
 extern "C" {
     /// `nx::ui::ui_event`: the settings screen and its own input.
     fn acnh_platform_host_ui_event(event: *const c_void);
@@ -66,6 +67,36 @@ extern "C" {
     #[cfg(target_os = "ios")]
     fn acnh_platform_host_touch_clear();
 }
+
+/// Without the `sdl-host` feature the host callbacks are not linked: these stand in.
+#[cfg(not(all(feature = "sdl-host", not(test))))]
+#[allow(unused_variables, clippy::missing_safety_doc)]
+mod host_stubs {
+    use super::*;
+    pub unsafe fn acnh_platform_host_ui_event(_event: *const c_void) {}
+    pub unsafe fn acnh_platform_host_sample_input() {}
+    pub unsafe fn acnh_platform_host_on_quit() {}
+    pub unsafe fn acnh_platform_host_drain_main_work() {}
+    pub unsafe fn acnh_platform_host_set_sdl_window(_window: *mut c_void) {}
+    pub unsafe fn acnh_platform_host_window_title(_out: *mut c_char, _cap: usize) -> usize {
+        0
+    }
+    pub unsafe fn acnh_platform_host_set_window_icon(_window: *mut c_void) {}
+    pub unsafe fn acnh_platform_host_set_app_metadata() {}
+    pub unsafe fn acnh_platform_host_exit_process(_code: i32) -> ! {
+        std::process::exit(_code)
+    }
+    #[cfg(target_os = "ios")]
+    pub unsafe fn acnh_platform_host_touch_down(_finger: i64, _x: f32, _y: f32) {}
+    #[cfg(target_os = "ios")]
+    pub unsafe fn acnh_platform_host_touch_move(_finger: i64, _x: f32, _y: f32) {}
+    #[cfg(target_os = "ios")]
+    pub unsafe fn acnh_platform_host_touch_up(_finger: i64) {}
+    #[cfg(target_os = "ios")]
+    pub unsafe fn acnh_platform_host_touch_clear() {}
+}
+#[cfg(not(all(feature = "sdl-host", not(test))))]
+use host_stubs::*;
 
 // ---- main-thread work ---------------------------------------------------------------------------
 
