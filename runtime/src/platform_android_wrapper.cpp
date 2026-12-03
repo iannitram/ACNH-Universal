@@ -1196,7 +1196,6 @@ void set_fullscreen(bool) {}
 std::atomic<int> g_refresh_hz{60};
 
 void show_fatal(const char*) {}  // the app's own screens explain (Home.java reads nx.log's FATAL line)
-void set_master_volume(float) {}
 // controller_name, controller_kind: platform_android_input_wrapper.cpp (the controllers set_gamepads gets)
 // rumble: platform_android_rumble.cpp
 // The folder picker and "open folder" (the settings screen's Saves page) are android/java Picker: NativeActivity gets
