@@ -171,8 +171,11 @@ pub struct AcnhKernelHost {
     pub yield_thread: extern "C" fn(),
     pub current_thread_id: extern "C" fn() -> i64,
     pub set_thread_name: extern "C" fn(name: *const c_char),
-    pub start_thread:
-        extern "C" fn(entry: extern "C" fn(*mut c_void), arg: *mut c_void, stack_size: usize),
+    pub start_thread: extern "C-unwind" fn(
+        entry: extern "C-unwind" fn(*mut c_void),
+        arg: *mut c_void,
+        stack_size: usize,
+    ),
     pub exit_thread: extern "C" fn(),
     pub exit_process: extern "C" fn(code: i32),
     pub window_minimized: extern "C" fn() -> bool,
@@ -198,7 +201,7 @@ pub struct AcnhKernelHost {
         out_state: *mut u32,
         out_perm: *mut u32,
     ),
-    pub call_guest: extern "C" fn(cpu: *mut AcnhCpu, target: u64),
+    pub call_guest: extern "C-unwind" fn(cpu: *mut AcnhCpu, target: u64),
     pub cpu_profile_register: extern "C" fn(name: *const c_char),
     pub init_tls_block: extern "C" fn(block: u64),
     pub get_info: extern "C" fn(info_type: u32, handle: u32, sub: u64, out_rc: *mut u32) -> u64,
