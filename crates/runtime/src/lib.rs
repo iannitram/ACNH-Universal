@@ -41,6 +41,8 @@ pub mod appgame;
 pub mod appgame_ios;
 pub mod audio;
 pub mod config;
+/// cbindgen:ignore
+mod env;
 pub(crate) mod ffi;
 pub mod files;
 #[cfg(target_os = "android")]

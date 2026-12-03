@@ -8,7 +8,7 @@ pub use acnh_core::platform::{AppDirs, Os, Vars};
 pub use acnh_core::prepare::{
     delivery_folder, delivery_subfolder, find_speedfix_patch, install_mod_archive, install_mods,
     player_hash, prepare_installed, prepare_with, recomp_hash, recomp_hash_with, rust_version,
-    speedfix_args, toolchain_with, Missing, ProcessRunner, Request, ScriptRunner,
+    speedfix_args, toolchain_with, wanted_profile, Missing, ProcessRunner, Request, ScriptRunner,
 };
 pub use acnh_core::recipe::{Hub, Stage, STAGES};
 pub use acnh_core::version::Version;
@@ -64,6 +64,10 @@ pub struct Fake {
     pub tools_lost: bool,
     /// `tools/build_android.sh` makes `libacnh_game.so` in the folder named by its `--out`.
     pub android_builds: bool,
+    /// The Recompile stage writes each module's wanted `profile.txt`, as the Rust recompile
+    /// does, and records the modules whose profile was stale (#680).
+    pub recompile_profiles: bool,
+    pub recompiled: Vec<String>,
 }
 
 /// A script call without the `env PATH=...` a Mac that has Homebrew puts before it.
@@ -164,10 +168,22 @@ impl ScriptRunner for Fake {
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
     }
 
-    fn recompile(&mut self, _req: &Request) -> Result<(), Error> {
+    fn recompile(&mut self, req: &Request) -> Result<(), Error> {
         self.ran.push(Stage::Recompile);
         if self.fail_at == Some(Stage::Recompile) {
             return Err(Error::Build("stage recompile: boom at ~/x".to_owned()));
+        }
+        if self.recompile_profiles {
+            for module in ["sdk", "subsdk0", "main"] {
+                let gen = req.out.join("gen").join(module);
+                let current = std::fs::read_to_string(gen.join("profile.txt")).unwrap_or_default();
+                let wanted = wanted_profile(req, module)?;
+                if current.trim() != wanted {
+                    self.recompiled.push(module.to_owned());
+                    std::fs::create_dir_all(&gen).unwrap();
+                    std::fs::write(gen.join("profile.txt"), format!("{wanted}\n")).unwrap();
+                }
+            }
         }
         Ok(())
     }

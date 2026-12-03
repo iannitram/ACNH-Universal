@@ -11,6 +11,9 @@ fn seed_all_stages_without_recomp_hash(out: &Path, target: Os) {
             stamp_player(out, target);
         }
     }
+    for module in ["main", "sdk", "subsdk0"] {
+        std::fs::write(out.join("gen").join(module).join("profile.txt"), "none\n").unwrap();
+    }
 }
 
 #[test]
@@ -81,6 +84,59 @@ fn recompile_with_matching_hash_stays_cached() {
     .unwrap();
     assert!(!fake.ran.contains(&Stage::Recompile));
     assert!(fake.ran.is_empty());
+}
+
+/// Turning SpeedFix on changes only `main`'s profile, so the Recompile stage must no longer
+/// be considered done and `main` gets recompiled; turning it off does the same again.
+#[test]
+fn toggling_speedfix_recompiles_main_only() {
+    let mut req = request("speedfix-toggle", Os::Linux);
+    seed_all_stages_without_recomp_hash(&req.out, req.target);
+    std::fs::write(req.out.join("version.ini"), "version = 3.0.2\nhooks = -\n").unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let expected = recomp_hash(&root).unwrap();
+    std::fs::write(req.out.join("gen/.recomp-hash"), format!("{expected}\n")).unwrap();
+    req.fan_mods.speedfix = true;
+    std::fs::write(req.out.join("speedfix_main.pchtxt"), "patch\n").unwrap();
+
+    let mut fake = Fake {
+        recompile_profiles: true,
+        ..Fake::default()
+    };
+    let mut seen = vec![];
+    prepare_with(&req, Hub::StrixHalo, &mut fake, Path::new("/h"), &mut |s| {
+        seen.push(s)
+    })
+    .unwrap();
+    assert!(seen.contains(&Stage::Recompile));
+    assert_eq!(fake.recompiled, vec!["main"]);
+    for module in ["sdk", "subsdk0"] {
+        assert_eq!(
+            std::fs::read_to_string(req.out.join("gen").join(module).join("profile.txt"))
+                .unwrap()
+                .trim(),
+            "none"
+        );
+    }
+    assert!(
+        std::fs::read_to_string(req.out.join("gen/main/profile.txt"))
+            .unwrap()
+            .contains("--variant")
+    );
+
+    // Off again: `main`'s profile no longer matches the wanted `none`, so it recompiles again.
+    req.fan_mods.speedfix = false;
+    let mut fake = Fake {
+        recompile_profiles: true,
+        ..Fake::default()
+    };
+    let mut seen = vec![];
+    prepare_with(&req, Hub::StrixHalo, &mut fake, Path::new("/h"), &mut |s| {
+        seen.push(s)
+    })
+    .unwrap();
+    assert!(seen.contains(&Stage::Recompile));
+    assert_eq!(fake.recompiled, vec!["main"]);
 }
 
 #[test]

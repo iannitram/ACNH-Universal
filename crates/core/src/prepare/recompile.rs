@@ -63,6 +63,58 @@ pub(super) fn default_jobs(requested: u32) -> u32 {
         .max(1)
 }
 
+/// Compute `(profile, pch, warning)` for `module` using the shared `speedfix_args` lookup.
+fn module_profile(
+    req: &Request,
+    root: &Path,
+    module: &str,
+    hooks: &str,
+    version: &str,
+    game_src: &Path,
+) -> (String, Option<PathBuf>, Option<String>) {
+    let (variant, warning) = speedfix_args(
+        req.fan_mods.speedfix,
+        module,
+        version,
+        game_src,
+        root,
+        &req.out,
+        false,
+    );
+    let pch = variant.get(1).map(PathBuf::from);
+    let mut args = Vec::new();
+    if module == "main" && hooks != "-" {
+        args.push("--hooks".to_owned());
+        args.push(hooks.to_owned());
+    }
+    args.extend(variant);
+    let profile = if args.is_empty() {
+        "none".to_owned()
+    } else {
+        args.join(" ")
+    };
+    (profile, pch, warning)
+}
+
+/// The profile a module's `gen/<module>/profile.txt` should hold: the `--hooks` and
+/// `--variant` arguments `rust_recompile` passes it, or `none`. Shared with Prepare's
+/// stage-done check so a cached recompile is skipped only when its profile is the wanted one.
+pub fn wanted_profile(req: &Request, module: &str) -> Result<String> {
+    let ver_ini = std::fs::read_to_string(req.out.join("version.ini"))
+        .ok()
+        .and_then(|s| Config::parse(&s).ok())
+        .unwrap_or_default();
+    let hooks = ver_ini.get("hooks").unwrap_or("-");
+    let version = ver_ini.get("version").unwrap_or("unknown");
+    let game_src = std::fs::read_to_string(req.out.join("game_source.txt"))
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .unwrap_or_else(|| req.game.root.clone());
+    let root = req.source.clone().unwrap_or_else(repo_root);
+    let (profile, _, _) = module_profile(req, &root, module, hooks, version, &game_src);
+    Ok(profile)
+}
+
 /// A `gen/<module>` already made in the game's source folder, taken in place of a recompile
 /// when the hash Rust recorded beside it (`gen/.recomp-hash`, the file `prepare` writes) is
 /// the current one and its profile is the wanted one.
@@ -114,33 +166,16 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<Ve
         ("subsdk0", 0x40_1800_0000u64),
         ("main", 0x40_0000_0000u64),
     ] {
-        let mut h = Vec::new();
         let hooks_path = if module == "main" && hooks != "-" {
-            h.push("--hooks".to_owned());
-            h.push(hooks.clone());
             Some(root.join(&hooks))
         } else {
             None
         };
-        let (variant, warning) = speedfix_args(
-            req.fan_mods.speedfix,
-            module,
-            &version,
-            &game_src,
-            root,
-            &req.out,
-            false,
-        );
+        let (profile, pch, warning) =
+            module_profile(req, root, module, &hooks, &version, &game_src);
         if let Some(warning) = warning {
             warnings.push(warning);
         }
-        let pch = variant.get(1).cloned();
-        h.extend(variant);
-        let profile = if h.is_empty() {
-            "none".to_owned()
-        } else {
-            h.join(" ")
-        };
 
         let gen = req.out.join("gen").join(module);
         let table = gen.join("table.cpp");
@@ -153,9 +188,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<Ve
             || !prof_matches
             || (module == "main"
                 && req.fan_mods.speedfix
-                && pch
-                    .as_deref()
-                    .is_some_and(|p| mtime_newer(Path::new(p), &table)))
+                && pch.as_deref().is_some_and(|p| mtime_newer(p, &table)))
             || (module == "main" && hooks != "-" && mtime_newer(&root.join(&hooks), &table));
 
         if !stale {
@@ -177,7 +210,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<Ve
             jobs: jobs as usize,
             only: None,
             hooks: hooks_path,
-            variant: pch.map(PathBuf::from),
+            variant: pch,
         };
         let result = acnh_recomp::recompile(&opts, &mut |line| {
             let _ = writeln!(log_file, "{line}");

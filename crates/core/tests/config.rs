@@ -84,6 +84,91 @@ fn set_adds_a_missing_key_at_the_end() {
 }
 
 #[test]
+fn get_reads_bare_keys_under_their_section() {
+    let c = Config::parse("[mods]\nspeedfix = 1\n").unwrap();
+    assert_eq!(c.get("mods.speedfix"), Some("1"));
+    assert!(c.enabled("mods.speedfix"));
+
+    // The flat form still works, including under a section header.
+    let flat = Config::parse("mods.speedfix = 1\n").unwrap();
+    assert_eq!(flat.get("mods.speedfix"), Some("1"));
+    assert!(flat.enabled("mods.speedfix"));
+    let both = Config::parse("[mods]\nmods.speedfix = 1\n").unwrap();
+    assert!(both.enabled("mods.speedfix"));
+
+    // A later section starts its own keys, and the last entry wins.
+    let later = Config::parse("[mods]\nspeedfix = 1\n[video]\nframe_rate = 60\n").unwrap();
+    assert_eq!(later.get("video.frame_rate"), Some("60"));
+    assert_eq!(later.get("mods.speedfix"), Some("1"));
+    assert_eq!(later.get("speedfix"), None);
+}
+
+#[test]
+fn set_changes_a_key_under_its_section_in_place() {
+    let mut c =
+        Config::parse("# top\n[mods]\nspeedfix = 0\nother = 1\n\n[video]\nframe_rate = 30\n")
+            .unwrap();
+    c.set("mods.speedfix", "1");
+    assert_eq!(
+        c.to_text(),
+        "# top\n[mods]\nspeedfix = 1\nother = 1\n\n[video]\nframe_rate = 30\n"
+    );
+    c.set("video.frame_rate", "60");
+    assert_eq!(
+        c.to_text(),
+        "# top\n[mods]\nspeedfix = 1\nother = 1\n\n[video]\nframe_rate = 60\n"
+    );
+}
+
+#[test]
+fn a_flat_and_a_sectioned_spelling_are_one_key_and_the_last_wins() {
+    let c = Config::parse(
+        "mods.speedfix = 0
+[ mods ]
+speedfix = 1
+",
+    )
+    .unwrap();
+    assert_eq!(c.get("mods.speedfix"), Some("1"));
+    let c = Config::parse(
+        "[mods]
+speedfix = 1
+[x]
+mods.speedfix = 0
+",
+    )
+    .unwrap();
+    assert_eq!(c.get("mods.speedfix"), Some("0"));
+}
+
+#[test]
+fn set_adds_a_bare_key_above_the_first_section_so_it_stays_flat() {
+    let mut c = Config::parse(
+        "a = 1
+[mods]
+speedfix = 1
+",
+    )
+    .unwrap();
+    c.set("game_folder", "/g");
+    assert_eq!(
+        c.to_text(),
+        "a = 1
+game_folder = /g
+[mods]
+speedfix = 1
+"
+    );
+    assert_eq!(c.get("game_folder"), Some("/g"));
+    c.set("video.frame_rate", "60");
+    assert!(c.to_text().ends_with(
+        "speedfix = 1
+video.frame_rate = 60
+"
+    ));
+}
+
+#[test]
 fn text_round_trips() {
     let text = "# c\n[s]\n  ; kept as is  \nk=v\n\nx   =   y z\n";
     let c = Config::parse(text).unwrap();
