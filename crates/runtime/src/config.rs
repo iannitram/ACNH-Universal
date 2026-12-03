@@ -335,6 +335,18 @@ fn speedfix_installed(data_root: &str) -> bool {
     Path::new(data_root).join("mods/speedfix60/romfs").is_dir()
 }
 
+/// Whether SpeedFix is on: an explicit `mods.speedfix` wins; with none, it is on for a computer
+/// or an explicit `video.frame_rate = 60`. `config_apply` and the mod loader both ask this, so
+/// they cannot disagree.
+pub(crate) fn speedfix_enabled() -> bool {
+    let setting = config_get("mods.speedfix", "");
+    if setting.is_empty() {
+        is_computer(std::env::consts::OS) || config_get("video.frame_rate", "") == "60"
+    } else {
+        !on_off(&setting, "").is_empty()
+    }
+}
+
 /// Whether `target_os` is one of the desktop computers: Linux, Windows and macOS. Android and
 /// iOS keep their own defaults.
 fn is_computer(target_os: &str) -> bool {
@@ -974,13 +986,8 @@ pub fn config_apply() {
     let ptbr_enabled = !on_off(&config_get("mods.ptbr", "0"), &data_root).is_empty();
     // On a computer, SpeedFix is on unless config.ini says otherwise; Android and iOS keep
     // it off. An explicit `video.frame_rate = 60` asks for it too, as before.
-    let speedfix_setting = config_get("mods.speedfix", "");
     let frame_rate_setting = config_get("video.frame_rate", "");
-    let speedfix_enabled = if speedfix_setting.is_empty() {
-        is_computer(std::env::consts::OS) || frame_rate_setting == "60"
-    } else {
-        !on_off(&speedfix_setting, &data_root).is_empty()
-    };
+    let speedfix_enabled = speedfix_enabled();
     // With no frame rate set, SpeedFix being on means 60; an explicit value (e.g. 30) wins.
     let effective_frame_rate = if !frame_rate_setting.is_empty() {
         frame_rate_setting
