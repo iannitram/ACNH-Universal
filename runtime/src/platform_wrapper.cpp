@@ -519,6 +519,28 @@ std::string data_root() {
 }
 #endif
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// The Saves page's save sync (platform.h, SaveSync): the relay's status and Sync now in Rust
+// (crates/runtime/src/relay_ios.rs), behind the shared host's nx::plat:: entry points.
+extern "C" void acnh_platform_save_sync_status(bool* offered, int* ready, int* outcome, int64_t* last, char* service,
+                                                size_t cap, bool* can_set_up);
+extern "C" bool acnh_platform_save_sync_now();
+extern "C" bool acnh_platform_save_sync_set_up();
+
+SaveSync save_sync_status() {
+    SaveSync s;
+    char service[64] = {};
+    acnh_platform_save_sync_status(&s.offered, &s.ready, &s.outcome, &s.last_unix, service, sizeof service,
+                                   &s.can_set_up);
+    s.service = service;
+    return s;
+}
+
+bool save_sync_now() { return acnh_platform_save_sync_now(); }
+
+bool save_sync_set_up() { return acnh_platform_save_sync_set_up(); }
+#endif
+
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
 void thread_cpu_watch() { acnh_platform_thread_cpu_watch(); }  // NX_THREAD_CPU
 #endif

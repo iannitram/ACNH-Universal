@@ -1,4 +1,5 @@
-// What the runtime needs from the host OS. platform_mac.cpp, platform_linux.cpp, platform_android.cpp and, on Windows,
+// What the runtime needs from the host OS. The Linux, macOS and iOS hosts are Rust
+// (crates/runtime/src/platform/unix.rs and unix_main.rs); platform_android.cpp and, on Windows,
 // platform_win.cpp with platform_sdl.cpp implement it.
 #pragma once
 
@@ -198,7 +199,7 @@ struct PadState {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
-// Players 2.. (index 1..kMaxPlayers-1): one more controller each (platform_mac.cpp, platform_linux.cpp). false
+// Players 2.. (index 1..kMaxPlayers-1): one more controller each (the shared SDL host). false
 // while that player has none, and on hosts that only drive player 1.
 constexpr int kMaxPlayers = 4;
 bool read_player_pad(int index, PadState& p);

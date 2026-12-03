@@ -1,4 +1,5 @@
-// The PC keyboard's keys on the pad (platform_sdl.cpp, platform_linux.cpp, platform_mac.cpp). No SDL calls here:
+// The PC keyboard's keys on the pad (platform_sdl_wrapper.cpp, Windows; crates/runtime/src/platform/sdl/input.rs is
+// the Rust twin the Linux, macOS and iPad hosts use). No SDL calls here:
 // tests/pad_keys_test.cpp.
 #pragma once
 #include <cstdint>
