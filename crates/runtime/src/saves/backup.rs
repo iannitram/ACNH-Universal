@@ -86,11 +86,40 @@ pub(crate) fn migrate_flat_backups(data_root: &str) {
     }
 }
 
+/// Checks that the copied tree is the save it was taken from, puts it on the disk, then gives it its name.
+pub(crate) fn finish_backup(dir: &Path, tmp: &Path, final_path: &Path, err: &mut String) -> bool {
+    if !same_tree(dir, tmp) {
+        let _ = fs::remove_dir_all(tmp);
+        set_err(
+            err,
+            "the backup isn't the same as the save (is the game saving?)",
+        );
+        return false;
+    }
+    if !sync_tree(tmp, err) {
+        let _ = fs::remove_dir_all(tmp);
+        return false;
+    }
+    if let Err(e) = fs::rename(tmp, final_path) {
+        let _ = fs::remove_dir_all(tmp);
+        set_err(err, format!("cannot finish the backup: {e}"));
+        return false;
+    }
+    true
+}
+
 pub(crate) fn backup_locked(data_root: &str, err: &mut String, automatic: bool) -> String {
     let dir = device_dir(data_root);
-    if !non_empty_dir(&dir) {
-        set_err(err, "no save to back up");
-        return String::new();
+    match holds(&dir) {
+        Holds::Nothing => {
+            set_err(err, "no save to back up");
+            return String::new();
+        }
+        Holds::Unknown => {
+            set_err(err, "the save can't be read");
+            return String::new();
+        }
+        Holds::Files => {}
     }
     let bdir = backups_dir(data_root);
     let _ = fs::create_dir_all(&bdir);
@@ -118,10 +147,15 @@ pub(crate) fn backup_locked(data_root: &str, err: &mut String, automatic: bool) 
         let _ = fs::remove_dir_all(&tmp);
         return String::new();
     }
-    if let Err(e) = fs::rename(&tmp, &final_path) {
-        let _ = fs::remove_dir_all(&tmp);
-        set_err(err, format!("cannot finish the backup: {e}"));
+    if !finish_backup(&dir, &tmp, &final_path, err) {
         return String::new();
+    }
+    let broot = backups_root(data_root);
+    let uroot = user_dir(data_root);
+    for d in [&bdir, &broot, &uroot] {
+        if !sync_dir(d, err) {
+            return String::new();
+        }
     }
     let name = format!(
         "{}/{}",
@@ -195,7 +229,9 @@ pub(crate) fn import_locked(
     err: &mut String,
     changed: &mut bool,
 ) -> bool {
-    recover(data_root);
+    if !recover(data_root, err) {
+        return false;
+    }
     let staging = PathBuf::from(format!("{}.new", path_utf8(&device_dir(data_root))));
     let _ = fs::create_dir_all(user_dir(data_root));
     let _ = fs::remove_dir_all(&staging);
@@ -222,22 +258,49 @@ pub(crate) fn import_locked(
             let _ = fs::remove_dir_all(&staging);
             return false;
         }
+        if !same_tree(&root, &staging) {
+            let _ = fs::remove_dir_all(&staging);
+            set_err(err, "the copy of the save isn't the same as it");
+            return false;
+        }
     }
     if !flat_save(&staging, Some(err)) {
         let _ = fs::remove_dir_all(&staging);
         return false;
     }
-    if non_empty_dir(&device_dir(data_root)) {
+    if check_save(&staging) != Save::Whole {
+        let _ = fs::remove_dir_all(&staging);
+        set_err(err, "the copy of the save can't be read");
+        return false;
+    }
+    if !sync_tree(&staging, err) {
+        let _ = fs::remove_dir_all(&staging);
+        return false;
+    }
+    // Only a folder known to be empty needs no backup. The save that was in play is compared with the backup, and
+    // only deleted when it is the same: the backup may be pruned, and the game may have saved meanwhile.
+    let mut copies: Vec<PathBuf> = Vec::new();
+    if holds(&device_dir(data_root)) != Holds::Nothing {
         let mut berr = String::new();
-        if backup_locked(data_root, &mut berr, false).is_empty() {
+        let backup = backup_locked(data_root, &mut berr, false);
+        if backup.is_empty() {
             let _ = fs::remove_dir_all(&staging);
             set_err(err, format!("cannot back up the current save: {berr}"));
             return false;
         }
+        copies.push(backups_root(data_root).join(backup));
     }
-    if !swap_in(data_root, &staging, err, changed) {
+    let swap = swap_in(data_root, &staging, err);
+    if swap != Swap::Unchanged {
+        *changed = true;
+    }
+    if swap != Swap::Swapped {
         let _ = fs::remove_dir_all(&staging);
         return false;
+    }
+    let mut left = String::new();
+    if !settle_old(data_root, &copies, &mut left) {
+        host_log(&format!("saves: {left}")); // the next start does
     }
     host_log(&format!("saves: imported {}", path_utf8(from)));
     true
