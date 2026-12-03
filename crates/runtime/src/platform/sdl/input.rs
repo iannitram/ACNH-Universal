@@ -3,7 +3,7 @@
 //!
 //! Ported from `read_gamepad`, `sample_input`'s keyboard part, `InputOptions`/`kKeyNames` and
 //! `pad_keys.h` as they were in the former host wrappers (`platform_unix_host.cpp` and
-//! `platform_mac_wrapper.cpp` now hold the C++ hooks) and `platform_sdl_wrapper.cpp` (Windows).
+//! `platform_mac_wrapper.cpp` now hold the C++ hooks, Windows' in `platform_win_host.cpp`).
 //! Nothing here calls SDL and nothing here is wired into the loop yet.
 
 // #630 wires these items into the SDL host's input loop; until then nothing calls them.

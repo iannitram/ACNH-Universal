@@ -1,5 +1,5 @@
-// What the runtime needs from the host OS. platform_mac_wrapper.cpp, platform_linux_wrapper.cpp,
-// platform_android_wrapper.cpp and, on Windows, platform_win_wrapper.cpp with platform_sdl_wrapper.cpp implement it.
+// What the runtime needs from the host OS. platform_mac_wrapper.cpp, platform_android_wrapper.cpp and, on Windows,
+// platform_win_host.cpp implement it.
 #pragma once
 
 #include <cstddef>

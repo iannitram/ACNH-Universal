@@ -91,7 +91,7 @@ uint64_t run_button() {
 }
 
 // Settings > Controls > Confirm / cancel buttons (input.layout), as on the other hosts
-// (platform_sdl_wrapper.cpp): "console" keeps the game's A on the right face button, "xbox" puts it on the
+// (platform_win_host.cpp): "console" keeps the game's A on the right face button, "xbox" puts it on the
 // bottom one, "auto" (the default) chooses by the controller in hand: the right one on Nintendo's own pads,
 // the bottom one on every other (Xbox, PlayStation, a Razer Kishi: their bottom button is the one labelled A or
 // cross). With "console" as the default, an Xbox-labelled pad's A was the game's B: it went through dialogue

@@ -754,12 +754,13 @@ elseif(UNIX)
     # The executable (PIE) loads near 0x55_5555_0000_0000, far above the guest ranges (0x40_0000_0000 and up). The
     # game runs on its own thread with a 64 MiB stack (platform_linux_wrapper.cpp).
 else()
-    # Windows: SDL3 (window, input, audio, pickers: platform_sdl_wrapper.cpp) from SDL's VC development package
-    # (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the OS part in platform_win_wrapper.cpp, and the
-    # Vulkan loader of the GPU driver. Vulkan headers: NX_VULKAN_INCLUDE (the setup's Vulkan-Headers) or the LunarG SDK.
+    # Windows: SDL3 (window, input, audio, pickers; the C++ host hooks in platform_win_host.cpp) from SDL's VC
+    # development package (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the rest in Rust (platform/windows.rs,
+    # platform/windows_main.rs), and the Vulkan loader of the GPU driver. Vulkan headers: NX_VULKAN_INCLUDE (the setup's
+    # Vulkan-Headers) or the LunarG SDK.
     find_package(SDL3 REQUIRED CONFIG)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS "${NX_VULKAN_SDK}/Include")
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win_wrapper.cpp runtime/src/platform_sdl_wrapper.cpp
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win_host.cpp
                    runtime/src/app_icon.cpp assets/acnhrecomp.manifest)
     nx_add_windows_rc(${NX_GAME} assets/acnhrecomp.rc)
     # Parsing these again took most of the runtime's compile time. Each file still includes what it uses: the other

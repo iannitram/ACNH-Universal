@@ -3,8 +3,8 @@
 //! `runtime/src/thermal.cpp`, and `runtime/src/perf_hint.cpp`.
 //!
 //! `runtime/src/platform_wrapper.cpp`, `runtime/src/platform_unix_host.cpp` (Linux, macOS and
-//! iOS) and the thin per-OS wrappers (`platform_mac_wrapper.cpp` for iOS, `platform_win_wrapper.cpp`,
-//! `platform_sdl_wrapper.cpp`, `platform_android_wrapper.cpp`,
+//! iOS), `runtime/src/platform_win_host.cpp` (Windows) and the remaining per-OS wrappers
+//! (`platform_mac_wrapper.cpp` for iOS, `platform_android_wrapper.cpp`,
 //! `platform_android_input_wrapper.cpp`, `platform_android_audio_wrapper.cpp`) provide the
 //! OS/SDL3/JNI/NDK host callbacks and forward `nx::plat::*` entry points here.
 
@@ -38,6 +38,11 @@ pub mod windows;
 /// The Linux and macOS player's `main` and crash handler (only in the SDL-host player build).
 #[cfg(all(acnh_sdl_host, any(target_os = "linux", target_os = "macos")))]
 mod unix_main;
+
+/// The Windows player's `main`, crash handler and hardware watchpoints (only in the SDL-host
+/// player build).
+#[cfg(all(acnh_sdl_host, target_os = "windows"))]
+mod windows_main;
 
 use thermal::*;
 
