@@ -69,16 +69,76 @@ hub pull --address <ip:port> --name <device> --peer <hub> [--target <os>] [--pre
 hub report --address <ip:port> --name <device> --peer <hub> --target <os> --version <version> --build-id <id> --last-sync <seconds> --free <bytes>";
 const NAME: &str = "Animal Crossing: New Horizons";
 
+/// What `fail` needs of every command's own options.
+trait Common {
+    fn json(&self) -> bool;
+}
+
+macro_rules! common {
+    ($($type:ty),* $(,)?) => {
+        $(impl Common for $type {
+            fn json(&self) -> bool {
+                self.json
+            }
+        })*
+    };
+}
+
+/// `check --game <folder>`.
 #[derive(Default)]
-struct Options {
-    command: String,
+struct CheckOptions {
+    game: Option<PathBuf>,
+    json: bool,
+    help: bool,
+}
+
+/// `build --game <folder> [--target <os>] [--out <folder>]`.
+#[derive(Default)]
+struct BuildOptions {
     game: Option<PathBuf>,
     target: Option<String>,
     out: Option<PathBuf>,
-    profile: Option<String>,
     json: bool,
     help: bool,
+}
+
+/// `play [--profile <id>] [--keep relay|here] [--anyway]`.
+#[derive(Default)]
+struct PlayOptions {
+    profile: Option<String>,
+    keep: Option<Keep>,
+    anyway: bool,
+    json: bool,
+    help: bool,
+}
+
+/// `sync setup|sign-in|status|off|push`; `sync.rs` reads these fields.
+#[derive(Default)]
+pub(crate) struct SyncOptions {
     hub_action: Option<String>,
+    sync_arg: Option<String>,
+    server: Option<String>,
+    user: Option<String>,
+    device: Option<String>,
+    keep: Option<Keep>,
+    json: bool,
+    help: bool,
+}
+
+/// The name `sync.rs` knows the `sync` command's options by.
+pub(crate) type Options = SyncOptions;
+
+/// Commands that take no options but `--json` and `--help`.
+#[derive(Default)]
+struct PlainOptions {
+    json: bool,
+    help: bool,
+}
+
+/// `hub publish|serve|pair|pull|report`.
+#[derive(Default)]
+struct HubOptions {
+    action: Option<String>,
     address: Option<String>,
     name: Option<String>,
     peer: Option<String>,
@@ -89,165 +149,550 @@ struct Options {
     version: Option<String>,
     commit: Option<String>,
     build_id: Option<String>,
-    abi: Option<String>,
     last_sync: Option<String>,
     free: Option<String>,
-    keep: Option<Keep>,
-    anyway: bool,
-    server: Option<String>,
-    user: Option<String>,
-    device: Option<String>,
-    sync_arg: Option<String>,
-    os: Option<String>,
+    out: Option<PathBuf>,
+    target: Option<String>,
     install: Option<PathBuf>,
-    android: bool,
-    sizes: Option<PathBuf>,
-    packages: Vec<String>,
-    dev_args: Vec<String>,
+    json: bool,
+    help: bool,
 }
 
-fn parse(args: &[String]) -> std::result::Result<Options, String> {
-    let mut options = Options::default();
+/// The hidden `dev fetch-zig|shader-tool|rust-licenses`.
+#[derive(Default)]
+struct DevOptions {
+    action: Option<String>,
+    args: Vec<String>,
+    android: bool,
+    sizes: Option<PathBuf>,
+    target: Option<String>,
+    packages: Vec<String>,
+    json: bool,
+    help: bool,
+}
+
+/// `cloud-upload --os <os> --install <folder> --prepared <folder> --build-id <id> --abi <abi>`.
+#[derive(Default)]
+struct CloudUploadOptions {
+    os: Option<String>,
+    install: Option<PathBuf>,
+    prepared: Option<PathBuf>,
+    build_id: Option<String>,
+    abi: Option<String>,
+    json: bool,
+    help: bool,
+}
+
+/// `manifest --out <game folder> --build-id <id> --abi <abi>`.
+#[derive(Default)]
+struct ManifestOptions {
+    out: Option<PathBuf>,
+    build_id: Option<String>,
+    abi: Option<String>,
+    json: bool,
+    help: bool,
+}
+
+common!(
+    CheckOptions,
+    BuildOptions,
+    PlayOptions,
+    SyncOptions,
+    PlainOptions,
+    HubOptions,
+    DevOptions,
+    CloudUploadOptions,
+    ManifestOptions,
+);
+
+/// Every flag a command may know, so one given to the wrong command can be named.
+const VALUE_FLAGS: &[&str] = &[
+    "--game",
+    "--target",
+    "--out",
+    "--profile",
+    "--address",
+    "--name",
+    "--peer",
+    "--hub",
+    "--prepared",
+    "--version",
+    "--commit",
+    "--build-id",
+    "--abi",
+    "--last-sync",
+    "--free",
+    "--keep",
+    "--server",
+    "--user",
+    "--device",
+    "--os",
+    "--install",
+    "--package",
+    "--sizes",
+];
+const BOOL_FLAGS: &[&str] = &["--anyway", "--pair", "--with-prepared", "--android"];
+
+/// What one command accepts: its flags, whether it takes an action, and how many more
+/// positionals follow it.
+struct Accepts<'a> {
+    values: &'a [&'a str],
+    bools: &'a [&'a str],
+    action: bool,
+    extra: usize,
+}
+
+/// The flags and positionals found, before they are put into a command's own struct.
+#[derive(Default)]
+struct Raw {
+    json: bool,
+    help: bool,
+    action: Option<String>,
+    positionals: Vec<String>,
+    values: Vec<(String, String)>,
+    bools: Vec<String>,
+}
+
+impl Raw {
+    /// The last value given to `flag`, as the flat `set_value` took the last one.
+    fn value(&self, flag: &str) -> Option<String> {
+        self.values
+            .iter()
+            .rev()
+            .find(|(name, _)| name == flag)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn has(&self, flag: &str) -> bool {
+        self.bools.iter().any(|name| name == flag)
+    }
+}
+
+fn scan(command: &str, args: &[String], accepts: Accepts<'_>) -> std::result::Result<Raw, String> {
+    let mut raw = Raw::default();
     let mut index = 0;
     while index < args.len() {
         let arg = &args[index];
-        if options.command.is_empty() {
-            match arg.as_str() {
-                "--json" => {
-                    options.json = true;
-                    index += 1;
-                }
-                "--help" | "-h" => {
-                    options.help = true;
-                    index += 1;
-                }
-                _ if arg.starts_with('-') => {
-                    return Err(format!("unknown option {arg}\n{USAGE}"));
-                }
-                _ => {
-                    options.command = arg.clone();
-                    index += 1;
-                }
+        if !arg.starts_with('-') {
+            if accepts.action && raw.action.is_none() {
+                raw.action = Some(arg.clone());
+                index += 1;
+                continue;
             }
-            continue;
-        }
-
-        if matches!(options.command.as_str(), "hub" | "sync" | "dev")
-            && options.hub_action.is_none()
-            && !arg.starts_with('-')
-        {
-            options.hub_action = Some(arg.clone());
-            index += 1;
-            continue;
-        }
-        if options.command == "dev" && options.hub_action.is_some() && !arg.starts_with('-') {
-            options.dev_args.push(arg.clone());
-            index += 1;
-            continue;
-        }
-        if options.command == "sync"
-            && options.hub_action.is_some()
-            && options.sync_arg.is_none()
-            && !arg.starts_with('-')
-        {
-            options.sync_arg = Some(arg.clone());
-            index += 1;
-            continue;
+            if raw.positionals.len() < accepts.extra {
+                raw.positionals.push(arg.clone());
+                index += 1;
+                continue;
+            }
+            return Err(format!("unknown option {arg}\n{USAGE}"));
         }
 
         let (flag, inline) = match arg.split_once('=') {
             Some((flag, value)) => (flag, Some(value.to_owned())),
             None => (arg.as_str(), None),
         };
-        match flag {
-            "--json" if inline.is_none() => {
-                options.json = true;
-                index += 1;
+        if flag == "--json" {
+            if inline.is_some() {
+                return Err(format!("unknown option {arg}\n{USAGE}"));
             }
-            "--help" | "-h" if inline.is_none() => {
-                options.help = true;
-                index += 1;
-            }
-            "--anyway" if inline.is_none() => {
-                options.anyway = true;
-                index += 1;
-            }
-            "--pair" if inline.is_none() => {
-                options.pair = true;
-                index += 1;
-            }
-            "--with-prepared" if inline.is_none() => {
-                options.with_prepared = true;
-                index += 1;
-            }
-            "--android" if inline.is_none() => {
-                options.android = true;
-                index += 1;
-            }
-            "--game" | "--target" | "--out" | "--profile" | "--address" | "--name" | "--peer"
-            | "--hub" | "--prepared" | "--version" | "--commit" | "--build-id" | "--abi"
-            | "--last-sync" | "--free" | "--keep" | "--server" | "--user" | "--device" | "--os"
-            | "--install" | "--package" | "--sizes" => {
-                let value = match inline {
-                    Some(value) => {
-                        index += 1;
-                        value
-                    }
-                    None => {
-                        let value = args
-                            .get(index + 1)
-                            .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
-                            .clone();
-                        index += 2;
-                        value
-                    }
-                };
-                set_value(&mut options, flag, value)?;
-            }
-            _ => return Err(format!("unknown option {arg}\n{USAGE}")),
+            raw.json = true;
+            index += 1;
+            continue;
         }
+        if flag == "--help" || flag == "-h" {
+            if inline.is_some() {
+                return Err(format!("unknown option {arg}\n{USAGE}"));
+            }
+            raw.help = true;
+            index += 1;
+            continue;
+        }
+        if accepts.bools.contains(&flag) {
+            if inline.is_some() {
+                return Err(format!("unknown option {arg}\n{USAGE}"));
+            }
+            raw.bools.push(flag.to_owned());
+            index += 1;
+            continue;
+        }
+        if accepts.values.contains(&flag) {
+            let value = match inline {
+                Some(value) => {
+                    index += 1;
+                    value
+                }
+                None => {
+                    let value = args
+                        .get(index + 1)
+                        .ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?
+                        .clone();
+                    index += 2;
+                    value
+                }
+            };
+            if flag == "--keep" && !matches!(value.as_str(), "relay" | "here") {
+                return Err(format!(
+                    "--keep takes relay or here
+{USAGE}"
+                ));
+            }
+            raw.values.push((flag.to_owned(), value));
+            continue;
+        }
+        if VALUE_FLAGS.contains(&flag) || BOOL_FLAGS.contains(&flag) {
+            return Err(format!("{command} does not take {flag}\n{USAGE}"));
+        }
+        return Err(format!("unknown option {arg}\n{USAGE}"));
     }
-
-    if options.command.is_empty() && !options.help {
-        return Err(USAGE.to_owned());
-    }
-    Ok(options)
+    Ok(raw)
 }
 
-fn set_value(options: &mut Options, flag: &str, value: String) -> std::result::Result<(), String> {
-    match flag {
-        "--game" => options.game = Some(PathBuf::from(value)),
-        "--target" => options.target = Some(value),
-        "--out" => options.out = Some(PathBuf::from(value)),
-        "--profile" => options.profile = Some(value),
-        "--address" => options.address = Some(value),
-        "--name" => options.name = Some(value),
-        "--peer" => options.peer = Some(value),
-        "--hub" => options.hub = Some(value),
-        "--prepared" => options.prepared = Some(PathBuf::from(value)),
-        "--version" => options.version = Some(value),
-        "--commit" => options.commit = Some(value),
-        "--build-id" => options.build_id = Some(value),
-        "--abi" => options.abi = Some(value),
-        "--last-sync" => options.last_sync = Some(value),
-        "--free" => options.free = Some(value),
-        "--keep" => {
-            options.keep = Some(match value.as_str() {
+fn keep(raw: &Raw) -> std::result::Result<Option<Keep>, String> {
+    let mut chosen = None;
+    for (flag, value) in &raw.values {
+        if flag == "--keep" {
+            chosen = Some(match value.as_str() {
                 "relay" => Keep::Server,
                 "here" => Keep::Local,
                 _ => return Err(format!("--keep takes relay or here\n{USAGE}")),
-            })
+            });
         }
-        "--server" => options.server = Some(value),
-        "--user" => options.user = Some(value),
-        "--device" => options.device = Some(value),
-        "--os" => options.os = Some(value),
-        "--install" => options.install = Some(PathBuf::from(value)),
-        "--sizes" => options.sizes = Some(PathBuf::from(value)),
-        "--package" => options.packages.push(value),
-        _ => return Err(format!("unknown option {flag}\n{USAGE}")),
     }
-    Ok(())
+    Ok(chosen)
+}
+
+fn parse_check(command: &str, args: &[String]) -> std::result::Result<CheckOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--game"],
+            bools: &[],
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(CheckOptions {
+        game: raw.value("--game").map(PathBuf::from),
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+fn parse_build(command: &str, args: &[String]) -> std::result::Result<BuildOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--game", "--target", "--out"],
+            bools: &[],
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(BuildOptions {
+        game: raw.value("--game").map(PathBuf::from),
+        target: raw.value("--target"),
+        out: raw.value("--out").map(PathBuf::from),
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+fn parse_play(command: &str, args: &[String]) -> std::result::Result<PlayOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--profile", "--keep"],
+            bools: &["--anyway"],
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(PlayOptions {
+        profile: raw.value("--profile"),
+        keep: keep(&raw)?,
+        anyway: raw.has("--anyway"),
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+fn parse_sync(command: &str, args: &[String]) -> std::result::Result<SyncOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--server", "--user", "--device", "--keep"],
+            bools: &[],
+            action: true,
+            extra: 1,
+        },
+    )?;
+    Ok(SyncOptions {
+        server: raw.value("--server"),
+        user: raw.value("--user"),
+        device: raw.value("--device"),
+        keep: keep(&raw)?,
+        hub_action: raw.action,
+        sync_arg: raw.positionals.into_iter().next(),
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+fn parse_plain(command: &str, args: &[String]) -> std::result::Result<PlainOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &[],
+            bools: &[],
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(PlainOptions {
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+fn parse_hub(command: &str, args: &[String]) -> std::result::Result<HubOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &[
+                "--address",
+                "--name",
+                "--peer",
+                "--hub",
+                "--prepared",
+                "--version",
+                "--commit",
+                "--build-id",
+                "--last-sync",
+                "--free",
+                "--out",
+                "--target",
+                "--install",
+            ],
+            bools: &["--pair", "--with-prepared"],
+            action: true,
+            extra: 0,
+        },
+    )?;
+    Ok(HubOptions {
+        address: raw.value("--address"),
+        name: raw.value("--name"),
+        peer: raw.value("--peer"),
+        hub: raw.value("--hub"),
+        prepared: raw.value("--prepared").map(PathBuf::from),
+        pair: raw.has("--pair"),
+        with_prepared: raw.has("--with-prepared"),
+        version: raw.value("--version"),
+        commit: raw.value("--commit"),
+        build_id: raw.value("--build-id"),
+        last_sync: raw.value("--last-sync"),
+        free: raw.value("--free"),
+        out: raw.value("--out").map(PathBuf::from),
+        target: raw.value("--target"),
+        install: raw.value("--install").map(PathBuf::from),
+        action: raw.action,
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+fn parse_dev(command: &str, args: &[String]) -> std::result::Result<DevOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--sizes", "--target", "--package"],
+            bools: &["--android"],
+            action: true,
+            extra: usize::MAX,
+        },
+    )?;
+    Ok(DevOptions {
+        android: raw.has("--android"),
+        sizes: raw.value("--sizes").map(PathBuf::from),
+        target: raw.value("--target"),
+        packages: raw
+            .values
+            .iter()
+            .filter(|(flag, _)| flag == "--package")
+            .map(|(_, value)| value.clone())
+            .collect(),
+        action: raw.action,
+        args: raw.positionals,
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn parse_cloud_upload(
+    command: &str,
+    args: &[String],
+) -> std::result::Result<CloudUploadOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--os", "--install", "--prepared", "--build-id", "--abi"],
+            bools: &[],
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(CloudUploadOptions {
+        os: raw.value("--os"),
+        install: raw.value("--install").map(PathBuf::from),
+        prepared: raw.value("--prepared").map(PathBuf::from),
+        build_id: raw.value("--build-id"),
+        abi: raw.value("--abi"),
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+fn parse_manifest(command: &str, args: &[String]) -> std::result::Result<ManifestOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: &["--out", "--build-id", "--abi"],
+            bools: &[],
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(ManifestOptions {
+        out: raw.value("--out").map(PathBuf::from),
+        build_id: raw.value("--build-id"),
+        abi: raw.value("--abi"),
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+/// `help` and unknown commands keep the old open parser: the command is reported after.
+fn parse_other(command: &str, args: &[String]) -> std::result::Result<PlainOptions, String> {
+    let raw = scan(
+        command,
+        args,
+        Accepts {
+            values: VALUE_FLAGS,
+            bools: BOOL_FLAGS,
+            action: false,
+            extra: 0,
+        },
+    )?;
+    Ok(PlainOptions {
+        json: raw.json,
+        help: raw.help,
+    })
+}
+
+/// The options one command line asked for, in that command's own struct.
+enum Command {
+    Check(CheckOptions),
+    Build(BuildOptions),
+    Play(PlayOptions),
+    Sync(SyncOptions),
+    SteamAdd(PlainOptions),
+    Hub(Box<HubOptions>),
+    Fleet(PlainOptions),
+    Dev(DevOptions),
+    Manifest(ManifestOptions),
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    CloudUpload(CloudUploadOptions),
+    Unknown(PlainOptions),
+}
+
+impl Command {
+    fn help(&self) -> bool {
+        match self {
+            Command::Check(o) => o.help,
+            Command::Build(o) => o.help,
+            Command::Play(o) => o.help,
+            Command::Sync(o) => o.help,
+            Command::SteamAdd(o) => o.help,
+            Command::Hub(o) => o.help,
+            Command::Fleet(o) => o.help,
+            Command::Dev(o) => o.help,
+            Command::Manifest(o) => o.help,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            Command::CloudUpload(o) => o.help,
+            Command::Unknown(o) => o.help,
+        }
+    }
+}
+
+struct Line {
+    command: String,
+    options: Command,
+}
+
+fn dispatch(command: &str, args: &[String]) -> std::result::Result<Command, String> {
+    Ok(match command {
+        "check" => Command::Check(parse_check(command, args)?),
+        "build" => Command::Build(parse_build(command, args)?),
+        "play" => Command::Play(parse_play(command, args)?),
+        "sync" => Command::Sync(parse_sync(command, args)?),
+        "steam-add" => Command::SteamAdd(parse_plain(command, args)?),
+        "hub" => Command::Hub(Box::new(parse_hub(command, args)?)),
+        "fleet" => Command::Fleet(parse_plain(command, args)?),
+        "dev" => Command::Dev(parse_dev(command, args)?),
+        "manifest" => Command::Manifest(parse_manifest(command, args)?),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        "cloud-upload" => Command::CloudUpload(parse_cloud_upload(command, args)?),
+        _ => Command::Unknown(parse_other(command, args)?),
+    })
+}
+
+fn parse(args: &[String]) -> std::result::Result<Line, String> {
+    // `--json` and `--help` may come before the command, as they always could.
+    let mut prefix = Vec::new();
+    let mut command = String::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--json" | "--help" | "-h" => {
+                prefix.push(arg.clone());
+                index += 1;
+            }
+            _ if arg.starts_with('-') => {
+                return Err(format!("unknown option {arg}\n{USAGE}"));
+            }
+            _ => {
+                command = arg.clone();
+                index += 1;
+                break;
+            }
+        }
+    }
+    if command.is_empty() {
+        if prefix.iter().any(|flag| flag == "--help" || flag == "-h") {
+            return Ok(Line {
+                command,
+                options: Command::Unknown(PlainOptions {
+                    json: prefix.iter().any(|flag| flag == "--json"),
+                    help: true,
+                }),
+            });
+        }
+        return Err(USAGE.to_owned());
+    }
+    let mut rest = prefix;
+    rest.extend_from_slice(&args[index..]);
+    let options = dispatch(&command, &rest)?;
+    Ok(Line { command, options })
 }
 
 /// Where `play` gets its relay: the save-relay setup on this machine (`Open`), or one the
@@ -296,51 +741,74 @@ pub fn run_process(args: Vec<String>) -> i32 {
 
 /// Run one command line: the exit code, with its messages on `cx.out` and `cx.err`.
 pub fn run(args: Vec<String>, cx: &mut Context<'_>) -> i32 {
-    let options = match parse(&args) {
-        Ok(options) => options,
+    let line = match parse(&args) {
+        Ok(line) => line,
         Err(usage) => {
             println!("{usage}");
             return 2;
         }
     };
-    if options.help || options.command == "help" {
+    if line.options.help() || line.command == "help" {
         println!("{USAGE}");
         return 0;
     }
-    // Checked after `--help`, so `build --help` and `check --help` print the usage and exit 0.
-    if matches!(options.command.as_str(), "check" | "build") && options.game.is_none() {
-        println!("--game <folder> is needed\n{USAGE}");
-        return 2;
-    }
 
-    let result = match options.command.as_str() {
-        "check" => check(&options),
-        "build" => build(&options),
-        "play" => play(&options, cx),
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        "sync" => sync::command(&options, cx),
-        "steam-add" => steam_add(&options),
-        "hub" => hub_command(&options, cx),
-        "fleet" => fleet_command(&options),
-        "dev" => dev_command(&options),
-        "manifest" => manifest_command(&options, cx),
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        "cloud-upload" => cloud_upload(&options, cx),
-        _ => {
-            println!("{USAGE}");
-            return 2;
+    match line.options {
+        Command::Check(options) => {
+            if options.game.is_none() {
+                println!("--game <folder> is needed\n{USAGE}");
+                return 2;
+            }
+            outcome(check(&options), &options, cx)
         }
-    };
+        Command::Build(options) => {
+            if options.game.is_none() {
+                println!("--game <folder> is needed\n{USAGE}");
+                return 2;
+            }
+            outcome(build(&options), &options, cx)
+        }
+        Command::Play(options) => outcome(play(&options, cx), &options, cx),
+        Command::Sync(options) => {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                outcome(sync::command(&options, cx), &options, cx)
+            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                let _ = options;
+                println!("{USAGE}");
+                2
+            }
+        }
+        Command::SteamAdd(options) => outcome(steam_add(&options), &options, cx),
+        Command::Hub(options) => {
+            let options = *options;
+            outcome(hub_command(&options, cx), &options, cx)
+        }
+        Command::Fleet(options) => outcome(fleet_command(&options), &options, cx),
+        Command::Dev(options) => outcome(dev_command(&options), &options, cx),
+        Command::Manifest(options) => outcome(manifest_command(&options, cx), &options, cx),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Command::CloudUpload(options) => outcome(cloud_upload(&options, cx), &options, cx),
+        Command::Unknown(_) => {
+            println!("{USAGE}");
+            2
+        }
+    }
+}
 
+/// A command's result, with a failure printed the way that command's `--json` asks.
+fn outcome<O: Common>(result: Result<i32>, options: &O, cx: &mut Context<'_>) -> i32 {
     match result {
         Ok(code) => code,
-        Err(error) => fail(&options, cx, &error, 1),
+        Err(error) => fail(options, cx, &error, 1),
     }
 }
 
 /// Print `error` (its `code()` with `--json`) and give `exit`.
-pub(crate) fn fail(options: &Options, cx: &mut Context<'_>, error: &Error, exit: i32) -> i32 {
-    let _ = if options.json {
+pub(crate) fn fail<O: Common>(options: &O, cx: &mut Context<'_>, error: &Error, exit: i32) -> i32 {
+    let _ = if options.json() {
         writeln!(cx.out, "{{\"code\":\"{}\"}}", error.code())
     } else {
         writeln!(cx.err, "{error}")
@@ -356,7 +824,7 @@ pub(crate) fn required_text<'a>(value: &'a Option<String>, label: &str) -> Resul
         .ok_or_else(|| Error::Config(format!("{label} is required")))
 }
 
-fn check(options: &Options) -> Result<i32> {
+fn check(options: &CheckOptions) -> Result<i32> {
     let game = options
         .game
         .as_deref()
@@ -371,7 +839,7 @@ fn check(options: &Options) -> Result<i32> {
     Ok(0)
 }
 
-fn build(options: &Options) -> Result<i32> {
+fn build(options: &BuildOptions) -> Result<i32> {
     let game = options
         .game
         .as_deref()
@@ -448,7 +916,7 @@ pub fn play_env(os: Os, vars: &Vars, launcher: &Path) -> Result<Vec<(String, Str
     acnh_core::player_env::player_env(os, &dirs, launcher, game_root)
 }
 
-fn play(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
+fn play(options: &PlayOptions, cx: &mut Context<'_>) -> Result<i32> {
     let os = cx.os;
     let vars = Vars::from_lookup(os, cx.var)?;
     let dirs = AppDirs::for_os(os, &vars);
@@ -764,7 +1232,7 @@ pub(crate) fn report_sync(out: &mut dyn Write, step: &str, sync: &Sync) -> Resul
     Ok(())
 }
 
-fn steam_add(_options: &Options) -> Result<i32> {
+fn steam_add(_options: &PlainOptions) -> Result<i32> {
     let os = Os::current();
     let vars = Vars::from_lookup(os, |name| std::env::var(name).ok())?;
     let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
@@ -811,7 +1279,7 @@ fn required<'a>(value: &'a Option<String>, label: &str) -> Result<&'a str> {
         .ok_or_else(|| Error::Hub(format!("{label} is required")))
 }
 
-fn address(options: &Options) -> Result<SocketAddr> {
+fn address(options: &HubOptions) -> Result<SocketAddr> {
     let address: SocketAddr = required(&options.address, "--address")?
         .parse()
         .map_err(|_| Error::Hub("invalid address".into()))?;
@@ -823,7 +1291,7 @@ fn address(options: &Options) -> Result<SocketAddr> {
     Ok(address)
 }
 
-fn target(options: &Options) -> Result<Os> {
+fn target(options: &HubOptions) -> Result<Os> {
     match options.target.as_deref() {
         Some(value) => Os::from_key(value).ok_or_else(|| Error::Hub("invalid target".into())),
         None => Ok(Os::current()),
@@ -841,7 +1309,7 @@ fn code(stdin: &mut dyn BufRead) -> Result<String> {
     Ok(code)
 }
 
-fn hub_publish(options: &Options) -> Result<i32> {
+fn hub_publish(options: &HubOptions) -> Result<i32> {
     let builds = options
         .out
         .as_deref()
@@ -865,14 +1333,14 @@ fn hub_publish(options: &Options) -> Result<i32> {
     Ok(0)
 }
 
-fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
-    if options.hub_action.as_deref() == Some("publish") {
+fn hub_command(options: &HubOptions, cx: &mut Context<'_>) -> Result<i32> {
+    if options.action.as_deref() == Some("publish") {
         return hub_publish(options);
     }
     let dirs = app_dirs()?;
     let name = required(&options.name, "--name")?;
     let addr = address(options)?;
-    match options.hub_action.as_deref() {
+    match options.action.as_deref() {
         Some("serve") => {
             let role = acnh_core::recipe::hub_by_key(required(&options.hub, "--hub")?)?;
             if options.prepared.is_some() && role == acnh_core::recipe::Hub::Mac {
@@ -996,7 +1464,7 @@ fn hub_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     }
 }
 
-fn fleet_command(_options: &Options) -> Result<i32> {
+fn fleet_command(_options: &PlainOptions) -> Result<i32> {
     let records = hub::read_fleet(&app_dirs()?)?;
     if records.is_empty() {
         println!("Only this device so far");
@@ -1022,17 +1490,17 @@ fn print_dev_note(note: acnh_core::prepare::DevNote) {
 }
 
 /// The hidden `dev` commands the build scripts call (the old tools' replacements).
-fn dev_command(options: &Options) -> Result<i32> {
+fn dev_command(options: &DevOptions) -> Result<i32> {
     let usage = "usage: acnh-universal dev fetch-zig <host> <dest> [--android] | fetch-zig --sizes <zig folder> | shader-tool <rid> <dest> | rust-licenses <out> [--target <t>] [--package <p>]...";
     let argument = |index: usize, label: &str| {
         options
-            .dev_args
+            .args
             .get(index)
             .map(String::as_str)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| Error::Env(format!("{label} is required\n{usage}")))
     };
-    match options.hub_action.as_deref() {
+    match options.action.as_deref() {
         Some("fetch-zig") => {
             if let Some(root) = options.sizes.as_deref() {
                 acnh_core::prepare::dev_fetch_zig_sizes(root)?;
@@ -1065,7 +1533,7 @@ fn dev_command(options: &Options) -> Result<i32> {
 }
 
 /// `manifest`: the one writer of a game folder's `manifest.json` (the staging scripts call it).
-fn manifest_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
+fn manifest_command(options: &ManifestOptions, cx: &mut Context<'_>) -> Result<i32> {
     let folder = options
         .out
         .as_deref()
@@ -1086,7 +1554,7 @@ fn manifest_command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn cloud_upload(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
+fn cloud_upload(options: &CloudUploadOptions, cx: &mut Context<'_>) -> Result<i32> {
     let os = options.os.as_deref().unwrap_or("linux");
     if os != "linux" {
         return Err(Error::Unsupported(format!(
@@ -1135,6 +1603,343 @@ fn cloud_upload(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_line(args: &[&str]) -> Line {
+        parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn each_command_keeps_its_own_flags_and_values() {
+        match parse_line(&["check", "--json", "--game", "game"]).options {
+            Command::Check(options) => {
+                assert_eq!(options.game, Some(PathBuf::from("game")));
+                assert!(options.json);
+            }
+            _ => panic!("check"),
+        }
+        match parse_line(&[
+            "build", "--game", "game", "--target", "linux", "--out", "out",
+        ])
+        .options
+        {
+            Command::Build(options) => {
+                assert_eq!(options.game, Some(PathBuf::from("game")));
+                assert_eq!(options.target.as_deref(), Some("linux"));
+                assert_eq!(options.out, Some(PathBuf::from("out")));
+            }
+            _ => panic!("build"),
+        }
+        match parse_line(&["play", "--profile", "desktop", "--keep", "here", "--anyway"]).options {
+            Command::Play(options) => {
+                assert_eq!(options.profile.as_deref(), Some("desktop"));
+                assert_eq!(options.keep, Some(Keep::Local));
+                assert!(options.anyway);
+            }
+            _ => panic!("play"),
+        }
+        match parse_line(&[
+            "sync", "setup", "--server", "url", "--user", "me", "--device", "pc",
+        ])
+        .options
+        {
+            Command::Sync(options) => {
+                assert_eq!(options.hub_action.as_deref(), Some("setup"));
+                assert_eq!(options.server.as_deref(), Some("url"));
+                assert_eq!(options.user.as_deref(), Some("me"));
+                assert_eq!(options.device.as_deref(), Some("pc"));
+            }
+            _ => panic!("sync"),
+        }
+        match parse_line(&["sync", "sign-in", "dropbox"]).options {
+            Command::Sync(options) => {
+                assert_eq!(options.hub_action.as_deref(), Some("sign-in"));
+                assert_eq!(options.sync_arg.as_deref(), Some("dropbox"));
+            }
+            _ => panic!("sync sign-in"),
+        }
+        match parse_line(&[
+            "hub",
+            "publish",
+            "--out",
+            "builds",
+            "--install",
+            "install",
+            "--target",
+            "linux",
+            "--version",
+            "3.0.2",
+            "--commit",
+            "abc",
+        ])
+        .options
+        {
+            Command::Hub(options) => {
+                assert_eq!(options.action.as_deref(), Some("publish"));
+                assert_eq!(options.out, Some(PathBuf::from("builds")));
+                assert_eq!(options.install, Some(PathBuf::from("install")));
+                assert_eq!(options.target.as_deref(), Some("linux"));
+                assert_eq!(options.version.as_deref(), Some("3.0.2"));
+                assert_eq!(options.commit.as_deref(), Some("abc"));
+            }
+            _ => panic!("hub publish"),
+        }
+        match parse_line(&[
+            "hub",
+            "serve",
+            "--address",
+            "127.0.0.1:1",
+            "--name",
+            "hub",
+            "--hub",
+            "mac",
+            "--out",
+            "builds",
+            "--pair",
+            "--prepared",
+            "data",
+        ])
+        .options
+        {
+            Command::Hub(options) => {
+                assert_eq!(options.action.as_deref(), Some("serve"));
+                assert_eq!(options.address.as_deref(), Some("127.0.0.1:1"));
+                assert_eq!(options.name.as_deref(), Some("hub"));
+                assert_eq!(options.hub.as_deref(), Some("mac"));
+                assert_eq!(options.out, Some(PathBuf::from("builds")));
+                assert!(options.pair);
+                assert_eq!(options.prepared, Some(PathBuf::from("data")));
+            }
+            _ => panic!("hub serve"),
+        }
+        match parse_line(&[
+            "hub",
+            "report",
+            "--address",
+            "127.0.0.1:1",
+            "--name",
+            "pc",
+            "--peer",
+            "hub",
+            "--target",
+            "windows",
+            "--version",
+            "3.0.2",
+            "--build-id",
+            "id",
+            "--last-sync",
+            "12",
+            "--free",
+            "34",
+        ])
+        .options
+        {
+            Command::Hub(options) => {
+                assert_eq!(options.action.as_deref(), Some("report"));
+                assert_eq!(options.peer.as_deref(), Some("hub"));
+                assert_eq!(options.target.as_deref(), Some("windows"));
+                assert_eq!(options.build_id.as_deref(), Some("id"));
+                assert_eq!(options.last_sync.as_deref(), Some("12"));
+                assert_eq!(options.free.as_deref(), Some("34"));
+            }
+            _ => panic!("hub report"),
+        }
+        match parse_line(&[
+            "dev",
+            "rust-licenses",
+            "out",
+            "--target",
+            "android",
+            "--package",
+            "one",
+            "--package",
+            "two",
+        ])
+        .options
+        {
+            Command::Dev(options) => {
+                assert_eq!(options.action.as_deref(), Some("rust-licenses"));
+                assert_eq!(options.args, ["out"]);
+                assert_eq!(options.target.as_deref(), Some("android"));
+                assert_eq!(options.packages, ["one", "two"]);
+            }
+            _ => panic!("dev"),
+        }
+        match parse_line(&["dev", "fetch-zig", "host", "dest", "--android"]).options {
+            Command::Dev(options) => {
+                assert_eq!(options.args, ["host", "dest"]);
+                assert!(options.android);
+            }
+            _ => panic!("dev fetch-zig"),
+        }
+        match parse_line(&[
+            "manifest",
+            "--out",
+            "game",
+            "--build-id",
+            "id",
+            "--abi",
+            "1",
+        ])
+        .options
+        {
+            Command::Manifest(options) => {
+                assert_eq!(options.out, Some(PathBuf::from("game")));
+                assert_eq!(options.build_id.as_deref(), Some("id"));
+                assert_eq!(options.abi.as_deref(), Some("1"));
+            }
+            _ => panic!("manifest"),
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        match parse_line(&[
+            "cloud-upload",
+            "--os",
+            "linux",
+            "--install",
+            "install",
+            "--prepared",
+            "prepared",
+            "--build-id",
+            "id",
+            "--abi",
+            "1",
+        ])
+        .options
+        {
+            Command::CloudUpload(options) => {
+                assert_eq!(options.os.as_deref(), Some("linux"));
+                assert_eq!(options.install, Some(PathBuf::from("install")));
+                assert_eq!(options.prepared, Some(PathBuf::from("prepared")));
+                assert_eq!(options.build_id.as_deref(), Some("id"));
+                assert_eq!(options.abi.as_deref(), Some("1"));
+            }
+            _ => panic!("cloud-upload"),
+        }
+        match parse_line(&["--json", "check", "--game", "game"]).options {
+            Command::Check(options) => assert!(options.json),
+            _ => panic!("global --json"),
+        }
+    }
+
+    #[test]
+    fn a_command_rejects_a_flag_that_belongs_to_another() {
+        let cases: &[(&[&str], &str, &str)] = &[
+            (&["check", "--target", "linux"], "check", "--target"),
+            (&["build", "--anyway"], "build", "--anyway"),
+            (&["play", "--game", "game"], "play", "--game"),
+            (&["sync", "--pair"], "sync", "--pair"),
+            (&["steam-add", "--game", "game"], "steam-add", "--game"),
+            (&["hub", "--game", "game"], "hub", "--game"),
+            (&["fleet", "--pair"], "fleet", "--pair"),
+            (&["dev", "--pair"], "dev", "--pair"),
+            (&["manifest", "--pair"], "manifest", "--pair"),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            (&["cloud-upload", "--pair"], "cloud-upload", "--pair"),
+        ];
+        for (args, command, flag) in cases {
+            let error = parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} was accepted"));
+            assert!(
+                error.starts_with(&format!(
+                    "{command} does not take {flag}
+"
+                )),
+                "{error}"
+            );
+        }
+    }
+
+    fn line_error(args: &[&str]) -> String {
+        parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+            .err()
+            .unwrap_or_else(|| panic!("{args:?} was accepted"))
+    }
+
+    #[test]
+    fn inline_values_last_value_and_help_parse_as_before() {
+        match parse_line(&["build", "--game=a", "--game", "b", "--target=linux"]).options {
+            Command::Build(options) => {
+                assert_eq!(options.game, Some(PathBuf::from("b")));
+                assert_eq!(options.target.as_deref(), Some("linux"));
+            }
+            _ => panic!("build"),
+        }
+        match parse_line(&["play", "--keep=relay", "--keep", "here"]).options {
+            Command::Play(options) => assert_eq!(options.keep, Some(Keep::Local)),
+            _ => panic!("play"),
+        }
+        match parse_line(&["play", "--keep", "relay"]).options {
+            Command::Play(options) => assert_eq!(options.keep, Some(Keep::Server)),
+            _ => panic!("play"),
+        }
+        match parse_line(&["sync", "push", "--keep=here", "--json"]).options {
+            Command::Sync(options) => {
+                assert_eq!(options.hub_action.as_deref(), Some("push"));
+                assert_eq!(options.keep, Some(Keep::Local));
+                assert!(options.json);
+            }
+            _ => panic!("sync"),
+        }
+        match parse_line(&[
+            "dev",
+            "rust-licenses",
+            "out",
+            "--package=a",
+            "--package",
+            "b",
+        ])
+        .options
+        {
+            Command::Dev(options) => assert_eq!(options.packages, ["a", "b"]),
+            _ => panic!("dev"),
+        }
+        for args in [
+            &["--help"][..],
+            &["-h"],
+            &["check", "--help"],
+            &["--help", "build"],
+            &["fleet", "-h"],
+        ] {
+            assert!(parse_line(args).options.help(), "{args:?}");
+        }
+        assert!(!parse_line(&["check", "--game", "g"]).options.help());
+        assert_eq!(line_error(&[]), USAGE);
+        assert!(line_error(&["--json"]).starts_with("usage:"));
+        assert!(line_error(&["--bogus"]).starts_with(
+            "unknown option --bogus
+"
+        ));
+        assert!(line_error(&["check", "--json=1"]).starts_with(
+            "unknown option --json=1
+"
+        ));
+        assert!(line_error(&["check", "x"]).starts_with(
+            "unknown option x
+"
+        ));
+    }
+
+    #[test]
+    fn keep_is_checked_where_it_is_scanned() {
+        let text = "--keep takes relay or here
+";
+        assert!(line_error(&["play", "--keep", "bad", "--bogus"]).starts_with(text));
+        assert!(line_error(&["play", "--keep=bad", "--game"]).starts_with(text));
+        assert!(line_error(&["help", "--keep", "bad"]).starts_with(text));
+        assert!(line_error(&["bogus", "--keep=bad"]).starts_with(text));
+    }
+
+    #[test]
+    fn missing_values_keep_their_error_text() {
+        let error = parse(&["check".to_owned(), "--game".to_owned()])
+            .err()
+            .unwrap();
+        assert!(error.starts_with("--game needs a value"), "{error}");
+        let error = parse(&["play".to_owned(), "--keep".to_owned(), "neither".to_owned()])
+            .err()
+            .unwrap();
+        assert!(error.starts_with("--keep takes relay or here"), "{error}");
+    }
 
     #[test]
     fn the_default_build_folder_is_under_the_data_root() {
