@@ -428,12 +428,14 @@ pub extern "C" fn acnh_kernel_current_cpu() -> *mut AcnhCpu {
     thread_local! {
         static FALLBACK: std::cell::UnsafeCell<AcnhCpu> = std::cell::UnsafeCell::new(AcnhCpu::default());
     }
-    if let Some(t) = current_thread() {
+    let ptr = if let Some(t) = current_thread() {
         let mut d = t.data.lock_or_recover();
         &mut d.ctx as *mut AcnhCpu
     } else {
         FALLBACK.with(|f| f.get())
-    }
+    };
+    debug_assert!((ptr as usize).is_multiple_of(16));
+    ptr
 }
 
 /// # Safety

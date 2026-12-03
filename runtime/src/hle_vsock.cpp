@@ -1,10 +1,11 @@
 // nn::socket on the local play network (NX_LDN=1, docs/LOCAL_PLAY.md): the game's own traffic (Pia) is UDP between the
 // nodes' real addresses, as with ldn_mitm. Each game socket is a real UDP socket at the same port, whose datagrams a
-// thread puts in its queue; a broadcast goes to each other node of the network (a virtual LAN carries no broadcast).
+// thread puts in its queue; a broadcast goes to each other node of the network by unicast (a virtual LAN carries no
+// broadcast), also one to a broadcast address the game made from an address it was given earlier (do_send).
 // Errors are the Switch's (Linux numbers), as are the socket options. Stream sockets are not carried yet.
 // The sockets listen on every interface, so a datagram is only taken from a node of the network (ldn_peer_ips): Pia
 // is not meant to face strangers, and on a public network anyone could otherwise send it packets.
-// Outside a local play session every call fails, as on a console with no network (hle_net.cpp).
+// Outside a local play session every call fails, as on a console with no network (services/net.rs).
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -17,12 +18,14 @@
 #include <vector>
 // The design follows MHGURecomp (morerokk, MIT): runtime/net/ldn.c and vsock.c, docs/STATUS.md "Local Play over IP".
 
+#include <nx/guest.h>
 #include <nx/runtime.h>
 
 #include "hle_hostnet.h"
 #include "hle_ldn.h"
 #include "kernel.h"
 #include "ldn_net.h"
+#include "online_diag.h"
 
 namespace nx {
 
@@ -60,6 +63,35 @@ Sock g_socks[kMaxSocks];
 uint32_t g_gen = 0;
 thread_local int t_errno = 0;
 
+// The first datagrams each way per address, for the log (g_mu held): what the game sent where, what came in from whom
+// and whether it was kept, what the game read.
+constexpr int kLogFirst = 6;
+struct Seen {
+    uint32_t ip;
+    int sent, got, read;
+};
+std::vector<Seen> g_seen;
+int g_recv_errors = 0;
+int g_foreign_logged = 0;  // packets from addresses that are no nodes
+
+Seen& seen(uint32_t ip) {
+    for (Seen& s : g_seen)
+        if (s.ip == ip) return s;
+    if (g_seen.size() >= 64) g_seen.erase(g_seen.begin());
+    g_seen.push_back({ip, 0, 0, 0});
+    return g_seen.back();
+}
+
+std::string at(uint32_t ip, uint16_t port) { return addr_text(ipv4(ip, port)); }
+
+bool recv_timed_out(int e) {
+#ifdef _WIN32
+    return e == WSAETIMEDOUT || e == WSAEWOULDBLOCK;
+#else
+    return e == EAGAIN || e == EWOULDBLOCK;
+#endif
+}
+
 int fail(int e) {
     t_errno = e;
     return -1;
@@ -72,23 +104,21 @@ Sock* get(int fd) {
     return i >= 0 && i < kMaxSocks && g_socks[i].used ? &g_socks[i] : nullptr;
 }
 
-// SockAddr: length, family, port and address big-endian.
 bool read_addr(uint64_t a, uint64_t len, uint32_t& ip, uint16_t& port) {
-    if (!a || len < 8) return false;
-    const auto* b = reinterpret_cast<const uint8_t*>(a);
-    port = uint16_t(b[2] << 8 | b[3]);
-    ip = uint32_t(b[4]) << 24 | uint32_t(b[5]) << 16 | uint32_t(b[6]) << 8 | b[7];
+    if (!a || len < offsetof(SockAddrIn, _zero_8)) return false;
+    const auto* sa = as<const SockAddrIn>(a);
+    port = ntohs(sa->port);
+    ip = ntohl(sa->address);
     return true;
 }
 
 void write_addr(uint64_t a, uint64_t plen, uint32_t ip, uint16_t port) {
     if (!a) return;
-    const uint8_t b[16] = {16, 2, uint8_t(port >> 8), uint8_t(port), uint8_t(ip >> 24), uint8_t(ip >> 16),
-                           uint8_t(ip >> 8), uint8_t(ip)};
+    const SockAddrIn sa = {sizeof sa, kAfInet, htons(port), htonl(ip), {}};
     auto* len = reinterpret_cast<uint32_t*>(plen);
-    const uint32_t n = len ? *len : 16;
-    std::memcpy(reinterpret_cast<void*>(a), b, n < 16 ? n : 16);
-    if (len) *len = 16;
+    const uint32_t room = len ? *len : uint32_t(sizeof sa);
+    std::memcpy(reinterpret_cast<void*>(a), &sa, room < sizeof sa ? room : sizeof sa);
+    if (len) *len = sizeof sa;
 }
 
 void close_real(Sock& s) {  // g_mu held; its reader sees gen change and stops
@@ -105,17 +135,37 @@ void reader(int fd, uint32_t gen, sock_t r) {
         socklen_t fl = sizeof from;
         const int n = int(recvfrom(r, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0,
                                    reinterpret_cast<sockaddr*>(&from), &fl));
+        const int err = n < 0 ? sock_error() : 0;
         uint32_t peers[8];
         const int np = n < 0 ? 0 : ldn_peer_ips(peers);  // outside g_mu, as do_send asks
         std::lock_guard lk(g_mu);
         Sock* s = get(fd);
         if (!s || s->gen != gen) return;
-        if (n < 0) continue;  // a timeout, or Windows' WSAECONNRESET from an earlier send
+        if (n < 0) {  // a timeout, or Windows' WSAECONNRESET (10054) from an earlier send: nobody at that port
+            if (!recv_timed_out(err) && g_recv_errors++ < kLogFirst)
+                log("vsock: receive error %d on port %u (10054, 111: an earlier send found nobody at its port)", err,
+                    unsigned(s->port));
+            continue;
+        }
         const uint32_t ip = ntohl(from.sin_addr.s_addr);
         const uint16_t port = ntohs(from.sin_port);
-        if (std::find(peers, peers + np, ip) == peers + np) continue;  // not a node of this network
-        if (s->rport && (s->rip != ip || s->rport != port)) continue;
-        if (s->queue.size() >= kMaxQueued) continue;
+        const char* drop = nullptr;
+        if (std::find(peers, peers + np, ip) == peers + np)
+            drop = "dropped: not a node of the network";
+        else if (s->rport && (s->rip != ip || s->rport != port))
+            drop = "dropped: the socket is connected elsewhere";
+        else if (s->queue.size() >= kMaxQueued)
+            drop = "dropped: the game's queue is full";
+        // a source that isn't a node: one shared count (a scan from many addresses can't push the nodes' entries out)
+        const bool foreign = std::find(peers, peers + np, ip) == peers + np;
+        if (foreign ? g_foreign_logged++ < kLogFirst : seen(ip).got++ < kLogFirst) {
+            std::string nodes;
+            for (int i = 0; i < np; i++) nodes += (i ? ", " : "") + ip_text(peers[i]);
+            log("vsock: %d bytes from %s on port %u: %s (nodes %s)", n,
+                (foreign ? masked_address(ip) : at(ip, port)).c_str(), unsigned(s->port),  // a stranger's is not shown
+                drop ? drop : "queued", nodes.empty() ? "none" : nodes.c_str());
+        }
+        if (drop) continue;
         s->queue.push_back({ip, port, std::vector<uint8_t>(buf.begin(), buf.begin() + n)});
         g_cv.notify_all();
     }
@@ -228,25 +278,57 @@ int do_send(int fd, const void* buf, uint64_t len, uint64_t to, uint64_t tolen) 
     const bool has_to = read_addr(to, tolen, ip, port);
     if (len > 0xFFE0) return fail(kEMSGSIZE);
     if (!ldn_net_up()) return fail(kENETUNREACH);
-    uint32_t to_ips[8];
-    const bool all = ip == ldn_broadcast_ip() || ip == 0xFFFFFFFFu;
-    const int n = all ? ldn_peer_ips(to_ips) : 1;
-    if (!all) to_ips[0] = ip;
+    if (!has_to) {
+        std::lock_guard lk(g_mu);
+        Sock* s = get(fd);
+        if (!s) return fail(kEBADF);
+        if (!s->rport) return fail(kEDESTADDRREQ);
+        ip = s->rip, port = s->rport;
+    }
+    // Where it goes, asked outside g_mu (services/ldn.rs's lock). A broadcast (to 255.255.255.255 or to the network's, as the
+    // game made it from its address and mask, even an earlier address) goes to each other node by unicast, as a
+    // virtual LAN (Tailscale) carries no broadcast; this computer hears it too. A datagram to this computer's own
+    // address stays here: the reader only takes datagrams from the other nodes.
+    uint32_t to_ips[8], peers[8];
+    const int np = ldn_peer_ips(peers);
+    const bool all = ldn_is_broadcast(ip);
+    const bool self = !all && ldn_is_own(ip);
+    const int n = all ? np : self ? 0 : 1;
+    if (all) std::copy(peers, peers + np, to_ips);
+    else if (!self) to_ips[0] = ip;
+    bool log_it;
+    uint16_t from_port;
     {
         std::lock_guard lk(g_mu);
         Sock* s = get(fd);
         if (!s) return fail(kEBADF);
-        if (!has_to) {
-            if (!s->rport) return fail(kEDESTADDRREQ);
-            ip = s->rip, port = s->rport;
-        }
         if (const int e = open_real(fd, *s)) return fail(e);
         real = s->real;
-        if (all) deliver_local(ldn_own_ip(), s->port, port, buf, uint32_t(len));  // this node hears its broadcast too
+        from_port = s->port;
+        if (all || self) deliver_local(ldn_own_ip(), s->port, port, buf, uint32_t(len));
+        log_it = false;  // the first few to each node, a broadcast counting for each node it reaches
+        for (int i = 0; i < (all && np ? np : 1); i++)
+            if (seen(all && np ? peers[i] : ip).sent++ < kLogFirst) log_it = true;
     }
+    std::string sent;
     for (int i = 0; i < n; i++) {
         const sockaddr_in a = ipv4(to_ips[i], port);
-        sendto(real, static_cast<const char*>(buf), int(len), 0, reinterpret_cast<const sockaddr*>(&a), sizeof a);
+        const int r = int(sendto(real, static_cast<const char*>(buf), int(len), 0, reinterpret_cast<const sockaddr*>(&a),
+                                 sizeof a));
+        if (log_it) {
+            sent += (sent.empty() ? "" : ", ") + ip_text(to_ips[i]);
+            if (r < 0) sent += " error " + std::to_string(sock_error());
+        }
+    }
+    if (log_it) {
+        const bool node = std::find(peers, peers + np, ip) != peers + np;
+        log("vsock: SendTo(%d, %llu bytes) to %s from port %u: %s%s", fd, (unsigned long long)len, at(ip, port).c_str(),
+            unsigned(from_port),
+            all    ? (np ? "broadcast, by unicast to " : "broadcast, but no other node yet")
+            : self ? "this computer's own address, kept here"
+            : node ? "a node: sent to "
+                   : "not a node of the network: sent anyway to ",
+            sent.c_str());
     }
     return int(len);
 }
@@ -265,6 +347,8 @@ int do_recv(int fd, void* buf, uint64_t len, int flags, uint64_t from, uint64_t 
             const size_t n = d.data.size() < len ? d.data.size() : size_t(len);
             if (n) std::memcpy(buf, d.data.data(), n);
             write_addr(from, fromlen, d.ip, d.port);
+            if (!(flags & kMsgPeek) && seen(d.ip).read++ < kLogFirst)
+                log("vsock: RecvFrom(%d) gave the game %zu bytes from %s", fd, n, at(d.ip, d.port).c_str());
             if (!(flags & kMsgPeek)) s->queue.pop_front();
             return int(n);
         }
@@ -295,11 +379,11 @@ void RecvFrom_(CPU& c) {
     ret(c, do_recv(int(c.x[0]), reinterpret_cast<void*>(c.x[1]), c.x[2], int(c.x[3]), c.x[4], c.x[5]));
 }
 
-// Poll(PollFd*, count, timeout ms): PollFd is the fd, then the events and the returned events (s16 each).
+// Poll(PollFd*, count, timeout ms)
 void Poll_(CPU& c) {
     if (hostnet_active() && !ldn_enabled()) return hostnet_Poll(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
-    auto* fds = reinterpret_cast<uint8_t*>(c.x[0]);
+    auto* fds = as<PollFd>(c.x[0]);
     const uint64_t n = c.x[1];
     const int timeout = int(c.x[2]);
     const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout > 0 ? timeout : 0);
@@ -307,13 +391,10 @@ void Poll_(CPU& c) {
     for (;;) {
         int ready = 0;
         for (uint64_t i = 0; i < n; i++) {
-            uint8_t* pf = fds + i * 8;
-            int32_t fd;
-            uint16_t ev, re = 0;
-            std::memcpy(&fd, pf, 4);
-            std::memcpy(&ev, pf + 4, 2);
-            if (fd >= 0) {
-                const Sock* s = get(fd);
+            const uint16_t ev = fds[i].events;
+            uint16_t re = 0;
+            if (fds[i].fd >= 0) {
+                const Sock* s = get(fds[i].fd);
                 if (!s) {
                     re = kPollNval;
                 } else {
@@ -321,7 +402,7 @@ void Poll_(CPU& c) {
                     re |= ev & kPollOut;
                 }
             }
-            std::memcpy(pf + 6, &re, 2);
+            fds[i].revents = re;
             if (re) ready++;
         }
         if (ready || timeout == 0) return ret(c, ready);
@@ -446,6 +527,9 @@ void vsock_reset() {
         close_real(s);
         s = Sock{};
     }
+    g_seen.clear();
+    g_recv_errors = 0;
+    g_foreign_logged = 0;
     g_cv.notify_all();
 }
 

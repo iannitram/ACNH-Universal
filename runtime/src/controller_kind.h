@@ -8,7 +8,7 @@ namespace nx::plat {
 // The kind by the maker's USB vendor id (and, for 8BitDo, the product id), else the name: "switch" (Nintendo's own
 // pads, 8BitDo in Switch mode), "xbox", "playstation", or "generic" (a Razer Kishi, ...). The settings screen's
 // glyphs and the automatic confirm button (input.layout auto) follow it. The launcher (app/src/input.rs) and the
-// Rust twin (crates/runtime/src/platform.rs) use the same rule; all three are held to tests/data/pad_kinds.tsv.
+// Rust twin (platform/mod.rs) use the same rule; all three are held to tests/data/pad_kinds.tsv.
 inline std::string pad_kind(int vendor, int product, const std::string& name = "") {
     std::string n;
     for (char ch : name) n += char(std::tolower(static_cast<unsigned char>(ch)));

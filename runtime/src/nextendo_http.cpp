@@ -1,4 +1,4 @@
-// HTTPS via curl on PATH (Windows 10+, macOS, Linux) — same pattern as launcher/desktop.cpp.
+// HTTPS via curl on PATH (Windows 10+, macOS, Linux) — same pattern as the launcher's.
 #include "nextendo_http.h"
 
 #include "platform.h"
@@ -141,7 +141,7 @@ HttpResponse http_request(const std::string& method, const std::string& url,
                           const std::string& content_type) {
     HttpResponse r;
 #if defined(__ANDROID__)
-    // No curl on a phone: HttpURLConnection (platform_android.cpp), with the same headers and body.
+    // No curl on a phone: HttpURLConnection (platform_android_wrapper.cpp), with the same headers and body.
     std::vector<std::pair<std::string, std::string>> h(headers.begin(), headers.end());
     if (!content_type.empty()) h.emplace_back("Content-Type", content_type);
     if (!plat::https_request(method, url, h, body, r.status, r.body, r.error) && r.error.empty())

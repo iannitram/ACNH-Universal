@@ -27,6 +27,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The owner's self-signed code-signing certificate (login keychain): every build signed with it
+/// shares one identity, so macOS does not ask for the save-sync token again after each update.
+pub const SIGNING_IDENTITY: &str = "ACNH Universal Signing";
 /// Where the Mac app's libraries are named from inside its binaries.
 const FRAMEWORKS: &str = "@executable_path/../Frameworks/";
 /// The bundle's main executable: signed with the bundle, not on its own.
@@ -57,6 +60,22 @@ const WINDOWS_DLLS: [&str; 16] = [
     "bcrypt.dll",
     "ntdll.dll",
 ];
+
+/// The identity to sign with: `env` (the `ACNH_SIGN_IDENTITY` value) when it is set and not
+/// empty, `-` meaning ad hoc; otherwise [`SIGNING_IDENTITY`] when `find_identity_output` (the
+/// output of `security find-identity -p codesigning`) lists it, quoted, as a full name; else `-`.
+pub fn signing_identity(env: Option<&str>, find_identity_output: &str) -> String {
+    match env {
+        Some(value) if !value.is_empty() => value.to_owned(),
+        _ => {
+            if find_identity_output.contains("\"ACNH Universal Signing\"") {
+                SIGNING_IDENTITY.to_owned()
+            } else {
+                "-".to_owned()
+            }
+        }
+    }
+}
 
 /// What an assembly is made from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +162,8 @@ pub trait Tools {
     /// `install_name_tool [-id <id>] [-change <old> <new>]... <file>`.
     fn rename(&mut self, file: &Path, id: Option<&str>, changes: &[(String, String)])
         -> Result<()>;
-    /// `codesign --force --sign - <path>`: an ad-hoc signature.
+    /// `codesign --force --sign <identity> <path>`: [`signing_identity`]'s identity, the
+    /// project's certificate when the keychain lists it, else ad hoc (`-`).
     fn sign(&mut self, path: &Path) -> Result<()>;
 }
 
@@ -189,8 +209,25 @@ impl Tools for HostTools {
     }
 
     fn sign(&mut self, path: &Path) -> Result<()> {
-        run("codesign", &["--force", "--sign", "-"], path)
+        let env = std::env::var("ACNH_SIGN_IDENTITY").ok();
+        let identity = signing_identity(env.as_deref(), find_identity());
+        run("codesign", &["--force", "--sign", identity.as_str()], path)
     }
+}
+
+/// The output of `security find-identity -p codesigning`, run once per process; empty when
+/// `security` cannot run or fails, so signing falls back to ad hoc.
+fn find_identity() -> &'static str {
+    static OUTPUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OUTPUT.get_or_init(|| {
+        Command::new("security")
+            .args(["find-identity", "-p", "codesigning"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default()
+    })
 }
 
 /// The player of `build`, self-contained in `install`, made with this machine's tools.
@@ -502,7 +539,7 @@ fn mac(plan: &Plan, tools: &mut dyn Tools) -> Result<PathBuf> {
     fs::create_dir_all(&frameworks)?;
 
     // The player beside the launcher; the Vulkan loader and MoltenVK, which it loads at run
-    // time (`runtime/src/platform_mac.cpp`), with the libraries.
+    // time (`runtime/src/platform_mac_wrapper.cpp`), with the libraries.
     copy_player(plan, "acnh", &macos)?;
     let mut placed = files_in(&macos)?;
     for (formula, name) in MAC_VULKAN {
@@ -770,5 +807,38 @@ fn pe_imports(bytes: &[u8]) -> Option<Vec<String>> {
         }
         imports.push(text(bytes, in_file(name)?)?);
         at = at.checked_add(20)?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_wins() {
+        assert_eq!(signing_identity(Some("Other"), ""), "Other");
+        assert_eq!(signing_identity(Some("-"), ""), "-");
+    }
+
+    #[test]
+    fn empty_env_uses_a_listed_certificate() {
+        let listing = "  1) 376B... \"ACNH Universal Signing\" (CSSMERR_TP_NOT_TRUSTED)";
+        assert_eq!(signing_identity(Some(""), listing), SIGNING_IDENTITY);
+    }
+
+    #[test]
+    fn empty_env_without_the_certificate_is_ad_hoc() {
+        assert_eq!(signing_identity(Some(""), "0 valid identities found"), "-");
+    }
+
+    #[test]
+    fn no_env_and_an_empty_listing_is_ad_hoc() {
+        assert_eq!(signing_identity(None, ""), "-");
+    }
+
+    #[test]
+    fn a_longer_quoted_name_does_not_match() {
+        let listing = "  1) 376B... \"ACNH Universal Signing Old\" (CSSMERR_TP_NOT_TRUSTED)";
+        assert_eq!(signing_identity(Some(""), listing), "-");
     }
 }

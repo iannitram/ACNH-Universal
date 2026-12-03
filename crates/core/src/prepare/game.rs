@@ -1,6 +1,7 @@
 //! The game stage: the fan mods (PT-BR, SpeedFix) and the version stage.
 
 use super::*;
+use std::collections::BTreeMap;
 
 /// A mod's `.sarc.zs` archives as the game reads them (`sarc::fix_archives`), for every mod
 /// installed in `out/mods/<name>/romfs`.
@@ -202,6 +203,158 @@ pub fn speedfix_args(
     Ok(vec!["--variant".to_owned(), patch.display().to_string()])
 }
 
+/// Happy Home Paradise's add-on index (`01006F80023273E8`): the game mounts it as `DLC01:`
+/// from this index only. 0.11 and 0.12.0 prepared it as `aoc/1`, so 1 is read as this one.
+pub const HAPPY_HOME_INDEX: i32 = 1000;
+
+/// True when `dir/Model` is a folder with something in it: Happy Home Paradise needs its
+/// `Model` folder directly inside, or the game takes the add-on for owned and does not find
+/// its files.
+fn has_model(dir: &Path) -> bool {
+    std::fs::read_dir(dir.join("Model"))
+        .map(|mut it| it.next().is_some())
+        .unwrap_or(false)
+}
+
+/// True when both paths name the same folder and neither is a link of its own (a link is
+/// replaced, never written through).
+fn same_aoc_folder(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => {
+            ca == cb && !crate::platform::is_dir_link(a) && !crate::platform::is_dir_link(b)
+        }
+        _ => false,
+    }
+}
+
+/// The native spelling of `path`: `std::fs` and most Windows APIs accept `/`, but the `cmd`
+/// builtin `mklink` reads a `/` inside the junction path as an option and fails (issue #500).
+fn native_path(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+/// The output's whole `aoc/` link of an older preparation: removed, not written through.
+fn reset_out_aoc(aoc: &Path) -> Result<()> {
+    if crate::platform::is_dir_link(aoc) {
+        crate::platform::unlink_dir(aoc)?;
+    }
+    Ok(())
+}
+
+/// Moves `dst` aside as `<name>.old`, then `.old-2`, ... so a folder that was there is kept
+/// (`aoc/<n>.old` folders are not counted as add-ons).
+fn keep_aside(dst: &Path) -> Result<Option<PathBuf>> {
+    if std::fs::symlink_metadata(dst).is_err() {
+        return Ok(None);
+    }
+    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut old = parent.join(format!("{name}.old"));
+    let mut k = 2u32;
+    while std::fs::symlink_metadata(&old).is_ok() {
+        old = parent.join(format!("{name}.old-{k}"));
+        k += 1;
+    }
+    std::fs::rename(dst, &old)?;
+    Ok(Some(old))
+}
+
+/// Stages the game folder's add-ons (`aoc/<n>`) into the build folder's `aoc/`, giving Happy
+/// Home Paradise its index (1000): `aoc/1` and an add-on of unknown index are read as 1000.
+/// Nothing in the game folder's `aoc/` is deleted (each add-on is linked, never moved), a bad
+/// `aoc/1000` (no `Model/` directly inside) does not hide a good `aoc/1`, and a folder that was
+/// already in the output is kept as `<n>.old`.
+pub fn prepare_addons(game_aoc: &Path, out_aoc: &Path) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    if same_aoc_folder(game_aoc, out_aoc) {
+        return Ok(warnings);
+    }
+    reset_out_aoc(out_aoc)?;
+    let Ok(entries) = std::fs::read_dir(game_aoc) else {
+        return Ok(warnings);
+    };
+
+    struct Source {
+        path: PathBuf,
+        index: Option<i32>, // `None`: unknown, read as 1000
+        rank: u8,           // aoc/<n> first, then an unknown one, then aoc/1
+    }
+    let mut sources = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || name.contains(".old") {
+            continue;
+        }
+        let numeric = name.bytes().all(|b| b.is_ascii_digit());
+        let index = if numeric && name.len() <= 4 {
+            name.parse::<i32>().ok().filter(|i| *i > 0)
+        } else {
+            None
+        };
+        let rank = if name == "1" {
+            2
+        } else if index.is_some() {
+            0
+        } else {
+            1
+        };
+        // aoc/1000 comes before aoc/1, so a good 1000 wins when both exist.
+        let index = index.filter(|i| *i != 1);
+        sources.push(Source { path, index, rank });
+    }
+    sources.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.path.cmp(&b.path)));
+
+    let mut chosen: BTreeMap<i32, PathBuf> = BTreeMap::new();
+    for src in sources {
+        let target = src.index.unwrap_or(HAPPY_HOME_INDEX);
+        if chosen.contains_key(&target) {
+            continue;
+        }
+        if target == HAPPY_HOME_INDEX && !has_model(&src.path) {
+            warnings.push(format!(
+                "aoc/{}: does not hold Happy Home Paradise's Model folder directly inside; \
+                 it is left out (its files are not deleted)",
+                src.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ));
+            continue;
+        }
+        chosen.insert(target, src.path);
+    }
+
+    std::fs::create_dir_all(out_aoc)?;
+    let out_aoc = native_path(out_aoc);
+    for (index, src) in chosen {
+        let dst = out_aoc.join(index.to_string());
+        let src = native_path(&src);
+        if crate::platform::is_dir_link(&dst)
+            && std::fs::canonicalize(&dst).ok() == std::fs::canonicalize(&src).ok()
+        {
+            continue; // already in place
+        }
+        let old = keep_aside(&dst)?;
+        if let Err(error) = crate::platform::link_dir(&src, &dst) {
+            if let Some(old) = old {
+                let _ = std::fs::rename(&old, &dst);
+            }
+            return Err(error);
+        }
+    }
+    Ok(warnings)
+}
+
 /// The Rust game stage: links ExeFS/RomFS/AOC, extracts flat NSO images (`nso2bin`), and
 /// installs/removes opted-in fan mods.
 pub fn rust_game(req: &Request, root: &Path) -> Result<Vec<String>> {
@@ -248,8 +401,9 @@ pub fn rust_game(req: &Request, root: &Path) -> Result<Vec<String>> {
     crate::platform::link_dir(&req.game.exefs, &exefs)?;
     crate::platform::link_dir(&req.game.romfs, &romfs)?;
     let game_aoc = req.game.root.join("aoc");
+    let mut warnings = Vec::new();
     if !req.game.aoc.is_empty() && game_aoc.is_dir() {
-        crate::platform::link_dir(&game_aoc, &aoc)?;
+        warnings.extend(prepare_addons(&game_aoc, &aoc)?);
     } else if crate::platform::is_dir_link(&aoc) {
         crate::platform::unlink_dir(&aoc)?;
     }
@@ -268,14 +422,15 @@ pub fn rust_game(req: &Request, root: &Path) -> Result<Vec<String>> {
         }
     }
 
-    install_mods(
+    warnings.extend(install_mods(
         &req.out,
         &romfs,
         &req.game.root,
         root,
         req.fan_mods.ptbr,
         &[],
-    )
+    )?);
+    Ok(warnings)
 }
 
 /// The Rust version stage: reads `exefs/main`'s build id, matches `games/acnh/versions.txt`,

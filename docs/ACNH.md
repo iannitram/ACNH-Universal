@@ -50,13 +50,20 @@ in the function before). Those targets are now promoted to entries and tail-call
 `recomp/emit.py` `i_br`). Without it the C++ did not compile (`goto` to a label of another function); the `sdk`
 had 6 such targets too.
 
+A jump table target the recompiler does not know ends the game with `call into the middle of a function`. That may be
+what happens at main+62140c when K.K. plays ([#107](https://github.com/Nycolazs/ACNHRecomp/issues/107)), but it has not
+been confirmed against the game's binary. `recomp/jumptables.py` follows
+the table's address over the function's branches (through a loop's calls, past an epilogue in the middle of the
+function) and takes every target it can have; what it cannot know is in the recompiler's output and in `report.txt`
+("br with a jump table not fully known"), and so in a player's `prepare.log`. `python -m tests.jump_tables` and
+`recomp_test` check it on made-up modules, and `python -m tests.switch_fuzz` on random C++ that clang compiles.
+
 ## RomFS (3.0.2 applied)
 
 103,400 files, 242 folders, 10.5 GB. Compression is **zstd** (`.zs`, 61k files) and **Yaz0** (`.szs`):
-`tools/maxwell/yaz0.py` (with a small C decoder built on first use) handles Yaz0, including Yaz0 members nested in
-SARC archives.
+the Rust `maxwell::yaz0` module handles Yaz0, including Yaz0 members nested in SARC archives.
 
-## Shaders (`tools/extract_shaders.py`, `tools/maxwell/containers.py`)
+## Shaders (Rust: `crates/core/src/maxwell/`)
 
 | Where | Container chain | Notes |
 |---|---|---|
@@ -67,7 +74,7 @@ SARC archives.
 | `System/GSys/gsys_resource.Nin_NX_NVN.release.szs` | Yaz0 → SARC → BAHS | |
 | `Swkbd/shader/*_Nx.arc.szs` | Yaz0 → SARC → BNSH | the game's own software keyboard |
 | `Layout/*.Nin_NX_NVN.zs` | zstd → SARC → BNSH (`bgsh`) | 934 of 960 layouts |
-| `main` | raw blocks (`tools/maxwell/exefs_shaders.py`) | 35 |
+| `main` | raw blocks (`maxwell::exefs`) | 35 |
 
 **SDK 20 compute shaders have no NVN header**: the code block starts straight with Maxwell code (the control
 section's program start, +0x708, is 0), where SDK 16 had the `0x12345679` header and a start of 0x100. The
@@ -85,24 +92,32 @@ Result of `spirv_harness --batch`: **6,200 distinct blocks (23,455 stages), 6,17
 - **Online:** by default Nextendo mode can enable nifm/sockets/DNS redirects and account tokens for Dodo / Search
   ([docs/NEXTENDO.md](NEXTENDO.md)). Local mode keeps NEX/Pia/friends offline and uses LDN peer play
   ([docs/LOCAL_PLAY.md](LOCAL_PLAY.md)). Nintendo servers are never contacted.
-- **Touch / mouse:** the left mouse button over the picture is the touch screen (`runtime/src/hle_hid.cpp`), and a
-  click is answered by the game's two UI systems (`games/acnh/pointer.cpp`):
+- **Touch / mouse:** the left mouse button over the picture is the touch screen (`runtime/src/hle_hid.cpp`; at another
+  aspect its 1280x720 are the 16:9 UI in the middle, and positions beside it go past them), and a click is answered by
+  the game's two UI systems (`games/acnh/pointer.cpp`):
   - `guiTouchManager::update()` (main+31c3b50), the game's own touch support, reads `GetTouchScreenStates<16>`: a
     touch grabs the registered button under it (hit test main+31c3360 over two layers, the second one for windows)
     and presses it when the touch ends with a sample carrying the End attribute (a touch that just disappears
-    cancels). It moves every touch 15 up (fingertip), which `touch_y_bias` undoes. Registered: the software keyboard
+    cancels). It moves every touch 15 up (fingertip), which `touch_y_bias` undoes; the bulletin board's
+    handwriting reads the same function and does not, so it gets touches as they are. The design editor's canvas
+    shares that code but never gets its touch buffer: it has no touch of its own. Registered: the software keyboard
     and the buttons of windows such as "Are you OK with ...?", which the game leaves out of reach (their window's
     content node is disabled unless it scrolls); a hook before its hit tests (main+31c3f98) enables them.
   - The layout framework's focus managers (main+3c48c60, one per page with a cursor: dialogue choices, the birthday
     and character screens, menus) know no touch. A hook on their input (main+3c48c60) hit-tests the click against
     their items' rectangles (target+0x14a0 centre, +0x14a8 size, layout units of 1920x1080 around the centre),
-    moves the cursor there as the game does (main+31017d0, main+3c48b68) and presses A for three frames. A page
+    cut to the ScissorPanes above their pane (the phone's other pages stay enabled, clipped out of sight), moves the
+    cursor there as the game does (main+31017d0, main+3c48b68) and presses A for three frames. A page
     whose cursor is not shown yet (all items disabled, the intro's style choice) gets an A first to show it. Clicks
     the touch tree took are left alone. Moving the mouse (button up) over an item moves the cursor there without
     A; a mouse that does not move leaves the cursor to the pad.
   - The message window: its page turner (class main+0x49fc8f0) has button handlers (main+3c4b1fc; A and B) that
     are on only while a page is fully shown and waits (the ▼). A click then, one no list item took, presses A
     (hook on main+3c4b1fc). With no message waiting, a click in the world does nothing.
+  - The design editor's canvas (MyDesignEditCanvasCtrl, 3.0.2 and 3.0.3): the same hook, on the A handler of the
+    editor's page, moves the pen to the mouse as the touch reader (main+2fb0630) would and sets the flag holding A
+    sets (main+300ab74) while a press that began on the canvas lasts, from its second frame on. The tool decides
+    whether its pen moves (its vtable slot 12).
   The controller's own touch pointer (main+2aeeefc, written to its input record +0x24/+0x28) is never read, and a
   pointer handler of the layout framework (main+3c4be98) exists but nothing registers one. NX_TRACE_TOUCH=1 logs
   touches, the items clicked or hovered and the ones a click missed; NX_INPUT `<frame>:M<x>x<y>` moves the mouse.

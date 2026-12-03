@@ -24,7 +24,8 @@ pub struct GameFolder {
     pub exefs: PathBuf,
     /// `<root>/romfs`, else `<root>/extract/romfs`.
     pub romfs: PathBuf,
-    /// The folders under `<root>/aoc/`, sorted by name; empty when there is none.
+    /// The add-on folders under `<root>/aoc/`, sorted by name; empty when there is none. The kept
+    /// `<n>.old` folders of a preparation are not add-ons.
     pub aoc: Vec<PathBuf>,
     /// True when `<root>/.import` is a folder (ACNHRecomp-Importer made it).
     pub from_importer: bool,
@@ -77,8 +78,10 @@ pub fn check(root: &Path) -> Result<GameFolder> {
         std::fs::read_dir(&aoc_root)?
             .map(|entry| {
                 let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    Ok(Some(entry.path()))
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let path = entry.path();
+                if path.is_dir() && !name.contains(".old") {
+                    Ok(Some(path))
                 } else {
                     Ok(None)
                 }

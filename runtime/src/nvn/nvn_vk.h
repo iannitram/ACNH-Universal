@@ -97,7 +97,7 @@ HdrOutput hdr_requested();  // nvn_present.cpp: the setting, read once (a restar
 void hdr_unavailable();      // nvn_present.cpp: the surface offers no HDR format: HDR off for the session
 // nvn_screenshot.cpp: F12 asks for the next presented frame (HDR PNG with an HDR swapchain); the present records it
 void screenshot_request(const std::string& stem = std::string());  // stem: the PNG's name, empty for acnh_<time>
-void album_capture(uint64_t texture, const std::string& stem);      // the camera's photo texture (hle_album.cpp)
+void album_capture(uint64_t texture, const std::string& stem);      // the camera's photo texture (services/am_set.rs)
 void screenshot_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D extent);
 extern HdrOutput g_hdr;     // the swapchain's: what the surface gave (make_surface)
 // nvn_present.cpp: the window texture drawn into the swapchain (rotated, fit, alpha 1) instead of blitted.
@@ -349,6 +349,15 @@ bool vk_dynamic_rendering();
 bool vk_descriptor_update_template();
 bool vk_intel_windows_legacy();  // Intel's Windows driver, 101.2xxx branch or older (nvn_vk.cpp)
 void hang_note(const ShaderInfo* vs, const ShaderInfo* fs);  // a draw's program, for the GPU hang report
+// nvn_checkpoints.cpp (NX_GPU_CHECKPOINTS=1): a mark the GPU writes when everything recorded before it has finished,
+// named after the work that follows (outside render passes); a program drawn after the last one; and the report of
+// where the GPU stopped, for gpu_hung.
+bool gpu_checkpoints_on();
+void gpu_checkpoint(VkCommandBuffer cb, const char* format, ...);
+void gpu_checkpoint_draw(const ShaderInfo* vs, const ShaderInfo* fs);
+void gpu_checkpoints_begin(VkCommandBuffer cb);   // cb's recording begins (again)
+void gpu_checkpoints_queued(VkCommandBuffer cb);  // vkQueueSubmit took cb
+void gpu_checkpoints_report();
 VkFormat unused_slot_format();  // a pipeline's format for a colour slot with no image
 VkRenderPass compatible_render_pass(uint32_t count, const VkFormat* colors, VkFormat depth);
 void begin_render_pass(VkCommandBuffer cb, uint32_t count, const VkFormat* formats,

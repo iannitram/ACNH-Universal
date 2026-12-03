@@ -6,11 +6,14 @@ use crate::sync::{CondvarExt, LockExt};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(target_os = "windows")]
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ffi::cstr_or_empty;
 use crate::kernel::AcnhCpu;
@@ -18,6 +21,7 @@ use crate::kernel::AcnhCpu;
 mod dispatch;
 mod modules;
 
+pub(crate) use dispatch::module_at_internal;
 use dispatch::*;
 use modules::*;
 
@@ -216,6 +220,8 @@ fn host_setting(key: &str) -> String {
 struct LogState {
     file: Option<File>,
     path: String,
+    alias_path: String,
+    alias_linked: bool,
     pending: String,
     sync: bool,
     writer_started: bool,
@@ -226,6 +232,8 @@ impl LogState {
         Self {
             file: None,
             path: String::new(),
+            alias_path: String::new(),
+            alias_linked: false,
             pending: String::new(),
             sync: !cfg!(target_os = "android"),
             writer_started: false,
@@ -237,6 +245,189 @@ static WRITE_LOCK: Mutex<()> = Mutex::new(());
 static LOG_LOCK: Mutex<LogState> = Mutex::new(LogState::new());
 static LOG_CV: Condvar = Condvar::new();
 static FATAL_SHOWN: AtomicBool = AtomicBool::new(false);
+
+const MAX_KEPT_RUN_LOGS: usize = 5;
+
+fn log_stem(alias_path: &Path) -> &str {
+    alias_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("nx")
+}
+
+fn format_utc_stamp(unix_secs: i64) -> String {
+    let (cal, _) = crate::time::calendar_from_unix_utc(unix_secs, 0);
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        cal.year, cal.month, cal.day, cal.hour, cal.minute, cal.second
+    )
+}
+
+fn format_run_log_name(stem: &str, unix_secs: i64, pid: u32) -> String {
+    format!("{stem}-{}-{pid}.log", format_utc_stamp(unix_secs))
+}
+
+fn parse_run_log_name<'a>(file_name: &'a str, stem: &str) -> Option<(&'a str, u64)> {
+    let rest = file_name
+        .strip_prefix(stem)?
+        .strip_prefix('-')?
+        .strip_suffix(".log")?;
+    if !rest.is_ascii() || rest.len() < 17 {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    if !bytes[0..8].iter().all(u8::is_ascii_digit)
+        || bytes[8] != b'-'
+        || !bytes[9..15].iter().all(u8::is_ascii_digit)
+        || bytes[15] != b'-'
+    {
+        return None;
+    }
+    let pid_str = &rest[16..];
+    if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let pid: u64 = pid_str.parse().ok()?;
+    Some((&rest[..15], pid))
+}
+
+fn list_run_logs_newest_first(dir: &Path, stem: &str) -> Vec<(String, u64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if let Some((stamp, pid)) = parse_run_log_name(name_str, stem) {
+            runs.push((stamp.to_owned(), pid, entry.path()));
+        }
+    }
+    runs.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+    runs
+}
+
+fn prune_old_run_logs(dir: &Path, stem: &str, keep: usize, own: &Path) {
+    let runs = list_run_logs_newest_first(dir, stem);
+    for (_, _, path) in runs.into_iter().skip(keep) {
+        // A clock set back must never make a run delete its own log.
+        if path != own {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn newest_run_log(dir: &Path, stem: &str) -> Option<PathBuf> {
+    list_run_logs_newest_first(dir, stem)
+        .into_iter()
+        .next()
+        .map(|(_, _, p)| p)
+}
+
+fn previous_run_log(dir: &Path, stem: &str, current: &Path) -> Option<PathBuf> {
+    let runs = list_run_logs_newest_first(dir, stem);
+    let after = runs
+        .iter()
+        .position(|r| r.2 == current)
+        .map_or(0, |i| i + 1);
+    runs.into_iter().nth(after).map(|r| r.2)
+}
+
+fn open_run_file(path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(target_os = "windows")]
+    {
+        // Allow later runs to replace the `nx.log` hard-link while this run is still writing.
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+        opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    match opts.open(path) {
+        Ok(f) => Ok(f),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let mut append_opts = OpenOptions::new();
+            append_opts.create(true).append(true);
+            #[cfg(target_os = "windows")]
+            {
+                const FILE_SHARE_READ: u32 = 1;
+                const FILE_SHARE_WRITE: u32 = 2;
+                const FILE_SHARE_DELETE: u32 = 4;
+                append_opts.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+            }
+            append_opts.open(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn sync_alias_if_newest(run_path: &Path, alias_path: &Path) -> bool {
+    let dir = alias_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = log_stem(alias_path);
+    if newest_run_log(dir, stem).as_deref() != Some(run_path) {
+        return false;
+    }
+
+    match std::fs::remove_file(alias_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // Another process holds `nx.log` open without share-delete; never truncate it.
+        Err(_) => return false,
+    }
+
+    if std::fs::hard_link(run_path, alias_path).is_ok() {
+        return true;
+    }
+
+    // Never `fs::copy` onto `nx.log` itself: a run that linked it a moment ago would be truncated while writing.
+    // Copy beside it and rename over it; a rename never writes into the old file, and fails if it is held open.
+    let tmp = alias_path.with_extension(format!("tmp-{}", std::process::id()));
+    if std::fs::copy(run_path, &tmp).is_err() || std::fs::rename(&tmp, alias_path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    false
+}
+
+struct OpenedLog {
+    file: File,
+    run_path: PathBuf,
+    alias_linked: bool,
+}
+
+fn open_run_log_at(alias_path: &Path, unix_secs: i64, pid: u32) -> std::io::Result<OpenedLog> {
+    let dir = alias_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let _ = std::fs::create_dir_all(dir);
+    let stem = log_stem(alias_path);
+    let run_path = dir.join(format_run_log_name(stem, unix_secs, pid));
+    let file = open_run_file(&run_path)?;
+    prune_old_run_logs(dir, stem, MAX_KEPT_RUN_LOGS, &run_path);
+    let alias_linked = sync_alias_if_newest(&run_path, alias_path);
+    Ok(OpenedLog {
+        file,
+        run_path,
+        alias_linked,
+    })
+}
+
+fn finish_run_log(run_path: &Path, alias_path: &Path, alias_linked: &mut bool) {
+    if !*alias_linked {
+        *alias_linked = sync_alias_if_newest(run_path, alias_path);
+    }
+}
 
 fn open_log_locked(state: &mut LogState) {
     if state.file.is_some() {
@@ -254,12 +445,21 @@ fn open_log_locked(state: &mut LogState) {
             }
         }
     };
-    state.path = file_path.clone();
-    let prev = format!("{file_path}.prev");
-    let _ = std::fs::remove_file(&prev);
-    let _ = std::fs::rename(&file_path, &prev);
-    if let Ok(f) = File::create(&file_path) {
-        state.file = Some(f);
+    state.alias_path = file_path.clone();
+    let unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let pid = std::process::id();
+    match open_run_log_at(Path::new(&file_path), unix_secs, pid) {
+        Ok(opened) => {
+            state.path = opened.run_path.to_string_lossy().into_owned();
+            state.alias_linked = opened.alias_linked;
+            state.file = Some(opened.file);
+        }
+        Err(_) => {
+            state.path = file_path;
+            state.alias_linked = false;
+        }
     }
 }
 
@@ -330,6 +530,7 @@ fn fatal_msg(msg: &str) -> ! {
     {
         let _w = WRITE_LOCK.lock_or_recover();
         write_pending_locked();
+        sync_log_alias_locked();
     }
     if !FATAL_SHOWN.swap(true, Ordering::SeqCst) {
         if let Some(cb) = host().show_fatal {
@@ -600,16 +801,58 @@ pub extern "C" fn acnh_loader_log(msg: *const c_char) {
     log_msg(cstr_or_empty(msg));
 }
 
+fn sync_log_alias_locked() {
+    let (run_path, alias_path, mut alias_linked) = {
+        let mut state = LOG_LOCK.lock_or_recover();
+        if let Some(f) = state.file.as_mut() {
+            let _ = f.flush();
+        }
+        if state.alias_linked || state.path.is_empty() || state.alias_path.is_empty() {
+            return;
+        }
+        (
+            PathBuf::from(&state.path),
+            PathBuf::from(&state.alias_path),
+            state.alias_linked,
+        )
+    };
+    finish_run_log(&run_path, &alias_path, &mut alias_linked);
+    if alias_linked {
+        LOG_LOCK.lock_or_recover().alias_linked = true;
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn acnh_loader_log_flush() {
     let _w = WRITE_LOCK.lock_or_recover();
     write_pending_locked();
+    sync_log_alias_locked();
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_loader_log_file_path(out: *mut c_char, cap: usize) -> usize {
     let state = LOG_LOCK.lock_or_recover();
     copy_str_to_buf(&state.path, out, cap)
+}
+
+/// The run log before this one (the next older name), empty when there is none: where the last session's crash is.
+#[no_mangle]
+pub extern "C" fn acnh_loader_prev_log_path(out: *mut c_char, cap: usize) -> usize {
+    let (run, alias) = {
+        let state = LOG_LOCK.lock_or_recover();
+        (state.path.clone(), state.alias_path.clone())
+    };
+    let alias = Path::new(&alias);
+    let dir = alias
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let prev = previous_run_log(dir, log_stem(alias), Path::new(&run));
+    copy_str_to_buf(
+        &prev.map_or(String::new(), |p| p.to_string_lossy().into_owned()),
+        out,
+        cap,
+    )
 }
 
 #[no_mangle]
@@ -917,6 +1160,7 @@ pub extern "C" fn acnh_loader_boot(dynamic: bool, expected_abi: u32) {
     ));
     call_internal(c, start);
     log_msg("returned from nn::init::Start");
+    acnh_loader_log_flush();
 }
 
 #[cfg(test)]
@@ -1075,5 +1319,231 @@ mod tests {
         let s = unsafe { CStr::from_ptr(desc.as_ptr()) }.to_str().unwrap();
         assert_eq!(n, s.len());
         assert_eq!(s, "hle:test_hle_sym_61");
+    }
+
+    #[test]
+    fn log_naming_format_and_parser() {
+        assert_eq!(
+            format_run_log_name("nx", 0, 42),
+            "nx-19700101-000000-42.log"
+        );
+        // 2026-12-02T21:06:04Z
+        assert_eq!(
+            format_run_log_name("nx", 1_796_245_564, 1234),
+            "nx-20261202-210604-1234.log"
+        );
+        assert_eq!(
+            parse_run_log_name("nx-20261202-210604-1234.log", "nx"),
+            Some(("20261202-210604", 1234))
+        );
+        assert_eq!(parse_run_log_name("nx.log", "nx"), None);
+        assert_eq!(parse_run_log_name("nx.log.prev", "nx"), None);
+        assert_eq!(
+            parse_run_log_name("other-20261202-210604-1234.log", "nx"),
+            None
+        );
+        assert_eq!(parse_run_log_name("nx-20261202-210604-.log", "nx"), None);
+        assert_eq!(parse_run_log_name("nx-2026120a-210604-12.log", "nx"), None);
+    }
+
+    #[test]
+    fn log_keeps_newest_five_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+        let base_ts = 1_796_245_500;
+        let mut paths = Vec::new();
+        for i in 0..7 {
+            let mut opened = open_run_log_at(&alias, base_ts + i, 1000 + i as u32).unwrap();
+            writeln!(opened.file, "run-{i}").unwrap();
+            opened.file.flush().unwrap();
+            finish_run_log(&opened.run_path, &alias, &mut opened.alias_linked);
+            paths.push(opened.run_path);
+        }
+
+        for p in &paths[..2] {
+            assert!(!p.exists(), "expected old log {} to be pruned", p.display());
+        }
+        for p in &paths[2..] {
+            assert!(p.exists(), "expected recent log {} to remain", p.display());
+        }
+        let kept = list_run_logs_newest_first(dir.path(), "nx");
+        assert_eq!(kept.len(), 5);
+        assert_eq!(std::fs::read_to_string(&alias).unwrap(), "run-6\n");
+    }
+
+    #[test]
+    fn log_picks_newest_by_name_not_file_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+        let older_ts = 1_767_225_600; // 2026-01-01T00:00:00Z
+        let newer_ts = 1_767_312_000; // 2026-01-02T00:00:00Z
+
+        let older = open_run_log_at(&alias, older_ts, 100).unwrap();
+        let newer = open_run_log_at(&alias, newer_ts, 200).unwrap();
+
+        // Give the older-stamped file a much newer filesystem mtime.
+        older
+            .file
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+            .unwrap();
+        newer
+            .file
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+            .unwrap();
+        drop(older.file);
+        drop(newer.file);
+
+        assert_eq!(
+            newest_run_log(dir.path(), "nx").as_deref(),
+            Some(newer.run_path.as_path())
+        );
+
+        // Adding 4 more runs must prune `older` (oldest by name) despite its newer mtime.
+        for i in 1..=4 {
+            let r = open_run_log_at(&alias, newer_ts + i, 200 + i as u32).unwrap();
+            drop(r.file);
+        }
+        assert!(!older.run_path.exists());
+        assert!(newer.run_path.exists());
+    }
+
+    #[test]
+    fn log_crash_and_relaunch_preserves_crash_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+
+        let mut crash_run = open_run_log_at(&alias, 1_796_245_500, 101).unwrap();
+        writeln!(crash_run.file, "CRASH: test fault").unwrap();
+        crash_run.file.flush().unwrap();
+        drop(crash_run.file); // Process crashed without clean exit.
+
+        let mut relaunch = open_run_log_at(&alias, 1_796_245_505, 102).unwrap();
+        writeln!(relaunch.file, "relaunch ok").unwrap();
+        relaunch.file.flush().unwrap();
+        finish_run_log(&relaunch.run_path, &alias, &mut relaunch.alias_linked);
+
+        assert_eq!(
+            std::fs::read_to_string(&crash_run.run_path).unwrap(),
+            "CRASH: test fault\n"
+        );
+        assert_eq!(std::fs::read_to_string(&alias).unwrap(), "relaunch ok\n");
+    }
+
+    #[test]
+    fn log_previous_run_is_the_next_older_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+        let a = open_run_log_at(&alias, 1_796_245_500, 11).unwrap();
+        let b = open_run_log_at(&alias, 1_796_245_510, 12).unwrap();
+        assert_eq!(previous_run_log(dir.path(), "nx", &a.run_path), None);
+        assert_eq!(
+            previous_run_log(dir.path(), "nx", &b.run_path),
+            Some(a.run_path.clone())
+        );
+    }
+
+    #[test]
+    fn log_prune_never_removes_own_file_when_clock_is_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+        for i in 0..5 {
+            drop(open_run_log_at(&alias, 1_796_245_500 + i, 10 + i as u32).unwrap());
+        }
+        let early = open_run_log_at(&alias, 1_000_000_000, 99).unwrap();
+        assert!(early.run_path.exists());
+    }
+
+    #[cfg(target_os = "windows")]
+    fn exercise_overlapping_and_locked_alias(dir: &Path) {
+        let alias = dir.join("nx.log");
+
+        // 1. Two overlapping runs.
+        let mut run1 = open_run_log_at(&alias, 1_796_245_600, 2001).unwrap();
+        writeln!(run1.file, "run1-start").unwrap();
+        run1.file.flush().unwrap();
+
+        let mut run2 = open_run_log_at(&alias, 1_796_245_601, 2002).unwrap();
+        writeln!(run2.file, "run2-only").unwrap();
+        run2.file.flush().unwrap();
+
+        writeln!(run1.file, "run1-after-overlap").unwrap();
+        run1.file.flush().unwrap();
+        finish_run_log(&run1.run_path, &alias, &mut run1.alias_linked);
+        drop(run1.file);
+
+        finish_run_log(&run2.run_path, &alias, &mut run2.alias_linked);
+        drop(run2.file);
+
+        assert_eq!(
+            std::fs::read_to_string(&run1.run_path).unwrap(),
+            "run1-start\nrun1-after-overlap\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&run2.run_path).unwrap(),
+            "run2-only\n"
+        );
+        assert_eq!(std::fs::read_to_string(&alias).unwrap(), "run2-only\n");
+
+        // 2. Locked alias (`nx.log` held open without FILE_SHARE_DELETE).
+        let lock_handle = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(1 | 2)
+            .open(&alias)
+            .unwrap();
+
+        let mut run3 = open_run_log_at(&alias, 1_796_245_602, 2003).unwrap();
+        writeln!(run3.file, "run3-after-lock").unwrap();
+        run3.file.flush().unwrap();
+        finish_run_log(&run3.run_path, &alias, &mut run3.alias_linked);
+        drop(run3.file);
+        drop(lock_handle);
+
+        assert_eq!(std::fs::read_to_string(&alias).unwrap(), "run2-only\n");
+        assert_eq!(
+            std::fs::read_to_string(&run3.run_path).unwrap(),
+            "run3-after-lock\n"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn log_alias_held_open_is_not_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+        std::fs::write(&alias, "existing crash log\n").unwrap();
+
+        let lock_handle = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(1 | 2)
+            .open(&alias)
+            .unwrap();
+
+        let mut run = open_run_log_at(&alias, 1_796_245_700, 3001).unwrap();
+        writeln!(run.file, "new run").unwrap();
+        run.file.flush().unwrap();
+        finish_run_log(&run.run_path, &alias, &mut run.alias_linked);
+        drop(run.file);
+        drop(lock_handle);
+
+        assert_eq!(
+            std::fs::read_to_string(&alias).unwrap(),
+            "existing crash log\n"
+        );
+        assert_eq!(std::fs::read_to_string(&run.run_path).unwrap(), "new run\n");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn log_overlapping_runs_and_locked_alias_on_c_and_d() {
+        let c_dir = tempfile::tempdir().unwrap();
+        exercise_overlapping_and_locked_alias(c_dir.path());
+
+        if Path::new("D:\\").exists() {
+            if let Ok(d_dir) = tempfile::tempdir_in("D:\\") {
+                exercise_overlapping_and_locked_alias(d_dir.path());
+            }
+        }
     }
 }

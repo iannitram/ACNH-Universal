@@ -1,10 +1,8 @@
-// The SDL3 half of the PC hosts (Linux, Windows): the game window with an SDL-made Vulkan surface, every gamepad SDL
-// knows + keyboard + mouse, SDL3 audio, the settings screen's hooks (fullscreen, volume, controller, pickers) and the
-// main thread's event loop. platform_win.cpp adds memory, threads, time, files, the crash
-// handler and main(), which calls sdl_start() and then sdl_main_loop() (platform_sdl.h).
+// The Windows host's input, audio and settings-screen half: every gamepad SDL knows + keyboard + mouse, SDL3 audio and
+// the settings screen's hooks (volume, controller). The window, its Vulkan surface and the main thread's event loop
+// live in Rust (crates/runtime/src/platform/sdl); this file only samples input and runs the host's main-thread work.
 //
-// Anything that touches the window (creating it, its Vulkan surface) is done on the main thread; the game's threads
-// ask for it and wait. Input is sampled on the main thread into a snapshot read_pad() copies.
+// Input is sampled on the main thread into a snapshot read_pad() copies.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -16,9 +14,12 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -30,12 +31,14 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "brand.h"
 #include "config.h"
+#include "pad_choice.h"
+#include "pad_keys.h"
 #include "platform.h"
 
 #include <acnh_runtime.h>
 
-#include "platform_sdl.h"
 #include "glyph_layout.h"
 #include "sdl_audio_frame.h"
 #include "sdl_audio_queue.h"
@@ -45,129 +48,47 @@
 
 namespace nx {
 void olsc_backup_on_exit();  // hle_olsc.cpp
-void game_clock_save();     // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();     // time.rs: a faster clock's gained time into config.ini
 }
 
 namespace nx::plat {
 
 namespace {
 
-std::thread::id g_main_thread;
-
-// Work for the main thread (window creation, surfaces), run between event polls.
+// Work for the main thread (rumble), queued from other threads and run between event polls.
 std::mutex g_main_lock;
 std::deque<std::function<void()>> g_main_work;
 
-void run_on_main(std::function<void()> fn) {
-    if (std::this_thread::get_id() == g_main_thread) {
-        fn();
-        return;
-    }
-    std::mutex m;
-    std::condition_variable cv;
-    bool done = false;
-    {
-        std::lock_guard lk(g_main_lock);
-        g_main_work.push_back([&] {
-            fn();
-            std::lock_guard l2(m);
-            done = true;
-            cv.notify_one();
-        });
-    }
-    std::unique_lock lk(m);
-    cv.wait(lk, [&] { return done; });
-}
-
-SDL_Window* g_window = nullptr;
-std::atomic<bool> g_held_back{false};  // made hidden, for picture_shown to show
-int g_held_x = 0, g_held_y = 0;        // where: a window made hidden was shown elsewhere than it was asked to be
+SDL_Window* g_window = nullptr;  // the Rust SDL loop sets it (acnh_platform_host_set_sdl_window)
 
 std::mutex g_pad_lock;
 PadState g_pad;
 
 }  // namespace
-void update_refresh_hz();  // below, with display_refresh_hz
 
-bool sdl_start() {
-    g_main_thread = std::this_thread::get_id();
-    // One app id with the launcher: Wayland and the taskbars find the icon in io.github.acnhrecomp.desktop.
-    SDL_SetAppMetadata("ACNH Universal", NX_VERSION_STRING, "io.github.acnhrecomp");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
-        std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-        return false;
+// ---- the per-host callbacks the Rust SDL loop uses ------------------------------------------------------------
+
+extern "C" void acnh_platform_host_set_sdl_window(void* window) {
+    g_window = static_cast<SDL_Window*>(window);
+}
+
+extern "C" void acnh_platform_host_drain_main_work() {
+    std::deque<std::function<void()>> work;
+    {
+        std::lock_guard lk(g_main_lock);
+        work.swap(g_main_work);
     }
-    return true;
+    for (auto& fn : work) fn();
 }
 
-// ---- window ---------------------------------------------------------------------------------------------------
+void sample_input();  // below
 
-void* sdl_native_window() {
-    SDL_Window* w = g_window;
-    return w ? SDL_GetPointerProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr) : nullptr;
+extern "C" void acnh_platform_host_sample_input() { sample_input(); }
+
+extern "C" void acnh_platform_host_on_quit() {
+    nx::olsc_backup_on_exit();
+    nx::game_clock_save();
 }
-
-void* create_window() {
-    run_on_main([] {
-        if (g_window) return;
-        int w = 1280, h = 720;
-        std::string r = setting("resolution");
-        if (!r.empty()) std::sscanf(r.c_str(), "%dx%d", &w, &h);
-        // NX_WINDOW_RECT=x,y,w,h[,max]: the launcher's window, which this one replaces in place (launcher/pipeline.cpp).
-        int x = int(SDL_WINDOWPOS_CENTERED), y = int(SDL_WINDOWPOS_CENTERED);
-        bool maximized = false;
-        g_held_back = false;
-        if (const char* e = std::getenv("NX_WINDOW_RECT")) {
-            int rx, ry, rw, rh;
-            char max[8] = {};
-            if (std::sscanf(e, "%d,%d,%d,%d,%7s", &rx, &ry, &rw, &rh, max) >= 4 && rw > 0 && rh > 0)
-                x = rx, y = ry, w = rw, h = rh, maximized = std::string(max) == "max";
-            g_held_back = !headless();  // shown with the first picture (picture_shown): the launcher's stays till then
-            g_held_x = rx, g_held_y = ry;
-        }
-        SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, nx::game::kInfo.title);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
-                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_VULKAN |
-                                  (maximized ? SDL_WINDOW_MAXIMIZED : 0) | (headless() || g_held_back ? SDL_WINDOW_HIDDEN : 0));
-        g_window = SDL_CreateWindowWithProperties(props);
-        SDL_DestroyProperties(props);
-        if (!g_window) {
-            log_line(SDL_GetError());
-            return;
-        }
-        nx::plat::set_window_icon(g_window);
-        if (!headless() && !g_held_back) {
-            SDL_RaiseWindow(g_window);
-            if (setting("fullscreen") == "1") SDL_SetWindowFullscreen(g_window, true);
-        }
-        int pw = 0, ph = 0;
-        SDL_GetWindowSizeInPixels(g_window, &pw, &ph);
-        acnh_platform_window_set_size(uint32_t(pw), uint32_t(ph));
-        update_refresh_hz();
-    });
-    return g_window;  // the Vulkan surface is made from it (on the main thread, vulkan_create_surface)
-}
-
-void release_window(void*) {}
-
-void picture_shown() {
-    if (!g_held_back) return;
-    g_held_back = false;
-    std::lock_guard lk(g_main_lock);  // not waited for: the presenting thread goes on
-    g_main_work.push_back([] {
-        if (!g_window) return;
-        if (!(SDL_GetWindowFlags(g_window) & SDL_WINDOW_MAXIMIZED)) SDL_SetWindowPosition(g_window, g_held_x, g_held_y);
-        SDL_ShowWindow(g_window);
-        SDL_RaiseWindow(g_window);
-        if (setting("fullscreen") == "1") SDL_SetWindowFullscreen(g_window, true);
-    });
-}
-uint64_t window_generation() { return 1; }
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
@@ -208,7 +129,8 @@ const InputOptions& input_options() {
     if (uint64_t g = nx::config_generation(); g != gen) {
         gen = g;
         // "auto" (the default): confirm on the bottom face button unless the pad is Nintendo's own (controller_kind);
-        // see platform_android_input.cpp's xbox_layout. Resolved where the buttons are read (the pad can change).
+        // see platform_android_input_wrapper.cpp's xbox_layout.
+        // Resolved where the buttons are read (the pad can change).
         const std::string layout = nx::config_get("input.layout", "auto");
         o.layout_auto = layout != "xbox" && layout != "console";
         o.xbox_layout = layout == "xbox";
@@ -224,68 +146,137 @@ const InputOptions& input_options() {
     return o;
 }
 
-SDL_Gamepad* g_gamepad = nullptr;
+SDL_Gamepad* g_gamepad = nullptr;  // the one that drives player 1 (sample_gamepads)
 
-static void sample_input() {
+static void read_gamepad(SDL_Gamepad* pad, const InputOptions& opt, PadState& p) {
+    // SDL names buttons by position (south/east/...). Console layout: the game's A is the east button, as on a
+    // Switch controller. Xbox layout: A is the bottom one (confirm where Xbox and PlayStation players expect it).
+    struct Map {
+        SDL_GamepadButton b;
+        uint64_t bit;
+    };
+    static const Map map[] = {
+        {SDL_GAMEPAD_BUTTON_NORTH, kX},          {SDL_GAMEPAD_BUTTON_WEST, kY},
+        {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
+        {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
+        {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kLeft},   {SDL_GAMEPAD_BUTTON_DPAD_UP, kUp},
+        {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kRight}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kDown},
+    };
+    for (const Map& m : map)
+        if (SDL_GetGamepadButton(pad, m.b)) p.buttons |= m.bit;
+    bool east = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST), south = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH);
+    if (opt.xbox_layout ? south : east) p.buttons |= kA;
+    if (opt.xbox_layout ? east : south) p.buttons |= kB;
+    if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) p.buttons |= kZL;
+    if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) p.buttons |= kZR;
+    auto axis = [&](SDL_GamepadAxis a, bool invert) {
+        int v = SDL_GetGamepadAxis(pad, a);
+        if (v > -opt.deadzone && v < opt.deadzone) return 0;
+        v = std::clamp(v, -kStickMax, kStickMax);
+        return invert ? -v : v;
+    };
+    p.lx = axis(SDL_GAMEPAD_AXIS_LEFTX, false);
+    p.ly = axis(SDL_GAMEPAD_AXIS_LEFTY, true);  // SDL: down is positive; Horizon: up is positive
+    p.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX, false);
+    p.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true);
+}
+
+// Every controller is open, and one of them drives player 1 (pad_choice.h): the first of SDL's list, unless it does not
+// react and another one's button is pressed.
+static void sample_gamepads(const InputOptions& opt, PadState& p) {
+    static std::vector<SDL_Gamepad*> open;  // in SDL's order
+    struct Refused {
+        uint64_t next = 0, wait = 250'000'000;  // when it is tried again, and the time after that
+    };
+    static std::map<SDL_JoystickID, Refused> refused;
+    static std::set<SDL_JoystickID> unknown;  // logged
+    static PadChoice choice;
+    auto name = [](const char* n) { return n ? n : "?"; };
+    std::erase_if(open, [&](SDL_Gamepad* pad) {
+        if (SDL_GamepadConnected(pad)) return false;
+        nx::log("input: controller %s disconnected", name(SDL_GetGamepadName(pad)));
+        if (pad == g_gamepad) g_gamepad = nullptr;
+        SDL_CloseGamepad(pad);
+        return true;
+    });
+    static uint64_t next_scan = 0;  // new controllers: looked for 4 times a second, not on every loop
+    if (const uint64_t now = monotonic_ns(); now >= next_scan) {
+        next_scan = now + 250'000'000;
+        int n = 0;
+        SDL_JoystickID* ids = SDL_GetJoysticks(&n);
+        std::vector<SDL_Gamepad*> found;
+        for (int i = 0; ids && i < n; i++) {
+            const SDL_JoystickID id = ids[i];
+            const auto known = std::find_if(open.begin(), open.end(), [&](SDL_Gamepad* g) { return SDL_GetGamepadID(g) == id; });
+            if (known != open.end()) {
+                found.push_back(*known);
+                continue;
+            }
+            const unsigned vendor = SDL_GetJoystickVendorForID(id), product = SDL_GetJoystickProductForID(id);
+            if (!SDL_IsGamepad(id)) {
+                if (unknown.insert(id).second)
+                    nx::log("input: %s (%04x:%04x) is no controller SDL has a layout for", name(SDL_GetJoystickNameForID(id)),
+                            vendor, product);
+                continue;
+            }
+            Refused& r = refused[id];
+            if (now < r.next) continue;
+            if (SDL_Gamepad* pad = SDL_OpenGamepad(id)) {
+                refused.erase(id);
+                nx::log("input: controller %s (%04x:%04x)", name(SDL_GetGamepadName(pad)), vendor, product);
+                found.push_back(pad);
+                continue;
+            }
+            if (!r.next)
+                nx::log("input: %s (%04x:%04x) cannot be opened: %s", name(SDL_GetJoystickNameForID(id)), vendor, product,
+                        SDL_GetError());
+            r.wait = std::min<uint64_t>(r.wait * 2, 30'000'000'000);  // 0.5 s, 1 s, ... 30 s
+            r.next = now + r.wait;
+        }
+        std::erase_if(refused, [&](const auto& r) { return !ids || std::find(ids, ids + n, r.first) == ids + n; });
+        for (SDL_Gamepad* pad : open)  // not in the list any more, not yet closed above
+            if (std::find(found.begin(), found.end(), pad) == found.end()) found.push_back(pad);
+        open = std::move(found);
+        SDL_free(ids);
+    }
+    std::vector<PadChoice::Pad> pads;
+    std::vector<PadState> states(open.size());
+    for (size_t i = 0; i < open.size(); i++) {
+        read_gamepad(open[i], opt, states[i]);
+        pads.push_back({SDL_GetGamepadID(open[i]), states[i].buttons & ~uint64_t(kZL | kZR),
+                        SDL_GetGamepadAxis(open[i], SDL_GAMEPAD_AXIS_LEFT_TRIGGER),
+                        SDL_GetGamepadAxis(open[i], SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)});
+    }
+    const uint32_t used = choice.choose(pads, SDL_GetTicks());
+    SDL_Gamepad* pad = nullptr;
+    for (size_t i = 0; i < open.size(); i++)
+        if (pads[i].id == used) pad = open[i], p = states[i];
+    if (pad && pad != g_gamepad && open.size() > 1) nx::log("input: player 1: %s", name(SDL_GetGamepadName(pad)));
+    g_gamepad = pad;  // rumble and the button icons go by it too
+}
+
+PadKeys g_keys;
+static_assert(PadKeys::kKeys == SDL_SCANCODE_COUNT);
+
+void sample_input() {
     PadState p;
     const InputOptions& opt = input_options();
-    SDL_Gamepad*& pad = g_gamepad;
-    if (!pad) {
-        int n = 0;
-        SDL_JoystickID* ids = SDL_GetGamepads(&n);
-        if (ids && n > 0) pad = SDL_OpenGamepad(ids[0]);
-        SDL_free(ids);
-        if (pad) nx::log("input: controller %s", SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "?");
-    }
-    if (pad && !SDL_GamepadConnected(pad)) {
-        SDL_CloseGamepad(pad);
-        pad = nullptr;
-    }
-    if (pad) {
-        // SDL names buttons by position (south/east/...). Console layout: the game's A is the east button, as on a
-        // Switch controller. Xbox layout: A is the bottom one (confirm where Xbox and PlayStation players expect it).
-        struct Map {
-            SDL_GamepadButton b;
-            uint64_t bit;
-        };
-        static const Map map[] = {
-            {SDL_GAMEPAD_BUTTON_NORTH, kX},          {SDL_GAMEPAD_BUTTON_WEST, kY},
-            {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kL},  {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kR},
-            {SDL_GAMEPAD_BUTTON_START, kPlus},       {SDL_GAMEPAD_BUTTON_BACK, kMinus},
-            {SDL_GAMEPAD_BUTTON_LEFT_STICK, kStickL}, {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kStickR},
-            {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kLeft},   {SDL_GAMEPAD_BUTTON_DPAD_UP, kUp},
-            {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kRight}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kDown},
-        };
-        for (const Map& m : map)
-            if (SDL_GetGamepadButton(pad, m.b)) p.buttons |= m.bit;
-        bool east = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST), south = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH);
-        const bool bottom_confirm = opt.layout_auto ? !nintendo_pad(pad) : opt.xbox_layout;
-        if (bottom_confirm ? south : east) p.buttons |= kA;
-        if (bottom_confirm ? east : south) p.buttons |= kB;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 12000) p.buttons |= kZL;
-        if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 12000) p.buttons |= kZR;
-        auto axis = [&](SDL_GamepadAxis a, bool invert) {
-            int v = SDL_GetGamepadAxis(pad, a);
-            if (v > -opt.deadzone && v < opt.deadzone) return 0;
-            v = std::clamp(v, -kStickMax, kStickMax);
-            return invert ? -v : v;
-        };
-        p.lx = axis(SDL_GAMEPAD_AXIS_LEFTX, false);
-        p.ly = axis(SDL_GAMEPAD_AXIS_LEFTY, true);  // SDL: down is positive; Horizon: up is positive
-        p.rx = axis(SDL_GAMEPAD_AXIS_RIGHTX, false);
-        p.ry = axis(SDL_GAMEPAD_AXIS_RIGHTY, true);
-    }
+    sample_gamepads(opt, p);
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
-    // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
-    // only the arrows, Enter and Backspace stay on the pad (cursor, confirm, delete); otherwise a key that types
-    // drives the pad once held kTypeWaitMs, so the first letter typed in the text entry does not also press a button.
-    constexpr uint64_t kTypeWaitMs = 120;
-    static uint64_t down_since[SDL_SCANCODE_COUNT] = {};
+    // The keys also go to the game as a USB keyboard (input/). While its text entry takes them, they type and
+    // only the arrows, Enter and Backspace stay on the pad (cursor, confirm, delete); otherwise they drive the pad, a
+    // button with a key that types only once it cannot be a first letter typed there (pad_keys.h).
     uint8_t usb[32] = {};
     uint64_t mods = 0;
     const bool focused = g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
     const bool typing = nx::plat::keyboard_typing();
+    g_keys.update(focused ? SDL_GetKeyboardState(nullptr) : nullptr, SDL_GetTicks(),
+                  {nx::g_frame, nx::plat::keyboard_state_known(), typing});
+    // The buttons of keys the settings screen acts on by itself are kept apart: it must not get both (ui_pad).
+    uint64_t ui_keys = 0;
+    auto press = [&](int key, uint64_t bit) { (nx::ui::ui_key_buttons(key) & bit ? ui_keys : p.buttons) |= bit; };
     // The settings screen's text fields: SDL only sends typed characters while text input is on.
     static bool text_on = false;
     if (g_window && nx::ui::ui_text_field() != text_on) {
@@ -294,43 +285,33 @@ static void sample_input() {
         else SDL_StopTextInput(g_window);
     }
     if (focused && typing) {
-        const bool* k = SDL_GetKeyboardState(nullptr);
-        if (k[SDL_SCANCODE_UP]) p.buttons |= kUp;
-        if (k[SDL_SCANCODE_DOWN]) p.buttons |= kDown;
-        if (k[SDL_SCANCODE_LEFT]) p.buttons |= kLeft;
-        if (k[SDL_SCANCODE_RIGHT]) p.buttons |= kRight;
-        if (k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER]) p.buttons |= kPlus;
-        if (k[SDL_SCANCODE_BACKSPACE]) p.buttons |= kB;
-    } else if (focused && !nx::ui::ui_text_field()) {
-        const bool* k = SDL_GetKeyboardState(nullptr);
-        const uint64_t now = SDL_GetTicks();
-        auto held = [&](int sc) {
-            return sc > 0 && k[sc] && (!nx::plat::key_types(sc) || nx::plat::keyboard_state_known() ||
-                                       now - down_since[sc] >= kTypeWaitMs);
+        static const std::pair<int, uint64_t> keys[] = {
+            {SDL_SCANCODE_UP, kUp},       {SDL_SCANCODE_DOWN, kDown},         {SDL_SCANCODE_LEFT, kLeft},
+            {SDL_SCANCODE_RIGHT, kRight}, {SDL_SCANCODE_RETURN, kPlus},       {SDL_SCANCODE_KP_ENTER, kPlus},
+            {SDL_SCANCODE_BACKSPACE, kB},
         };
-        auto key = [&](int i) { return held(opt.keys[i]) || held(opt.keys2[i]); };
-        if (key(2)) p.lx = -kStickMax;
-        if (key(3)) p.lx = kStickMax;
-        if (key(0)) p.ly = kStickMax;
-        if (key(1)) p.ly = -kStickMax;
-        if (key(6)) p.rx = -kStickMax;
-        if (key(7)) p.rx = kStickMax;
-        if (key(4)) p.ry = kStickMax;
-        if (key(5)) p.ry = -kStickMax;
+        for (auto [key, bits] : keys)
+            if (g_keys.button(key)) press(key, bits);
+    } else if (focused && !nx::ui::ui_text_field()) {
+        auto stick = [&](int i) { return g_keys.held(opt.keys[i]) || g_keys.held(opt.keys2[i]); };
+        if (stick(2)) p.lx = -kStickMax;
+        if (stick(3)) p.lx = kStickMax;
+        if (stick(0)) p.ly = kStickMax;
+        if (stick(1)) p.ly = -kStickMax;
+        if (stick(6)) p.rx = -kStickMax;
+        if (stick(7)) p.rx = kStickMax;
+        if (stick(4)) p.ry = kStickMax;
+        if (stick(5)) p.ry = -kStickMax;
         static const uint64_t bits[14] = {kA, kB, kX, kY, kL, kR, kZL, kZR, kPlus, kMinus, kUp, kDown, kLeft, kRight};
         for (int i = 0; i < 14; i++)
-            if (key(8 + i)) p.buttons |= bits[i];
-        if (k[SDL_SCANCODE_BACKSPACE] && opt.keys[17] == SDL_SCANCODE_ESCAPE) p.buttons |= kMinus;
+            for (int key : {int(opt.keys[8 + i]), int(opt.keys2[8 + i])})
+                if (g_keys.button(key)) press(key, bits[i]);
+        if (g_keys.button(SDL_SCANCODE_BACKSPACE) && opt.keys[17] == SDL_SCANCODE_ESCAPE)
+            press(SDL_SCANCODE_BACKSPACE, kMinus);
     }
     if (focused) {
-        const bool* k = SDL_GetKeyboardState(nullptr);
-        const uint64_t now = SDL_GetTicks();
         for (int u = 4; u < 232; u++) {
-            if (!k[u]) {
-                down_since[u] = 0;
-                continue;
-            }
-            if (!down_since[u]) down_since[u] = now;
+            if (!g_keys.held(u)) continue;
             bool pad = typing && (u == SDL_SCANCODE_UP || u == SDL_SCANCODE_DOWN || u == SDL_SCANCODE_LEFT ||
                                   u == SDL_SCANCODE_RIGHT || u == SDL_SCANCODE_RETURN || u == SDL_SCANCODE_KP_ENTER ||
                                   u == SDL_SCANCODE_BACKSPACE);
@@ -345,7 +326,9 @@ static void sample_input() {
     if (focused && nx::ui::ui_visible()) nx::ui::amiibo_importer_poll();
     nx::nfp_host::poll();
     // The settings screen takes the input while it is open (and watches for its Minus + Plus combo).
-    bool ui = nx::ui::ui_pad(p.buttons, p.lx, p.ly);
+    ui_keys &= ~p.buttons;
+    p.buttons |= ui_keys;
+    bool ui = nx::ui::ui_pad(p.buttons, p.lx, p.ly, ui_keys);
     p.buttons = nx::ui::ui_filter_game_buttons(p.buttons, ui);
     if (ui) p = PadState{}, std::memset(usb, 0, sizeof usb), mods = 0;
     nx::plat::set_keyboard(mods, usb);
@@ -363,25 +346,6 @@ static void sample_input() {
 }
 
 // ---- settings screen hooks (platform.h) --------------------------------------------------------------------------
-
-// The refresh rate of the window's display, read on the main thread when the window is made and when it moves to
-// another display (nvn_vk.cpp presents each game frame for that many vsyncs).
-void update_refresh_hz() {
-    if (!g_window) return;
-    if (const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_window)); m && m->refresh_rate > 20)
-        acnh_platform_window_set_refresh_hz(int32_t(m->refresh_rate + 0.5f));
-}
-
-void show_fatal(const char* text) {
-    if (headless()) return;
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ACNH Universal", text, nullptr);
-}
-
-void set_fullscreen(bool on) {
-    run_on_main([on] {
-        if (g_window) SDL_SetWindowFullscreen(g_window, on);
-    });
-}
 
 std::string controller_name() {
     SDL_Gamepad* pad = g_gamepad;
@@ -408,50 +372,6 @@ void rumble(float low_freq, float high_freq, uint32_t duration_ms) {
     std::lock_guard lk(g_main_lock);
     g_main_work.push_back([low16, high16, duration_ms] {
         if (g_gamepad) SDL_RumbleGamepad(g_gamepad, low16, high16, duration_ms);
-    });
-}
-
-void open_path(const std::string& path) {
-    std::error_code ec;
-    std::filesystem::path p = std::filesystem::absolute(std::filesystem::u8path(path), ec);
-    std::u8string g = (ec ? std::filesystem::u8path(path) : p).generic_u8string();
-    std::string url = (g.size() > 1 && g[1] == u8':' ? "file:///" : "file://") + std::string(g.begin(), g.end());
-    run_on_main([url] { SDL_OpenURL(url.c_str()); });
-}
-
-namespace {
-void SDLCALL picked(void*, const char* const* list, int) {
-    acnh_platform_pick_complete(list && list[0] ? list[0] : "");
-}
-}  // namespace
-
-void pick_path(bool zip, const std::string& title) {
-    acnh_platform_pick_begin();
-    run_on_main([zip, title] {
-        SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, g_window);
-        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
-        if (zip) {
-            static const SDL_DialogFileFilter filter = {"ZIP", "zip"};
-            SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, const_cast<SDL_DialogFileFilter*>(&filter));
-            SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1);
-        }
-        SDL_ShowFileDialogWithProperties(zip ? SDL_FILEDIALOG_OPENFILE : SDL_FILEDIALOG_OPENFOLDER, picked, nullptr, props);
-        SDL_DestroyProperties(props);
-    });
-}
-
-void pick_file(const std::string& title, const char* extension) {
-    acnh_platform_pick_begin();
-    run_on_main([title, extension] {
-        SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, g_window);
-        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
-        SDL_DialogFileFilter filter = {extension, extension};
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, &filter);
-        SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1);
-        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, picked, nullptr, props);
-        SDL_DestroyProperties(props);
     });
 }
 
@@ -552,109 +472,6 @@ void audio_pause(bool paused) {
         SDL_PauseAudioStreamDevice(g_stream);
     else
         SDL_ResumeAudioStreamDevice(g_stream);
-}
-
-// ---- Vulkan (the system loader, through SDL) ------------------------------------------------------------------
-
-void* vulkan_get_instance_proc_addr() {
-    static void* gipa = [] {
-        if (!SDL_Vulkan_LoadLibrary(nullptr)) {
-            log_line(SDL_GetError());
-            return static_cast<void*>(nullptr);
-        }
-        return reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr());
-    }();
-    return gipa;
-}
-
-// The window system's surface extension (VK_KHR_xlib_surface, VK_KHR_wayland_surface, ...): SDL lists it next to
-// VK_KHR_surface, which vk_bridge.cpp adds by itself.
-const char* vulkan_surface_extension() {
-    static const char* ext = [] {
-        const char* found = "VK_KHR_xlib_surface";
-        Uint32 n = 0;
-        const char* const* names = SDL_Vulkan_GetInstanceExtensions(&n);
-        for (Uint32 k = 0; names && k < n; k++)
-            if (std::strcmp(names[k], VK_KHR_SURFACE_EXTENSION_NAME) != 0) found = names[k];
-        log("platform: %s video driver, %s", SDL_GetCurrentVideoDriver(), found);
-        return found;
-    }();
-    return ext;
-}
-
-int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface, void* /*gipa: SDL's own*/) {
-    VkSurfaceKHR s = VK_NULL_HANDLE;
-    bool ok = false;
-    run_on_main([&] {
-        ok = native_window && SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(native_window),
-                                                       static_cast<VkInstance>(instance), nullptr, &s);
-        if (!ok) log("platform: SDL_Vulkan_CreateSurface: %s", SDL_GetError());
-    });
-    *surface = reinterpret_cast<uint64_t>(s);
-    return ok ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
-}
-
-void sdl_main_loop() {
-    for (;;) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            nx::ui::ui_event(e);
-            switch (e.type) {
-            case SDL_EVENT_QUIT:
-                nx::log("platform: quit requested (window closed)");
-                nx::olsc_backup_on_exit();
-                nx::game_clock_save();
-                exit_process(0);
-            case SDL_EVENT_WINDOW_MINIMIZED:
-            case SDL_EVENT_WINDOW_HIDDEN:
-                acnh_platform_window_set_minimized(true);
-                break;
-            case SDL_EVENT_WINDOW_RESTORED:
-            case SDL_EVENT_WINDOW_SHOWN:
-                acnh_platform_window_set_minimized(false);
-                break;
-            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-                acnh_platform_window_set_size(uint32_t(e.window.data1), uint32_t(e.window.data2));
-                break;
-            case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
-            case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
-            case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
-            case SDL_EVENT_WINDOW_RESIZED:
-                update_refresh_hz();
-                // Another display (its own pixels per point), or a size SDL reported in points only: the pixel size
-                // read again, so video.aspect = auto and the swapchain follow the screen the window is on.
-                if (g_window) {
-                    int pw = 0, ph = 0;
-                    if (SDL_GetWindowSizeInPixels(g_window, &pw, &ph) && pw > 0 && ph > 0)
-                        acnh_platform_window_set_size(uint32_t(pw), uint32_t(ph));
-                }
-                break;
-            case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
-            case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
-                // However it changed (F11, the settings screen), the setting follows the window, so the settings
-                // screen shows it and the next start opens the same way.
-                const char* now = e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ? "1" : "0";
-                if (nx::config_get("video.fullscreen", "0") != now) nx::config_set("video.fullscreen", now), nx::config_save();
-                break;
-            }
-            case SDL_EVENT_KEY_DOWN:
-                if ((e.key.scancode == SDL_SCANCODE_F11 ||
-                     (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) && g_window)
-                    SDL_SetWindowFullscreen(g_window, !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN));
-                break;
-            default:
-                break;
-            }
-        }
-        std::deque<std::function<void()>> work;
-        {
-            std::lock_guard lk(g_main_lock);
-            work.swap(g_main_work);
-        }
-        for (auto& fn : work) fn();
-        sample_input();
-        SDL_Delay(2);
-    }
 }
 
 }  // namespace nx::plat

@@ -1,8 +1,9 @@
 // Thin C++ wrapper forwarding the Horizon kernel, synchronization, IPC, and diagnostics
-// to crates/runtime/src/kernel.rs.
+// to kernel/diag.rs.
 #include <algorithm>
 #include <atomic>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,25 @@
 namespace nx {
 
 static_assert(sizeof(AcnhCpu) == sizeof(CPU), "AcnhCpu must match nx::CPU");
+static_assert(alignof(AcnhCpu) >= alignof(CPU), "AcnhCpu must be at least as aligned as nx::CPU");
+static_assert(alignof(CPU) == 16, "nx::CPU must be 16-byte aligned");
+
+#define ACNH_CPU_FIELD_OFFSET(f) \
+    static_assert(offsetof(AcnhCpu, f) == offsetof(CPU, f), "AcnhCpu::" #f " must match nx::CPU::" #f)
+ACNH_CPU_FIELD_OFFSET(x);
+ACNH_CPU_FIELD_OFFSET(v);
+ACNH_CPU_FIELD_OFFSET(nf);
+ACNH_CPU_FIELD_OFFSET(zf);
+ACNH_CPU_FIELD_OFFSET(cf);
+ACNH_CPU_FIELD_OFFSET(vf);
+ACNH_CPU_FIELD_OFFSET(fpcr);
+ACNH_CPU_FIELD_OFFSET(fpsr);
+ACNH_CPU_FIELD_OFFSET(tpidr);
+ACNH_CPU_FIELD_OFFSET(tpidrro);
+ACNH_CPU_FIELD_OFFSET(excl_addr);
+ACNH_CPU_FIELD_OFFSET(excl_val);
+ACNH_CPU_FIELD_OFFSET(excl_val_hi);
+#undef ACNH_CPU_FIELD_OFFSET
 
 void cpu_profile_register(const char* name);  // cpu_profile.cpp
 
@@ -451,7 +471,8 @@ void svc_profile_report(uint64_t frames, int role) {
     acnh_kernel_svc_profile_report(frames, role);
 }
 
-// NX_FRAME_PROFILE, as kernel.rs reads it; nvn_queue.cpp asks for it (the C++ kernel defined it before the Rust port).
+// NX_FRAME_PROFILE, as kernel/diag.rs reads it; nvn_queue.cpp asks for it (the C++ kernel defined it
+// before the Rust port).
 bool frame_profile_on() {
     static const bool on = std::getenv("NX_FRAME_PROFILE") != nullptr;
     return on;

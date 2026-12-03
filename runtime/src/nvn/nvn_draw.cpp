@@ -107,8 +107,11 @@ void set_dynamic(VkCommandBuffer cb, const VkViewport& vp, const VkRect2D& sc) {
     const State& s = (*g_state);
     uint32_t raster[10] = {s.stencil_ref[0],        s.stencil_ref[1],        s.stencil_compare_mask[0],
                           s.stencil_compare_mask[1], s.stencil_write_mask[0], s.stencil_write_mask[1]};
-    std::memcpy(raster + 6, &s.bias_factor, 4), std::memcpy(raster + 7, &s.bias_units, 4);
-    std::memcpy(raster + 8, &s.bias_clamp, 4);
+    // The EQUAL workaround enables Vulkan depth bias even when the game disables polygon offset.
+    // Cache the offset the draw uses so toggling its enable also updates the Vulkan command.
+    PolygonOffset offset = s.polygon.effective_offset(s.polygon_offset);
+    static_assert(sizeof(offset) == 3 * sizeof(uint32_t));
+    std::memcpy(raster + 6, &offset, sizeof offset);
     bool slack = s.depth.depth_test && equal_slack_pass(s.depth);
     raster[9] = slack;
     bool all = !b.has_dynamic;
@@ -119,7 +122,7 @@ void set_dynamic(VkCommandBuffer cb, const VkViewport& vp, const VkRect2D& sc) {
     if (differs(std::memcmp(b.blend, s.blend_color, sizeof b.blend) != 0))
         p_vkCmdSetBlendConstants(cb, s.blend_color), std::memcpy(b.blend, s.blend_color, sizeof b.blend);
     if (differs(std::memcmp(b.raster, raster, sizeof raster) != 0))  // stencil reference and masks, depth bias
-        raster_dynamic(cb, slack), std::memcpy(b.raster, raster, sizeof raster);  // (nvn_raster.cpp)
+        raster_dynamic(cb, slack, offset), std::memcpy(b.raster, raster, sizeof raster);  // (nvn_raster.cpp)
 }
 
 // A 16:9 layer laid over a widened target (the UI's composite quad, squeezed into the middle): when nothing else covered
@@ -194,12 +197,27 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
     VkFormat formats[8]{};  // the views' (render pass objects)
     for (uint32_t k = 0; k < t.color_count; k++) {
         colors[k].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        Texture* tex = t.colors[k] ? get<Texture>(t.colors[k]) : nullptr;
+        // Bytes the CPU wrote behind the GPU (textures_written) land before this pass, not over what it draws.
+        if (tex && tex->dirty.load(std::memory_order_acquire) && tex->written_behind.load(std::memory_order_acquire)) {
+            if (worker_bail("target written behind")) { (*g_pass_images)[k] = nullptr; continue; }
+            ensure_contents(cb, t.colors[k]);  // before image_of: it may remake the image (keep_game_size)
+        }
         GpuImage* img = t.colors[k] ? image_of(t.colors[k]) : nullptr;
         (*g_pass_images)[k] = img;
         if (!img) continue;
         // A worker of the parallel replay renders only into images already rendered (GENERAL): the first time is the
         // replay thread's (docs/PARALLEL_REPLAY.md).
         if ((img->layout != VK_IMAGE_LAYOUT_GENERAL || !img->rendered) && worker_bail("target not rendered yet")) continue;
+        // CPU texel writes queued before this pass land first. Applied later (at the next sample or copy) they wiped
+        // what the pass drew: ACNH clears its Slumber Island map with WriteTexels, draws it, then copies it out for
+        // the JPEG thumbnail, which came out black.
+        if (tex && tex->has_writes.load(std::memory_order_acquire)) {
+            if (worker_bail("target has texel writes")) continue;
+            // Never written: cleared first, as the loadOp CLEAR would have (a partial write left garbage around it).
+            if (img->layout == VK_IMAGE_LAYOUT_UNDEFINED && !load_undefined) clear_image(cb, *img, false);
+            apply_texel_writes(cb, *tex, *img);
+        }
         if (img->layout == VK_IMAGE_LAYOUT_UNDEFINED && !load_undefined) fresh |= 1u << k;
         transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);  // rendered images stay GENERAL (sampled while rendered)
         if (!img->rendered) img->rendered = true;
@@ -274,6 +292,10 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
         if (dimg->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &stencil;
     }
     if ((*t_bail)) return;  // a worker gave up on a target: no pass
+    if (gpu_checkpoints_on())
+        gpu_checkpoint(cb, "a pass: %ux%u, %u colour targets (first format %d), depth format %d, cleared %x",
+                       extent.width, extent.height, t.color_count, t.color_count ? int(formats[0]) : 0,
+                       dimg ? int(dimg->format) : 0, cleared | fresh);
     (*g_render_pass) = render_pass_objects();
     if ((*g_render_pass))
         begin_render_pass(cb, t.color_count, formats, colors, dimg ? dimg->format : VK_FORMAT_UNDEFINED, depth, stencil,
@@ -321,7 +343,9 @@ void dispatch(VkCommandBuffer cb, const Cmd& c) {
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     bind_sets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout);
     if (gpu_profile_on()) gpu_profile_mark(cb, "compute " + cs->hash);
+    gpu_checkpoint(cb, "compute %s: %ux%ux%u%s", cs->hash.c_str(), x, y, z, gpu_args ? " (indirect)" : "");
     if (!gpu_args || !written_indirect(cb, args)) p_vkCmdDispatch(cb, x, y, z);
+    gpu_checkpoint(cb, "after a dispatch (clears, uploads, copies)");
     if (gpu_profile_on()) gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -877,11 +901,13 @@ bool prepared_holds(const Prepared& p) {
     return true;
 }
 
-// video.shadows = off (ported from upstream Nycolazs/ACNHRecomp PR #102, MIT): the shadow maps are not drawn.
-// The game draws them depth only into square targets of 1024 texels or more, the only depth-only targets it has.
-// Their clear still runs (a clear no draw takes gets a pass of its own, nvn_clears.cpp), so every lookup reads the
-// far plane: everything is lit. A square depth target once drawn with colour targets is not one, and never skipped
-// (uw_shadow_not_a_map below). (video.shadows = low halves them instead: nvn_ultrawide.cpp, uw_shadow_texture.)
+// video.shadows = off (ported from upstream Nycolazs/ACNHRecomp PR #102, MIT; issue #54): the shadow maps are not
+// drawn. The game draws them depth only into square targets of 1024 texels or more (2048x2048 in TV mode, in the
+// opening and on the island: ~750 of ~3,600 draws a frame there; docs/PARALLEL_REPLAY.md counted 1536x1536), the only
+// depth-only targets it has. Their clear still runs (a clear no draw takes gets a pass of its own, nvn_clears.cpp), so
+// every lookup reads the far plane: everything is lit. A square depth target once drawn with colour targets is not
+// one, and never skipped (uw_shadow_not_a_map below). (video.shadows = low halves them instead: nvn_ultrawide.cpp,
+// uw_shadow_texture.)
 bool shadow_target(const Targets& t) {
     if (!t.depth) return false;
     for (uint32_t k = 0; k < t.color_count; k++)
@@ -922,6 +948,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         if (*t_bail) return give_up();
         if (!*g_rendering) begin_rendering(cb, prep.tt);  // a written range's copy ended the pass
         if (*t_bail) return give_up();
+        gpu_checkpoint_draw(prep.vs, prep.fs);
         if ((*g_bound).cb != cb) merge_flush(), (*g_bound) = Bound{}, (*g_bound_gen)++, (*g_bound).cb = cb;
         ResolvedSets rs;
         sets_resolve(*prep.layout, rs);
@@ -1161,6 +1188,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             gpu_busy_note_pass(label);
         }
     }
+    gpu_checkpoint_draw(vs, fs);
 
     // Pipeline.
     PipelineKey key;
@@ -1534,6 +1562,7 @@ void pass_end_only(VkCommandBuffer cb, int reason) {
         if ((k < (*g_pass).color_count || (k == 8 && (*g_pass).depth)) && (*g_pass_images)[k])
             (*g_pass_images)[k]->rendered_at = (*g_pass_serial);
     gpu_profile_mark(cb, "outside passes (clears, uploads, copies)");
+    gpu_checkpoint(cb, "after a pass (clears, uploads, copies)");
 }
 void draw_end_rendering(VkCommandBuffer cb, int reason) {  // and the pending clears (nvn_clears.cpp)
     pass_end_only(cb, reason);

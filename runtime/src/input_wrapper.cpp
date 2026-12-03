@@ -1,5 +1,5 @@
-// Thin C++ wrapper forwarding nn::hid HLE, input_script, and touch_layout
-// to the Rust implementation in crates/runtime/src/input.rs.
+// Thin C++ wrapper forwarding nn::hid HLE, input_script and the fingers to the Rust implementation in
+// crates/runtime/src/input/ (the drawn touch controls: touch_layout_wrapper.cpp).
 #include "platform.h"
 #include "touch_layout.h"
 
@@ -13,6 +13,10 @@
 #include <nx/runtime.h>
 
 #include <acnh_runtime.h>
+
+namespace nx::nvn {
+float uw_factor();  // nvn_ultrawide.cpp: the picture's aspect over 16:9
+}
 
 static_assert(sizeof(nx::plat::PadState) == sizeof(AcnhPadState) && alignof(nx::plat::PadState) == alignof(AcnhPadState));
 static_assert(sizeof(nx::plat::TouchButton) == sizeof(AcnhTouchButton) &&
@@ -73,6 +77,7 @@ void host_rumble(float low_freq, float high_freq, uint32_t duration_ms) {
 uint64_t host_monotonic_ns() { return plat::monotonic_ns(); }
 size_t host_game_id(char* out, size_t cap) { return copy_str(game::kInfo.id ? game::kInfo.id : "", out, cap); }
 uint32_t host_touch_y_bias() { return game::kInfo.touch_y_bias; }
+float host_uw_factor() { return nvn::uw_factor(); }
 
 std::once_flag g_host_once;
 
@@ -91,6 +96,7 @@ void ensure_host() {
         host.monotonic_ns = host_monotonic_ns;
         host.game_id = host_game_id;
         host.touch_y_bias = host_touch_y_bias;
+        host.uw_factor = host_uw_factor;
         acnh_input_set_host(&host);
     });
 }
@@ -210,6 +216,15 @@ void GetPlayerLedPattern(CPU& c) { c.x[0] = 1; }
 
 }  // namespace
 
+void input_ensure_host() { ensure_host(); }  // touch_layout_wrapper.cpp
+
+// Where the finger (the mouse's left button) is down on the 1280x720 screen; false while it is up
+// (games/acnh/pointer.cpp declares it: runtime.h is part of the prepared code's ABI).
+bool touch_held(int32_t& x, int32_t& y) {
+    ensure_host();
+    return acnh_input_touch_held(&x, &y);
+}
+
 bool mouse_take_hover(uint32_t& x, uint32_t& y) {
     ensure_host();
     return acnh_input_mouse_take_hover(&x, &y);
@@ -300,6 +315,36 @@ void set_mouse_touch(bool down, float u, float v) {
     acnh_input_set_mouse_touch(down, u, v);
 }
 
+bool finger_down(float u, float v) {
+    ensure_host();
+    return acnh_input_finger_down(u, v);
+}
+
+void finger_move(float u, float v, bool drag) {
+    ensure_host();
+    acnh_input_finger_move(u, v, drag);
+}
+
+void finger_up() {
+    ensure_host();
+    acnh_input_finger_up();
+}
+
+void finger_cancel() {
+    ensure_host();
+    acnh_input_finger_cancel();
+}
+
+void finger_tap(float u, float v) {
+    ensure_host();
+    acnh_input_finger_tap(u, v);
+}
+
+void fingers_clear() {
+    ensure_host();
+    acnh_input_fingers_clear();
+}
+
 void set_picture_box(float x, float y, float w, float h) {
     ensure_host();
     acnh_input_set_picture_box(x, y, w, h);
@@ -308,51 +353,6 @@ void set_picture_box(float x, float y, float w, float h) {
 void input_script(PadState& p) {
     ensure_host();
     acnh_input_script(reinterpret_cast<AcnhPadState*>(&p));
-}
-
-bool touch_enabled() {
-    ensure_host();
-    return acnh_input_touch_enabled();
-}
-
-bool touch_mirrored() {
-    ensure_host();
-    return acnh_input_touch_mirrored();
-}
-
-float touch_opacity_scale() {
-    ensure_host();
-    return acnh_input_touch_opacity_scale();
-}
-
-const TouchButton* touch_buttons(size_t& count, float aspect) {
-    ensure_host();
-    return reinterpret_cast<const TouchButton*>(acnh_input_touch_buttons(&count, aspect));
-}
-
-void touch_stick_rest(float aspect, bool mirrored, float& x, float& y, float& r) {
-    ensure_host();
-    acnh_input_touch_stick_rest(aspect, mirrored, &x, &y, &r);
-}
-
-const char* touch_group(size_t index) {
-    ensure_host();
-    return acnh_input_touch_group(index);
-}
-
-const char* touch_label(size_t index) {
-    ensure_host();
-    return acnh_input_touch_label(index);
-}
-
-void touch_layout_move(const char* group, float dx, float dy, float aspect) {
-    ensure_host();
-    acnh_input_touch_layout_move(group, dx, dy, aspect);
-}
-
-uint64_t touch_hit(float x, float y, float aspect) {
-    ensure_host();
-    return acnh_input_touch_hit(x, y, aspect);
 }
 
 // Android draws them in platform_android_input_wrapper.cpp, iOS in platform_mac_wrapper.cpp (touch_input.cpp).

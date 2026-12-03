@@ -41,12 +41,21 @@ for f in "games/$game"/*.cpp; do sources+=("$f"); done
 
 imgui=()
 if [ -f private/third_party/imgui/imgui.cpp ]; then
+    # ui.cpp includes the fonts as byte arrays (CMakeLists.txt NX_UI_FONTS_GEN): generate them the same way,
+    # out of the checkout, and put the folder on the include path.
+    ui_fonts_gen=$(mktemp -d)
+    trap 'rm -rf "$ui_fonts_gen"' EXIT
+    for font in Fredoka-600 Nunito-700 Lucide-launcher; do
+        var="k${font//-/_}"
+        hex=$(od -An -v -tx1 "assets/fonts/${font}.ttf" | tr -d ' \n' | sed 's/\([0-9a-f][0-9a-f]\)/0x\1,/g')
+        printf 'static const unsigned char %s[] = {%s};\n' "$var" "$hex" > "$ui_fonts_gen/${font}.inc"
+    done
     sources+=(runtime/src/ui/ui.cpp runtime/src/ui/settings.cpp runtime/src/ui/amiibo_importer.cpp
               runtime/src/ui/i18n.cpp runtime/src/ui/theme.cpp runtime/src/ui/ui_cjk_font.cpp
               private/third_party/imgui/imgui.cpp private/third_party/imgui/imgui_draw.cpp
               private/third_party/imgui/imgui_tables.cpp private/third_party/imgui/imgui_widgets.cpp
               private/third_party/imgui/backends/imgui_impl_vulkan.cpp)
-    imgui=(-Iprivate/third_party/imgui -DIMGUI_IMPL_VULKAN_NO_PROTOTYPES -DNX_HAVE_SDL3)
+    imgui=(-Iprivate/third_party/imgui -I"$ui_fonts_gen" -DIMGUI_IMPL_VULKAN_NO_PROTOTYPES -DNX_HAVE_SDL3)
 else
     sources+=(runtime/src/ui/ui_stub.cpp)
 fi

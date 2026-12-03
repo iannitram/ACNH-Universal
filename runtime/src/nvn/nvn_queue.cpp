@@ -18,6 +18,8 @@
 #include <atomic>
 #include <vector>
 #include <map>
+
+#include <nx/guest.h>
 #ifdef __linux__
 #include <dirent.h>
 #include <unistd.h>
@@ -27,6 +29,7 @@
 #include "nvn_ultrawide.h"
 #include "nvn_vk.h"
 #include "platform.h"
+#include "types/wonder.h"
 
 namespace nx {
 void svc_profile_mark(int role);
@@ -35,8 +38,8 @@ bool frame_profile_on();
 void cpu_profile_register(const char* name);  // cpu_profile.cpp (NX_CPU_PROFILE; not on Android or Windows)
 void svc_frame_take(uint64_t& total, uint64_t& top_ns, uint32_t& top_imm, uint64_t& top_pc);
 uint64_t display_period_ns();
-uint64_t tick_period_ns();               // the display's measured 60 Hz tick (hle_vi.cpp)
-void set_present_interval(int interval);  // for vblank_hold (hle_vi.cpp)
+uint64_t tick_period_ns();               // the display's measured 60 Hz tick (services/fonts_vi.rs)
+void set_present_interval(int interval);  // for vblank_hold (services/fonts_vi.rs)
 void kernel_counters(uint64_t& tick_calls, uint64_t& yield_calls, uint64_t& yield_naps, uint64_t& sleep_calls);  // kernel_wrapper.cpp
 }
 namespace nx::nvn {
@@ -166,7 +169,7 @@ void SyncWait(CPU& c) {
 void QueueInitialize(CPU& c) { c.x[0] = 1; }  // NVNboolean (NVNqueue*, const NVNqueueBuilder*)
 void QueueFinalize(CPU&) {}
 void QueueSubmitCommands(CPU& c) {  // (NVNqueue*, int count, const NVNcommandHandle*)
-    plat::perf_hint_thread();  // this thread replays: part of every frame (perf_hint.cpp)
+    plat::perf_hint_thread();  // this thread replays: part of every frame (platform/perf_hint.rs)
     {   // NX_TRACE_SUBMITS=<presented frame>: the next 60 submits, with their queue, thread and handles
         static const char* e = std::getenv("NX_TRACE_SUBMITS");
         static const uint64_t from = e ? std::strtoull(e, nullptr, 10) : 0;
@@ -175,7 +178,7 @@ void QueueSubmitCommands(CPU& c) {  // (NVNqueue*, int count, const NVNcommandHa
             std::string hs;
             for (uint32_t k = 0; k < uint32_t(c.x[1]) && k < 8; k++) {
                 char b[24];
-                std::snprintf(b, sizeof b, " %llx", (unsigned long long)ld<uint64_t>(c.x[2] + 8 * k));
+                std::snprintf(b, sizeof b, " %llx", (unsigned long long)as<uint64_t>(c.x[2])[k]);
                 hs += b;
             }
             log("submit: queue %llx, %u lists:%s (lr %s)", (unsigned long long)c.x[0], uint32_t(c.x[1]), hs.c_str(),
@@ -224,24 +227,24 @@ void QueueSubmitCommands(CPU& c) {  // (NVNqueue*, int count, const NVNcommandHa
                 if (!line.empty()) log("submit: %*s%s", depth * 2, "", line.c_str());
             };
             for (uint32_t k = 0; k < uint32_t(c.x[1]) && k < 2; k++)
-                if (auto l = command_list(ld<uint64_t>(c.x[2] + 8 * k))) outline(*l, 0);
+                if (auto l = command_list(as<uint64_t>(c.x[2])[k])) outline(*l, 0);
         }
     }
     std::vector<std::shared_ptr<CmdList>> lists;
     static uint64_t submitted = 0, missing = 0;
     for (uint32_t k = 0; k < uint32_t(c.x[1]); k++) {
         submitted++;
-        if (auto l = command_list(ld<uint64_t>(c.x[2] + 8 * k)))
+        if (auto l = command_list(as<uint64_t>(c.x[2])[k]))
             lists.push_back(std::move(l));
         else if (++missing <= 5)
-            log("nvn: submitted handle %llx is unknown", (unsigned long long)ld<uint64_t>(c.x[2] + 8 * k));
+            log("nvn: submitted handle %llx is unknown", (unsigned long long)as<uint64_t>(c.x[2])[k]);
     }
     static const bool trace_lists = std::getenv("NX_NVN_LISTS") != nullptr;
     if (trace_lists && g_presents > 900 && g_presents < 905)
         for (uint32_t k = 0; k < uint32_t(c.x[1]); k++) {
-            auto l = command_list(ld<uint64_t>(c.x[2] + 8 * k));
+            auto l = command_list(as<uint64_t>(c.x[2])[k]);
             log("nvn list: submit %llx handle %llu (%zu cmds)", (unsigned long long)c.x[0],
-                (unsigned long long)ld<uint64_t>(c.x[2] + 8 * k), l ? l->cmds.size() : 0);
+                (unsigned long long)as<uint64_t>(c.x[2])[k], l ? l->cmds.size() : 0);
         }
     if ((submitted & 1023) == 0) log("nvn: %llu handles submitted, %llu unknown", (unsigned long long)submitted, (unsigned long long)missing);
     // NX_DEFERRED_SNAPSHOT=1: read the Deferred arrays here; by default they are read when the submit is replayed.
@@ -457,14 +460,14 @@ static void cpu_log_tick() {
 static void cpu_log_tick() {}
 #endif
 
-// Wonder's sead::GameFramework::procFrame_ override (main+e15ec) picks the interval every frame from the main
-// thread's last frame time, fw[0x118] (GetSystemTick ticks from the end of the previous present wait to the end of
-// this frame's calc and draw recording): 2 when it reaches 15.83 ms, locked after 3 slow frames, back to 1 after 15
-// fast ones (docs/nvn/DEBUG.md #43). From that call site (lr main+e16ac, x19 = the framework): a histogram of that
-// time every 600 frames, and NX_MAX_INTERVAL=1 clamps the game's own maximum to 1 (fields 0x24c/0x264/0x268).
+// Wonder's sead::GameFramework::procFrame_ override (main+e15ec) picks the interval every frame from frame_ticks: 2
+// when it reaches 15.83 ms, locked after 3 slow frames, back to 1 after 15 fast ones (docs/nvn/DEBUG.md #43). From
+// that call site (lr main+e16ac, x19 = the framework): a histogram of that time every 600 frames, and
+// NX_MAX_INTERVAL=1 clamps the game's own maximum to 1.
 void frame_time_probe(CPU& c) {
     const LoadedModule* m = module_at(c.x[30]);
     if (!m || c.x[30] - m->base != 0xe16ac || !c.x[19]) return;
+    auto* fw = as<WonderFramework>(c.x[19]);
     plat::perf_hint_thread();  // the game's main thread makes the frame too (ADPF, PLAN.md R2)
     plat::frame_thread_tick(1);
     {
@@ -484,18 +487,16 @@ void frame_time_probe(CPU& c) {
     }();
     if (cap30) {
         c.x[1] = 2;
-        st<uint32_t>(c.x[19] + 0x264, 2);
-        st<uint32_t>(c.x[19] + 0x268, 2);
+        fw->intervals[0] = fw->intervals[1] = 2;
     }
     static const char* max_env = std::getenv("NX_MAX_INTERVAL");
-    static uint32_t game_max = 0;  // the game's own maximum (fw[0x24c]), restored when the governor lets go
-    if (!game_max) game_max = ld<uint32_t>(c.x[19] + 0x24c);
+    static uint32_t game_max = 0;  // the game's own maximum, restored when the governor lets go
+    if (!game_max) game_max = fw->max_interval;
     uint32_t max = cap30 ? 0 : max_env && std::atoi(max_env) >= 1 ? uint32_t(std::atoi(max_env)) : governor_max(plat::monotonic_ns());
-    if (!max && !max_env && game_max) st<uint32_t>(c.x[19] + 0x24c, game_max);
+    if (!max && !max_env && game_max) fw->max_interval = game_max;
     if (max >= 1) {
-        st<uint32_t>(c.x[19] + 0x24c, max);
-        if (ld<uint32_t>(c.x[19] + 0x268) > max) st<uint32_t>(c.x[19] + 0x268, max);
-        if (ld<uint32_t>(c.x[19] + 0x264) > max) st<uint32_t>(c.x[19] + 0x264, max);
+        fw->max_interval = max;
+        for (uint32_t& interval : fw->intervals) interval = std::min(interval, max);
         if (int(c.x[1]) > int(max)) c.x[1] = max;
     }
     // NX_FW_PROBE=1: which words of the framework object count with the frames (study fps-unlock-1710).
@@ -505,7 +506,7 @@ void frame_time_probe(CPU& c) {
         static uint32_t changed[0xc0] = {}, sum[0xc0] = {};
         static int n = 0;
         for (int k = 0; k < 0xc0; k++) {
-            uint32_t v = ld<uint32_t>(c.x[19] + 4 * k);
+            uint32_t v = reinterpret_cast<const uint32_t*>(fw)[k];
             if (v != prev[k]) changed[k]++, sum[k] += v - prev[k];
             prev[k] = v;
         }
@@ -520,13 +521,13 @@ void frame_time_probe(CPU& c) {
         ivsum += uint32_t(c.x[1]);
         if (n % 300 == 0)
             log("fwprobe: %.2f s wall, %d frames, interval sum %llu, step %u", double(plat::monotonic_ns() - t0) / 1e9, n,
-                (unsigned long long)ivsum, ld<uint32_t>(c.x[19] + 0x260));
+                (unsigned long long)ivsum, fw->step);
     }
     // NX_CPU_LOG=1: process CPU use per 300 frames, total and by thread (Linux /proc), for the low-end study.
     static const bool cpulog = std::getenv("NX_CPU_LOG") != nullptr;
     if (cpulog) cpu_log_tick();
     static uint64_t bins[5] = {}, frames = 0;
-    double ms = double(ld<uint64_t>(c.x[19] + 0x118)) / 19200.0;
+    double ms = double(fw->frame_ticks) / 19200.0;
     // A main-thread frame over 33 ms: what it waited on (PHASE3.md I1), its CPU time, faults and switches since the
     // last call, and how much of it a memory-guard read covered (PHASE4.md H0). NX_HITCH_LINES lines at most (300).
     static int hitches = 0;
@@ -584,9 +585,14 @@ void pace_present(int interval) {
     static uint64_t next = 0;
     if (off || interval <= 0) return;
     if (g_frame < fast_until) interval = 1;
-    set_present_interval(interval);  // also when paced by vsync: vblank_hold (hle_vi.cpp) holds each image this long
-    if (present_vsync_paced()) return;
+    // also when paced by vsync: vblank_hold (services/fonts_vi.rs) holds each image this long
+    set_present_interval(interval);
     uint64_t now = plat::monotonic_ns();
+    if (present_vsync_paced()) {
+        const uint64_t at = vsync_frame_cap(now, uint64_t(interval) * tick_period_ns());
+        if (at > now) plat::sleep_ns(at - now);
+        return;
+    }
     if (next > now) plat::sleep_ns(next - now), now = plat::monotonic_ns();
     static uint64_t presents = 0, at2 = 0;  // how often the game asks for 30 fps (interval 2), per 600 presents
     at2 += interval >= 2;
@@ -597,7 +603,7 @@ void pace_present(int interval) {
 }
 
 void QueuePresentTexture(CPU& c) {
-    // The frame's work, from the end of the last present's pacing to now (perf_hint.cpp: ADPF on Android).
+    // The frame's work, from the end of the last present's pacing to now (platform/perf_hint.rs: ADPF on Android).
     static uint64_t work_from = 0;
     uint64_t t_in = plat::monotonic_ns();
     static uint64_t last_in = 0, prev_in_present = 0;
@@ -621,7 +627,7 @@ void QueuePresentTexture(CPU& c) {
         cpu_from = cpu;
     }
     if (auto* w = get<Window>(c.x[1])) {
-        plat::frame_period(int64_t(std::max(w->interval, 1)) * int64_t(tick_period_ns()));  // thermal.cpp, ADPF
+        plat::frame_period(int64_t(std::max(w->interval, 1)) * int64_t(tick_period_ns()));  // platform/thermal.rs, ADPF
         // At most two presents queued: the game runs at most two frames ahead of the replay.
         static uint64_t queued[2] = {};
         static int next_slot = 0;

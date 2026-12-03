@@ -31,12 +31,30 @@ pub extern "C" fn acnh_saves_save_dir(
     emit_string(cb, ctx, &s);
 }
 
+/// Puts `device_save.old` back when a swap was cut short; `false` (and `err_cb` says why) when the island in play
+/// can't be read or put back, so the game must not start and make an empty folder in its place.
+#[no_mangle]
+pub extern "C" fn acnh_saves_recover(
+    err_cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
+    err_ctx: *mut c_void,
+) -> bool {
+    let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let root = host_data_root();
+    let mut err = String::new();
+    let ok = recover(&root, &mut err);
+    if !ok {
+        emit_string(err_cb, err_ctx, &err);
+    }
+    ok
+}
+
 /// Returns `true` when a complete ACNH device save exists.
 #[no_mangle]
 pub extern "C" fn acnh_saves_has_save() -> bool {
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
-    recover(&root);
+    let mut err = String::new();
+    let _ = recover(&root, &mut err);
     flat_save(&device_dir(&root), None)
 }
 
@@ -147,12 +165,17 @@ pub extern "C" fn acnh_saves_looks_like_acnh_save(
     ok
 }
 
-/// Replaces the current device save with `from` (folder or `.zip`), backing up the current save first.
+/// Replaces the current device save with `from` (folder or `.zip`), backing up the current save first. `changed`
+/// (null or a bool the caller set to false): set when the save under the game changed, also on a failure.
+///
+/// # Safety
+/// `changed` is null or valid for a write.
 #[no_mangle]
-pub extern "C" fn acnh_saves_import_save(
+pub unsafe extern "C" fn acnh_saves_import_save(
     from: *const c_char,
     err_cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
     err_ctx: *mut c_void,
+    changed: *mut bool,
 ) -> bool {
     let Some(from_str) = cstr_opt_lossy(from) else {
         emit_string(err_cb, err_ctx, "invalid path");
@@ -161,7 +184,12 @@ pub extern "C" fn acnh_saves_import_save(
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
     let mut err = String::new();
-    let ok = import_locked(&root, Path::new(&from_str), &mut err);
+    let mut moved = false;
+    let ok = import_locked(&root, Path::new(&from_str), &mut err, &mut moved);
+    if moved && !changed.is_null() {
+        // SAFETY: the caller passes null or a valid pointer.
+        unsafe { *changed = true };
+    }
     if !ok {
         emit_string(err_cb, err_ctx, &err);
     }
@@ -183,7 +211,8 @@ pub extern "C" fn acnh_saves_export_save(
     };
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
-    recover(&root);
+    let mut rerr = String::new();
+    let _ = recover(&root, &mut rerr);
     let src = device_dir(&root);
     let mut err = String::new();
     if !flat_save(&src, Some(&mut err)) {
@@ -257,7 +286,8 @@ pub extern "C" fn acnh_saves_backup_now(
 ) {
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
-    recover(&root);
+    let mut rerr = String::new();
+    let _ = recover(&root, &mut rerr);
     let mut err = String::new();
     let name = backup_locked(&root, &mut err, automatic);
     if name.is_empty() && !err.is_empty() {
@@ -289,12 +319,17 @@ pub extern "C" fn acnh_saves_list_backups(
     }
 }
 
-/// Restores a backup named `"<island folder>/<backup>"`, backing up the current save first.
+/// Restores a backup named `"<island folder>/<backup>"`, backing up the current save first. `changed`: as for
+/// `acnh_saves_import_save`.
+///
+/// # Safety
+/// `changed` is null or valid for a write.
 #[no_mangle]
-pub extern "C" fn acnh_saves_restore_backup(
+pub unsafe extern "C" fn acnh_saves_restore_backup(
     name: *const c_char,
     err_cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
     err_ctx: *mut c_void,
+    changed: *mut bool,
 ) -> bool {
     let Some(name_str) = cstr_opt_lossy(name) else {
         emit_string(err_cb, err_ctx, "invalid backup name");
@@ -322,7 +357,12 @@ pub extern "C" fn acnh_saves_restore_backup(
         return false;
     }
     let mut err = String::new();
-    let ok = import_locked(&root, &p, &mut err);
+    let mut moved = false;
+    let ok = import_locked(&root, &p, &mut err, &mut moved);
+    if moved && !changed.is_null() {
+        // SAFETY: the caller passes null or a valid pointer.
+        unsafe { *changed = true };
+    }
     if !ok {
         emit_string(err_cb, err_ctx, &err);
     }

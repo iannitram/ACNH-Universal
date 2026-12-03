@@ -57,9 +57,14 @@ fn session(config: &ShellConfig) -> acnh_core::Result<Session> {
         os: config.os,
     };
     let setup = crate::player_env::player_setup(&builds, &config.launcher)?;
+    let level_problem = builds.prepared_level_problem();
     let (program, env) = (setup.program, setup.env);
-    if setup.build_missing {
+    // A folder built on a newer CPU needs Prepare again here as much as a missing build does.
+    if setup.build_missing || level_problem.is_some() {
         vm.set_build_missing(builds.game_folder().ok().flatten().is_some());
+        if let Some(note) = level_problem {
+            vm.set_build_note(note);
+        }
     }
     let runner = Runner {
         // Save sync as this machine has it set up: the real relay, `RelayOff` (the page says

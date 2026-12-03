@@ -22,9 +22,12 @@
 #include <thread>
 #include <vector>
 
+#include <nx/guest.h>
 #include <nx/runtime.h>
 
+#include "nvn_polygon.h"
 #include "vk_bridge.h"  // Vulkan headers without prototypes; the dispatch table is vk_gen.h
+#include "types/nvn.h"
 
 namespace nx::nvn {
 
@@ -261,6 +264,9 @@ struct Texture : Object {
     // What of the memory the CPU wrote, as bytes from `memory` ([lo, hi); UINT64_MAX / 0: nothing known yet). Merged by
     // mark_dirty, taken with `dirty`; a pitch-linear texture then uploads only the rows it touches (glyph cache).
     std::atomic<uint64_t> dirty_lo{UINT64_MAX}, dirty_hi{0};
+    // Something outside the GPU wrote it after the GPU did (textures_written: a JPEG decoded into a target the game
+    // cleared first): the replay takes it as no longer rendered, so the dirty bytes are uploaded.
+    std::atomic<bool> written_behind{false};
     void mark_dirty(uint64_t lo, uint64_t hi) {  // [lo, hi) of the texture's bytes; (0, UINT64_MAX): all of it
         for (uint64_t c = dirty_lo; lo < c && !dirty_lo.compare_exchange_weak(c, lo);) {}
         for (uint64_t c = dirty_hi; hi > c && !dirty_hi.compare_exchange_weak(c, hi);) {}
@@ -271,7 +277,7 @@ struct Texture : Object {
     // Pitch-linear textures the CPU keeps writing without a flush (Wonder's glyph cache: 2048x8192 R8): their memory
     // is hashed at most once per submit that samples them, and a change means an upload.
     uint64_t content_hash = 0, hashed_submit = 0;
-    bool watched = false;  // large ones: a write watch instead of the hash (write_watch.cpp)
+    bool watched = false;  // large ones: a write watch instead of the hash (memory.rs)
     std::shared_ptr<GpuImage> image;  // made on first use by the GPU
     std::atomic<uint64_t> last_sampled{0};  // host ns of the last draw that sampled it (kept textures, nvn_objects.cpp)
     ~Texture();  // nvn_vk.cpp: the image is freed once the GPU is done with it
@@ -420,11 +426,8 @@ struct DepthStencilInfo {
     uint32_t depth_func = 0;
     uint32_t stencil_func[2] = {}, stencil_fail[2] = {}, depth_fail[2] = {}, depth_pass[2] = {};
 };
-struct PolygonInfo {
-    uint32_t cull = 0, front = 0, mode = 0, offset_enables = 0;
-};
 // nvn_raster.cpp: an EQUAL colour pass after a depth pre-pass (tested, not written), drawn with a small depth bias
-// toward the camera (DEBUG.md #60). NX_EQUAL_SLACK=<units> (default 4, 0: off); the slope term is 1 per unit of it.
+// toward the camera (DEBUG.md #60). NX_EQUAL_SLACK=<units> (default 4, 0: off).
 bool equal_slack_pass(const DepthStencilInfo& d);
 
 struct TargetViews {  // SetRenderTargets' blob: level and layer per color target (0..7) and depth (8)
@@ -455,7 +458,9 @@ uint64_t worker_last();
 void worker_finish();
 // guest NVNtexture* of a window texture; crop: the part shown (x, y, w, h; w 0: all), scaled to the window.
 void gpu_present(uint64_t texture, const int32_t* crop = nullptr, int interval = 0);
-bool present_vsync_paced();  // nvn_vk.cpp: frames paced by the display's vsync (pace_present then does nothing)
+bool present_vsync_paced();  // nvn_vk.cpp: frames paced by the display's vsync (pace_present then only caps them)
+// The time a game frame paced by vsync may go on at: `now`, unless vsync lets frames come too fast (nvn_frame_cap.h).
+uint64_t vsync_frame_cap(uint64_t now, uint64_t asked);
 // With NX_ASYNC_GPU submits run while the game goes on (nvn_frames.cpp): the serial of the last one, and a wait until
 // it completed with its results in guest memory (true if it had to wait). Synchronous: 0, and nothing to wait for.
 uint64_t gpu_serial();

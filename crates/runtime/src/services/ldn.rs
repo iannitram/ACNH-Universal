@@ -130,6 +130,97 @@ pub(crate) static LDN_SESSION: AtomicBool = AtomicBool::new(false);
 pub(crate) static LDN_OWN_IP: AtomicU32 = AtomicU32::new(0);
 pub(crate) static LDN_LOCK: Mutex<LdnInner> = Mutex::new(LdnInner::new());
 
+/// The subnet mask GetIpv4Address gives the game (`services_wrapper.cpp`'s `hle_ldn_ipv4`).
+pub(crate) const LDN_MASK: u32 = 0xFFFF_FF00;
+
+/// What GetIpv4Address and MakeBroadcastAddress told the game in this network (upstream's `hle_ldn.cpp`): a host's
+/// address can change when the first station joins over a virtual LAN (`acnh_ldn_link_add_node`), after the game made
+/// its broadcast address from the first one, and a datagram to that one must still reach the nodes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct LdnGiven {
+    pub(crate) ip: [u32; 4],
+    pub(crate) bcast: [u32; 8],
+}
+
+impl LdnGiven {
+    pub(crate) const fn new() -> Self {
+        LdnGiven {
+            ip: [0; 4],
+            bcast: [0; 8],
+        }
+    }
+}
+
+pub(crate) static LDN_GIVEN: Mutex<LdnGiven> = Mutex::new(LdnGiven::new());
+
+/// Kept once; a full list gives up its last place.
+pub(crate) fn remember(list: &mut [u32], v: u32) {
+    for slot in list.iter_mut() {
+        if *slot == v {
+            return;
+        }
+        if *slot == 0 {
+            *slot = v;
+            return;
+        }
+    }
+    if let Some(last) = list.last_mut() {
+        *last = v;
+    }
+}
+
+/// A new network: nothing given in the last one counts.
+pub(crate) fn forget_given() {
+    *LDN_GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = LdnGiven::new();
+}
+
+pub(crate) fn is_broadcast(given: &LdnGiven, own: u32, ip: u32) -> bool {
+    if ip == 0xFFFF_FFFF {
+        return true;
+    }
+    if own == 0 {
+        return false;
+    }
+    ip == (own | !LDN_MASK) || given.bcast.contains(&ip)
+}
+
+pub(crate) fn is_own(given: &LdnGiven, own: u32, ip: u32) -> bool {
+    ip != 0 && (ip == own || given.ip.contains(&ip))
+}
+
+/// GetIpv4Address told the game this address (and so its broadcast address).
+#[no_mangle]
+pub extern "C" fn acnh_ldn_note_given_ip(ip: u32) {
+    if ip == 0 {
+        return;
+    }
+    let mut g = LDN_GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    remember(&mut g.ip, ip);
+    remember(&mut g.bcast, ip | !LDN_MASK);
+}
+
+/// MakeBroadcastAddress gave the game this broadcast address.
+#[no_mangle]
+pub extern "C" fn acnh_ldn_note_given_broadcast(bcast: u32) {
+    let mut g = LDN_GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    remember(&mut g.bcast, bcast);
+}
+
+/// 255.255.255.255 or the network's broadcast address: the current one, or one the game was given earlier in this
+/// network (`hle_ldn.h`'s `ldn_is_broadcast`).
+#[no_mangle]
+pub extern "C" fn acnh_ldn_is_broadcast(ip: u32) -> bool {
+    let g = LDN_GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    is_broadcast(&g, LDN_OWN_IP.load(Ordering::Acquire), ip)
+}
+
+/// This computer's address on the network, now or as the game was given it earlier (`hle_ldn.h`'s `ldn_is_own`).
+#[no_mangle]
+pub extern "C" fn acnh_ldn_is_own(ip: u32) -> bool {
+    let g = LDN_GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    is_own(&g, LDN_OWN_IP.load(Ordering::Acquire), ip)
+}
+
 pub(crate) fn ldn_wanted() -> bool {
     with_host(|h| {
         h.nextendo_ldn_wanted
@@ -538,6 +629,7 @@ pub unsafe extern "C" fn acnh_ldn_create_network(
     let ip = with_host(|h| h.ldn_local_address.map(|f| f()))
         .flatten()
         .unwrap_or(0);
+    forget_given();
     LDN_OWN_IP.store(ip, Ordering::Release);
     g.info[NI_NODES + NODE_IP..NI_NODES + NODE_IP + 4].copy_from_slice(&ip.to_le_bytes());
     g.info[NI_NODES + NODE_MAC..NI_NODES + NODE_MAC + 6].copy_from_slice(&mac);
@@ -638,6 +730,7 @@ pub unsafe extern "C" fn acnh_ldn_connect(
     g.info = info;
     let base = NI_NODES + (node as usize) * 0x40 + NODE_IP;
     let ip = u32::from_le_bytes([info[base], info[base + 1], info[base + 2], info[base + 3]]);
+    forget_given();
     LDN_OWN_IP.store(ip, Ordering::Release);
     g.disconnect_reason = 0;
     g.set_state(LdnState::StationConnected);
@@ -732,4 +825,42 @@ pub unsafe extern "C" fn acnh_ldn_get_security_parameter(out_ptr: *mut u8) -> u3
 #[no_mangle]
 pub extern "C" fn acnh_ldn_get_disconnect_reason() -> u32 {
     LDN_LOCK.lock_or_recover().disconnect_reason
+}
+
+#[cfg(test)]
+mod given_tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_and_own_addresses() {
+        let mut g = LdnGiven::new();
+        let first = 0x0A00_0105; // 10.0.1.5
+        assert!(is_broadcast(&g, 0, 0xFFFF_FFFF));
+        assert!(!is_broadcast(&g, 0, 0x0A00_01FF)); // no network
+        assert!(is_broadcast(&g, first, 0x0A00_01FF));
+        assert!(!is_broadcast(&g, first, 0x0A00_02FF));
+        assert!(is_own(&g, first, first) && !is_own(&g, first, 0));
+        // The game was given the first address; then a virtual LAN's first station moved the host to another one.
+        remember(&mut g.ip, first);
+        remember(&mut g.bcast, first | !LDN_MASK);
+        let moved = 0xC0A8_0A02; // 192.168.10.2
+        assert!(
+            is_broadcast(&g, moved, 0x0A00_01FF),
+            "the old broadcast still reaches the nodes"
+        );
+        assert!(is_broadcast(&g, moved, 0xC0A8_0AFF));
+        assert!(is_own(&g, moved, first) && is_own(&g, moved, moved));
+        assert!(!is_own(&g, moved, 0x0A00_0106));
+    }
+
+    #[test]
+    fn remember_keeps_each_once_and_replaces_the_last_when_full() {
+        let mut list = [0u32; 4];
+        for v in [1, 2, 2, 3, 4] {
+            remember(&mut list, v);
+        }
+        assert_eq!(list, [1, 2, 3, 4]);
+        remember(&mut list, 9);
+        assert_eq!(list, [1, 2, 3, 9]);
+    }
 }

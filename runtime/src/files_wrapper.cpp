@@ -1,6 +1,7 @@
 // Thin C++ wrapper forwarding nn::fs / nn::aoc HLE, mods_fetch, and game_folder
-// helpers to the Rust implementation in crates/runtime/src/files.rs.
+// helpers to the Rust implementation in files/ffi_core.rs and files/ffi_extra.rs.
 #include "config.h"
+#include "nookkit.h"
 #include "platform.h"
 
 #include <algorithm>
@@ -430,11 +431,22 @@ void mods_fetch() {
     acnh_files_mods_fetch();
 }
 
+// The enabled mods' romfs folders, the first listed (the one that wins) first (nookkit.cpp; Rust's mod_roots).
+std::vector<std::string> romfs_mod_roots() {
+    std::vector<std::string> out;
+    acnh_files_romfs_mod_roots(
+        [](const char* data, size_t len, void* ctx) {
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(data ? std::string(data, len) : std::string());
+        },
+        &out);
+    return out;
+}
+
 }  // namespace nx
 
 #if defined(NX_GAME_DYNAMIC) && !defined(__ANDROID__)
 #ifdef _WIN32
-void nx_hook(nx::CPU& c, uint64_t pc);  // loader.cpp
+void nx_hook(nx::CPU& c, uint64_t pc);  // loader/
 #endif
 
 namespace nx::plat {
@@ -455,6 +467,11 @@ std::string load_game(const std::string& folder) {
     ensure_host();
     std::string lib;
     acnh_files_game_library_path(folder.c_str(), nx::game::kInfo.id, string_cb, &lib);
+    // x86-64: one built for a newer CPU than this (a folder prepared on another computer) would stop at its first such
+    // instruction: refused from its cpu.txt and rev.txt before it is loaded (level_rule.rs)
+    std::string cpu;
+    acnh_files_library_level_problem(lib.c_str(), string_cb, &cpu);
+    if (!cpu.empty()) return cpu;
 #ifdef _WIN32
     int n = MultiByteToWideChar(CP_UTF8, 0, lib.c_str(), -1, nullptr, 0);
     std::wstring w(size_t(n), L'\0');

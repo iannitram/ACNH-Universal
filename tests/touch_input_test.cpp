@@ -64,6 +64,7 @@ struct AcnhInputHost {
     uint64_t (*monotonic_ns)();
     size_t (*game_id)(char*, size_t);
     uint32_t (*touch_y_bias)();
+    float (*uw_factor)();
 };
 void acnh_input_set_host(const AcnhInputHost* host);
 bool acnh_input_touch_mirrored();
@@ -87,6 +88,7 @@ static void ensure_host() {
         h.hle_current_name = host_none;
         h.game_id = host_game_id;
         h.touch_y_bias = [] { return uint32_t(0); };
+        h.uw_factor = [] { return 1.0f; };
         acnh_input_set_host(&h);
         return true;
     }();
@@ -148,6 +150,12 @@ int main() {
     for (size_t i = 0; i < n; i++)
         if (b[i].button == kA) A = i;
     assert(A < n);
+    // The shared layout also holds Android's right stick (where it fits): here it is never drawn and presses nothing.
+    size_t drawn = 0, RS = n;
+    for (size_t i = 0; i < n; i++) {
+        if (b[i].button == kTouchRightStick) RS = i;
+        else drawn++;
+    }
 
     // A finger on the A button holds it, and lets go.
     float fx, fy;
@@ -230,7 +238,7 @@ int main() {
 
     // The overlay: the layout's buttons plus the stick's ring and thumb while a finger is down, inside the window.
     size_t k = touch_input_overlay(shapes, 64);
-    assert(k == n + 2);
+    assert(k == drawn + 2);
     for (size_t i = 0; i < k; i++) assert(shapes[i].x >= 47 / W - 1e-4f && shapes[i].x <= (W - 47) / W + 1e-4f);
     // A shape of the first button is where the window mapping puts it.
     float ex, ey;
@@ -238,7 +246,23 @@ int main() {
     assert(near(shapes[0].x, ex) && near(shapes[0].y, ey));
     touch_input_up(4);
     k = touch_input_overlay(shapes, 64);
-    assert(k == n + 1);  // the stick's rest hint
+    assert(k == drawn + 1);  // the stick's rest hint
+
+    // A finger on the right stick's place (when the layout has it) is no button: not taken, nothing pressed, no bit 62.
+    assert(RS < n);  // this host's layout (not iOS's, which ends before it) has the right stick at this shape
+    if (RS < n) {
+        float qx, qy;
+        win(b[RS].x, b[RS].y, qx, qy);
+        assert(touch_hit(b[RS].x, b[RS].y, aspect) == kTouchRightStick);
+        assert(!touch_input_down(7, qx, qy));
+        const PadState q = pad(0);
+        assert(q.buttons == 0 && !(q.buttons & kTouchRightStick));
+        // and not drawn: no shape where it is, of its size
+        float wx, wy, wr;
+        touch::layout_to_window(reg, W, H, b[RS].x, b[RS].y, b[RS].r, wx, wy, wr);
+        const size_t shown = touch_input_overlay(shapes, 64);
+        for (size_t i = 0; i < shown; i++) assert(!(near(shapes[i].x, wx) && near(shapes[i].y, wy) && near(shapes[i].r, wr)));
+    }
 
     // A controller joining lets go of a stick finger too.
     assert(touch_input_down(5, sx, sy));

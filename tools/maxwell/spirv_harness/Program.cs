@@ -1,13 +1,13 @@
-// spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by tools/maxwell/containers.py.
+// spirv_harness: run Ryujinx's Maxwell shader translator offline on blocks extracted by the harness.
 //
 //   spirv_harness <code.bin> <ctrl.bin> [-o out.spv] [--glsl]
-//       one stage: code block + NVN control section as written by containers.py --extract
+//       one stage: code block + NVN control section as written by the extractor
 //       (--glsl: Vulkan GLSL text instead of SPIR-V, to read what the translator made or compare backends)
 //   spirv_harness --batch <extracted dir> --out <dir> [--jobs 2] [--limit N] [--no-val] [--no-retry] [--debug-mode] [--target-env vulkan1.2]
 //       every distinct code block named in any manifest.tsv under <extracted dir>; writes <hash>.spv, results.tsv
 //       (one line per block) and summary.txt (counts, exceptions and translator messages grouped by text)
 //   spirv_harness --extract <romfs dir> <main.bin> --out <shaders_extracted dir> [--jobs N] [--full]
-//       tools/extract_shaders.py ported (extract/): the same tree, so no Python is needed to prepare the shaders
+//       the shader extractor ported to C# (extract/): the same tree, so no scripting runtime is needed to prepare the shaders
 //   spirv_harness --prepare <romfs dir> <main.bin> --out <shaders_extracted dir> --spirv <dir> [--jobs N] [--full] [--batch options]
 //       --extract, then --batch on what it extracted
 //
