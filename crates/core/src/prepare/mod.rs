@@ -131,12 +131,18 @@ fn stage_complete(
                 .is_file()
         }),
         Stage::Recompile => {
-            MODULES
-                .iter()
-                .all(|module| req.out.join("gen").join(module).join("table.cpp").is_file())
-                && std::fs::read_to_string(recomp_hash_file(req))
-                    .ok()
-                    .is_some_and(|recorded| recorded.trim() == expected_recomp_hash)
+            std::fs::read_to_string(recomp_hash_file(req))
+                .ok()
+                .is_some_and(|recorded| recorded.trim() == expected_recomp_hash)
+                && MODULES.iter().all(|module| {
+                    let gen = req.out.join("gen").join(module);
+                    gen.join("table.cpp").is_file()
+                        && wanted_profile(req, module).is_ok_and(|wanted| {
+                            std::fs::read_to_string(gen.join("profile.txt"))
+                                .ok()
+                                .is_some_and(|profile| profile.trim() == wanted)
+                        })
+                })
         }
         Stage::Shaders => req.out.join("spirv").join("summary.txt").is_file(),
         Stage::Fonts => req

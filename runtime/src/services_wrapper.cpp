@@ -3,6 +3,8 @@
 // hle_nfp, hle_bcat, hle_movie, hle_friends, hle_ngc, hle_ldn) to services/ (am_set.rs, fonts_vi.rs, ldn.rs,
 // net.rs, nfp.rs, movie.rs, process.rs).
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -350,54 +353,73 @@ struct MovieCodecState {
     vorbis_dsp_state vd{};
     vorbis_block vb{};
     bool vorbis_open = false;
-    int header_step = 0;
+    int64_t packetno = 0;
 #endif
 };
 
-void* host_movie_open(int32_t codec_type, int32_t /*channels*/, const uint8_t* extra, size_t extra_size) {
-    auto* st = new MovieCodecState();
-#ifdef NX_SERVICES_HAVE_VPX
-    if (codec_type == 6 || codec_type == 7) {
-        const vpx_codec_iface_t* iface = codec_type == 6 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx();
-        vpx_codec_dec_cfg_t cfg{4, 0, 0};
-        if (vpx_codec_dec_init(&st->vpx, iface, &cfg, 0) == VPX_CODEC_OK) st->vpx_open = true;
+#ifdef NX_SERVICES_HAVE_VORBIS
+// Vorbis: the three headers as one Xiph-laced block (movie.rs vorbis_headers): a count byte of 2, the first two lengths
+// laced, then the three packets.
+bool movie_vorbis_init(MovieCodecState& st, const uint8_t* extra, size_t size) {
+    if (!extra || size < 3 || extra[0] != 2) return false;
+    size_t at = 1, len[3] = {};
+    for (int i = 0; i < 2; i++) {
+        while (at < size && extra[at] == 255) len[i] += 255, at++;
+        if (at >= size) return false;
+        len[i] += extra[at++];
     }
-#else
-    (void)codec_type;
+    if (at + len[0] + len[1] >= size) return false;
+    len[2] = size - at - len[0] - len[1];
+    vorbis_info_init(&st.vi);
+    vorbis_comment_init(&st.vc);
+    const uint8_t* p = extra + at;
+    for (int i = 0; i < 3; i++) {
+        ogg_packet op{};
+        op.packet = const_cast<unsigned char*>(p);
+        op.bytes = long(len[i]);
+        op.b_o_s = i == 0;
+        op.packetno = i;
+        if (vorbis_synthesis_headerin(&st.vi, &st.vc, &op) != 0) return false;
+        p += len[i];
+    }
+    if (vorbis_synthesis_init(&st.vd, &st.vi) != 0) return false;
+    if (vorbis_block_init(&st.vd, &st.vb) != 0) {
+        vorbis_dsp_clear(&st.vd);
+        return false;
+    }
+    st.packetno = 3;
+    return true;
+}
+#endif
+
+// The software codecs behind movie.rs: libvpx for VP8/VP9 video, libvorbis for audio. Null when the codec is not
+// built in or does not open.
+void* host_movie_open(int32_t codec_type, int32_t /*channels*/, const uint8_t* extra, size_t extra_size) {
+    auto st = std::make_unique<MovieCodecState>();
+#ifdef NX_SERVICES_HAVE_VPX
+    if (codec_type == MOVIE_CODEC_VP8 || codec_type == MOVIE_CODEC_VP9) {
+        vpx_codec_dec_cfg_t cfg{};
+        cfg.threads = 4;
+        vpx_codec_iface_t* iface = codec_type == MOVIE_CODEC_VP8 ? vpx_codec_vp8_dx() : vpx_codec_vp9_dx();
+        st->vpx_open = vpx_codec_dec_init(&st->vpx, iface, &cfg, 0) == VPX_CODEC_OK;
+        return st->vpx_open ? st.release() : nullptr;
+    }
 #endif
 #ifdef NX_SERVICES_HAVE_VORBIS
-    if (codec_type == 11) {
-        vorbis_info_init(&st->vi);
-        vorbis_comment_init(&st->vc);
-        if (extra && extra_size > 2 && extra[0] == 2) {
-            size_t l1 = extra[1], l2 = extra[2];
-            if (3 + l1 + l2 < extra_size) {
-                const uint8_t* p1 = extra + 3;
-                const uint8_t* p2 = p1 + l1;
-                const uint8_t* p3 = p2 + l2;
-                size_t l3 = extra_size - (3 + l1 + l2);
-                const uint8_t* pkts[3] = {p1, p2, p3};
-                size_t lens[3] = {l1, l2, l3};
-                for (int i = 0; i < 3; i++) {
-                    ogg_packet op{};
-                    op.packet = const_cast<unsigned char*>(pkts[i]);
-                    op.bytes = long(lens[i]);
-                    op.b_o_s = (i == 0) ? 1 : 0;
-                    vorbis_synthesis_headerin(&st->vi, &st->vc, &op);
-                }
-                if (vorbis_synthesis_init(&st->vd, &st->vi) == 0) {
-                    vorbis_block_init(&st->vd, &st->vb);
-                    st->vorbis_open = true;
-                    st->header_step = 3;
-                }
-            }
+    if (codec_type == MOVIE_CODEC_VORBIS) {
+        st->vorbis_open = movie_vorbis_init(*st, extra, extra_size);
+        if (!st->vorbis_open) {
+            vorbis_comment_clear(&st->vc);
+            vorbis_info_clear(&st->vi);
+            return nullptr;
         }
+        return st.release();
     }
-#else
+#endif
+    (void)codec_type;
     (void)extra;
     (void)extra_size;
-#endif
-    return st;
+    return nullptr;
 }
 
 void host_movie_close(void* ptr, int32_t /*codec_type*/) {
@@ -410,43 +432,46 @@ void host_movie_close(void* ptr, int32_t /*codec_type*/) {
     if (st->vorbis_open) {
         vorbis_block_clear(&st->vb);
         vorbis_dsp_clear(&st->vd);
+        vorbis_comment_clear(&st->vc);
+        vorbis_info_clear(&st->vi);
     }
-    vorbis_comment_clear(&st->vc);
-    vorbis_info_clear(&st->vi);
 #endif
     delete st;
 }
 
+// One compressed frame in, its NV12 picture out (the last one when a packet holds several).
 bool host_movie_decode_video(void* ptr, int32_t /*codec_type*/, const uint8_t* data, size_t size, uint8_t* out,
                              size_t* out_written, int32_t* out_w, int32_t* out_h) {
     auto* st = static_cast<MovieCodecState*>(ptr);
     if (!st || !data || !out || !out_written) return false;
 #ifdef NX_SERVICES_HAVE_VPX
     if (!st->vpx_open) return false;
-    if (vpx_codec_decode(&st->vpx, data, unsigned(size), nullptr, 0) != VPX_CODEC_OK) return false;
+    if (vpx_codec_decode(&st->vpx, data, unsigned(size), nullptr, 0) != VPX_CODEC_OK) {
+        static std::atomic<int> warned{0};
+        if (warned++ < 8) log("movie: frame of %zu bytes: %s", size, vpx_codec_error(&st->vpx));
+    }
+    bool got = false;
     vpx_codec_iter_t iter = nullptr;
-    vpx_image_t* img = vpx_codec_get_frame(&st->vpx, &iter);
-    if (!img) return false;
-    int w = int(img->d_w), h = int(img->d_h);
-    size_t need = size_t(w) * size_t(h) * 3 / 2;
-    if (*out_written < need) return false;
-    uint8_t* dst = out;
-    for (int y = 0; y < h; y++) {
-        std::memcpy(dst, img->planes[VPX_PLANE_Y] + y * img->stride[VPX_PLANE_Y], size_t(w));
-        dst += w;
-    }
-    for (int y = 0; y < h / 2; y++) {
-        const uint8_t* u = img->planes[VPX_PLANE_U] + y * img->stride[VPX_PLANE_U];
-        const uint8_t* v = img->planes[VPX_PLANE_V] + y * img->stride[VPX_PLANE_V];
-        for (int x = 0; x < w / 2; x++) {
-            *dst++ = u[x];
-            *dst++ = v[x];
+    while (vpx_image_t* img = vpx_codec_get_frame(&st->vpx, &iter)) {
+        if (img->fmt != VPX_IMG_FMT_I420) continue;  // profile 0 (8-bit 4:2:0) only, what the games ship
+        int w = int(img->d_w) & ~1, h = int(img->d_h) & ~1;
+        size_t need = size_t(w) * size_t(h) * 3 / 2;
+        if (*out_written < need) continue;
+        for (int y = 0; y < h; y++)
+            std::memcpy(out + size_t(y) * w, img->planes[VPX_PLANE_Y] + size_t(y) * img->stride[VPX_PLANE_Y], size_t(w));
+        uint8_t* uv = out + size_t(w) * h;
+        for (int y = 0; y < h / 2; y++) {
+            const uint8_t* u = img->planes[VPX_PLANE_U] + size_t(y) * img->stride[VPX_PLANE_U];
+            const uint8_t* v = img->planes[VPX_PLANE_V] + size_t(y) * img->stride[VPX_PLANE_V];
+            uint8_t* o = uv + size_t(y) * w;
+            for (int x = 0; x < w / 2; x++) o[2 * x] = u[x], o[2 * x + 1] = v[x];
         }
+        if (out_w) *out_w = w;
+        if (out_h) *out_h = h;
+        got = true;
+        *out_written = need;
     }
-    *out_written = need;
-    if (out_w) *out_w = w;
-    if (out_h) *out_h = h;
-    return true;
+    return got;
 #else
     (void)size;
     (void)out_w;
@@ -455,45 +480,35 @@ bool host_movie_decode_video(void* ptr, int32_t /*codec_type*/, const uint8_t* d
 #endif
 }
 
+// One Vorbis packet in, its interleaved s16 PCM out.
 bool host_movie_decode_audio(void* ptr, const uint8_t* data, size_t size, uint8_t* out, size_t* out_written,
                              int32_t* out_ch, int32_t* out_sr) {
     auto* st = static_cast<MovieCodecState*>(ptr);
     if (!st || !data || !out || !out_written) return false;
 #ifdef NX_SERVICES_HAVE_VORBIS
+    if (!st->vorbis_open) return false;
     ogg_packet op{};
     op.packet = const_cast<unsigned char*>(data);
     op.bytes = long(size);
-    if (!st->vorbis_open) {
-        if (st->header_step == 0) op.b_o_s = 1;
-        if (vorbis_synthesis_headerin(&st->vi, &st->vc, &op) == 0) {
-            st->header_step++;
-            if (st->header_step == 3 && vorbis_synthesis_init(&st->vd, &st->vi) == 0) {
-                vorbis_block_init(&st->vd, &st->vb);
-                st->vorbis_open = true;
-            }
-        }
-        return false;
-    }
-    if (vorbis_synthesis(&st->vb, &op) != 0) return false;
-    vorbis_synthesis_blockin(&st->vd, &st->vb);
-    float** pcm = nullptr;
-    int samples = vorbis_synthesis_pcmout(&st->vd, &pcm);
-    if (samples <= 0) return false;
+    op.granulepos = -1;
+    op.packetno = st->packetno++;
+    if (vorbis_synthesis(&st->vb, &op) != 0 || vorbis_synthesis_blockin(&st->vd, &st->vb) != 0) return false;
     int ch = st->vi.channels;
-    size_t max_samples = *out_written / (size_t(ch) * 2);
-    int take = std::min(samples, int(max_samples));
-    auto* dst = reinterpret_cast<int16_t*>(out);
-    for (int i = 0; i < take; i++) {
-        for (int c = 0; c < ch; c++) {
-            float v = std::clamp(pcm[c][i], -1.0f, 1.0f);
-            dst[i * ch + c] = int16_t(v * 32767.0f);
-        }
+    size_t cap = *out_written, at = 0;
+    float** pcm = nullptr;
+    int n;
+    while ((n = vorbis_synthesis_pcmout(&st->vd, &pcm)) > 0) {
+        int take = int(std::min(size_t(n), (cap - at) / (size_t(ch) * 2)));
+        auto* o = reinterpret_cast<int16_t*>(out + at);
+        for (int i = 0; i < take; i++)
+            for (int k = 0; k < ch; k++) *o++ = int16_t(std::clamp(pcm[k][i] * 32767.0f, -32768.0f, 32767.0f));
+        at += size_t(take) * size_t(ch) * 2;
+        vorbis_synthesis_read(&st->vd, n);  // what does not fit is dropped (never: a block is at most 8192 samples)
     }
-    vorbis_synthesis_read(&st->vd, take);
-    *out_written = size_t(take) * size_t(ch) * 2;
+    *out_written = at;
     if (out_ch) *out_ch = ch;
     if (out_sr) *out_sr = int32_t(st->vi.rate);
-    return true;
+    return at > 0;
 #else
     (void)size;
     (void)out_ch;
@@ -1543,139 +1558,244 @@ NX_HLE("_ZN2nn3ldn20MakeBroadcastAddressENS0_11Ipv4AddressENS0_10SubnetMaskE", h
 NX_HLE("_ZN2nn3ldn19GetDisconnectReasonEv", hle_ldn_disc_reason);
 NX_HLE("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", hle_ok);
 
-// movie
-void hle_movie_dtor(CPU& c) { acnh_movie_destroy(c.x[0]); c.x[0] = 0; }
-void hle_movie_dtor_del(CPU& c) { acnh_movie_destroy(c.x[0]); c.x[0] = 0; }
-void hle_movie_configure(CPU& c) {
-    ensure_host();
-    uint64_t md = c.x[1];
-    static const uint64_t find_i32 = find_symbol("_ZNK5movie9MediaData7FindIntEPKcPi");
-    static const uint64_t find_buf = find_symbol("_ZNK5movie9MediaData8FindDataEPKcPPKvPm");
-    auto get_i32 = [&](const char* k) -> int32_t {
-        if (!find_i32 || !md) return 0;
-        uint64_t ks = nvn::scratch(c, 32), out = nvn::scratch(c, 8);
-        std::strncpy(reinterpret_cast<char*>(ks), k, 31);
-        if (!nvn::guest_call(c, find_i32, {md, ks, out})) return 0;
-        return ld<int32_t>(out);
+// movie: the guest side of movie.rs's software decoder. Every guest call (MediaData, Buffer, os::SignalEvent) is
+// here, as in upstream's hle_movie.cpp; the buffers, timing and end of stream are in Rust.
+uint64_t movie_sym(const char* name) {
+    uint64_t a = find_symbol(name);
+    if (!a) fatal("movie: %s not found", name);
+    return a;
+}
+
+// MediaData keys live in guest memory: the SDK's setters keep the pointer they are given only for the call.
+uint64_t movie_key(const char* k) {
+    static std::mutex m;
+    static std::unordered_map<std::string, uint64_t> keys;
+    static uint64_t page = 0, next = 0;
+    std::lock_guard lk(m);
+    auto it = keys.find(k);
+    if (it != keys.end()) return it->second;
+    size_t n = std::strlen(k) + 1;
+    if (!page || next + n > 0x1000) page = kernel_alloc(0x1000), next = 0;
+    uint64_t a = page + next;
+    std::memcpy(reinterpret_cast<void*>(a), k, n);
+    next += (n + 15) & ~size_t(15);
+    keys[k] = a;
+    return a;
+}
+
+bool movie_known(uint64_t self) { return acnh_movie_get_output_format(self, nullptr, nullptr, nullptr, nullptr, nullptr) == MOVIE_OK; }
+
+// Raise the decoder's events in `mask` (movie::DecoderEvents: input, output, format changed, error).
+void movie_signal(CPU& c, uint64_t self, uint32_t mask) {
+    uint64_t events = acnh_movie_events(self);
+    if (!mask || !events) return;
+    static const uint64_t signal = movie_sym("_ZN2nn2os11SignalEventEPNS0_9EventTypeE");
+    auto raise = [&](int which) {
+        if (uint64_t ev = ld<uint64_t>(events + 8 * which)) nvn::guest_call(c, signal, {ev});
     };
-    int32_t w = get_i32("width"), h = get_i32("height"), ch = get_i32("channel-count"), sr = get_i32("sample-rate");
-    const uint8_t* extra = nullptr;
-    size_t extra_sz = 0;
-    if (find_buf && md) {
-        uint64_t ks = nvn::scratch(c, 32), ptr = nvn::scratch(c, 8), sz = nvn::scratch(c, 8);
-        std::strcpy(reinterpret_cast<char*>(ks), "csd-0");
-        if (nvn::guest_call(c, find_buf, {md, ks, ptr, sz})) {
-            extra = reinterpret_cast<const uint8_t*>(ld<uint64_t>(ptr));
-            extra_sz = size_t(ld<uint64_t>(sz));
-        }
+    if (mask & MOVIE_SIGNAL_FORMAT) raise(2);
+    if (mask & MOVIE_SIGNAL_OUTPUT) raise(1);
+    if (mask & MOVIE_SIGNAL_INPUT) raise(0);
+}
+
+void hle_movie_dtor(CPU& c) {  // ~Decoder() (complete)
+    acnh_movie_destroy(c.x[0]);
+    st<uint64_t>(c.x[0], 0);
+}
+void hle_movie_dtor_del(CPU& c) {  // ~Decoder() (deleting)
+    uint64_t self = c.x[0];
+    hle_movie_dtor(c);
+    static const uint64_t del = find_symbol("_ZdlPv");
+    if (del) nvn::guest_call(c, del, {self});
+}
+
+// The bytes of a MediaData buffer entry ("csd-0", ...): empty when there is none.
+std::vector<uint8_t> movie_find_buffer(CPU& c, uint64_t md, const char* k) {
+    static const uint64_t find = movie_sym("_ZNK5movie9MediaData10FindBufferEPKcPPNS_6BufferE");
+    static const uint64_t data = movie_sym("_ZNK5movie6Buffer4DataEv");
+    static const uint64_t size = movie_sym("_ZNK5movie6Buffer4SizeEv");
+    uint64_t out = nvn::scratch(c, 16);
+    st<uint64_t>(out, 0);
+    if (!md || !(nvn::guest_call(c, find, {md, movie_key(k), out}) & 1)) return {};
+    uint64_t buf = ld<uint64_t>(out);
+    if (!buf) return {};
+    uint64_t p = nvn::guest_call(c, data, {buf}), n = uint32_t(nvn::guest_call(c, size, {buf}));
+    if (!p || n > (1u << 20)) return {};
+    const auto* b = reinterpret_cast<const uint8_t*>(p);
+    return std::vector<uint8_t>(b, b + n);
+}
+
+void hle_movie_configure(CPU& c) {  // Status (MediaData* format)
+    ensure_host();
+    uint64_t self = c.x[0], md = c.x[1];
+    int32_t type = 0;
+    if (acnh_movie_get_output_format(self, &type, nullptr, nullptr, nullptr, nullptr) != MOVIE_OK) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
     }
-    c.x[0] = acnh_movie_configure(c.x[0], w, h, ch, sr, extra, extra_sz);
+    if (type == MOVIE_CODEC_VORBIS) {
+        std::vector<uint8_t> ident = movie_find_buffer(c, md, "csd-0"), setup = movie_find_buffer(c, md, "csd-1");
+        c.x[0] = acnh_movie_configure_audio(self, ident.data(), ident.size(), setup.data(), setup.size());
+        return;
+    }
+    static const uint64_t find = movie_sym("_ZNK5movie9MediaData9FindInt32EPKcPi");
+    uint64_t out = nvn::scratch(c, 16);
+    auto get = [&](const char* k) {
+        st<int32_t>(out, 0);
+        return md && (nvn::guest_call(c, find, {md, movie_key(k), out}) & 1) ? ld<int32_t>(out) : 0;
+    };
+    int32_t w = get("width"), h = get("height");
+    c.x[0] = acnh_movie_configure_video(self, w, h);
 }
-void hle_movie_reg_events(CPU& c) {
-    ensure_host();
-    uint32_t in_ev = host_event_create(false), out_ev = host_event_create(false), err_ev = host_event_create(false);
-    if (c.x[1]) st<uint32_t>(c.x[1], event_handle_from_id(in_ev));
-    if (c.x[2]) st<uint32_t>(c.x[2], event_handle_from_id(out_ev));
-    if (c.x[3]) st<uint32_t>(c.x[3], event_handle_from_id(err_ev));
-    c.x[0] = acnh_movie_register_events(c.x[0], in_ev, out_ev, err_ev);
+void hle_movie_reg_events(CPU& c) {  // Status (DecoderEvents*): read when signalling, as DecoderImpl does
+    c.x[0] = acnh_movie_register_events(c.x[0], c.x[1]);
 }
-void hle_movie_get_out_fmt(CPU& c) {
-    ensure_host();
-    bool is_audio = false;
-    int32_t w = 0, h = 0, ch = 0, sr = 0;
-    uint32_t rc = acnh_movie_get_output_format(c.x[0], &is_audio, &w, &h, &ch, &sr);
+void hle_movie_get_out_fmt(CPU& c) {  // Status (MediaData* out)
     uint64_t md = c.x[1];
-    static const uint64_t set_i32 = find_symbol("_ZN5movie9MediaData6SetIntEPKci");
-    if (rc == 0 && md && set_i32) {
-        auto put = [&](const char* k, int32_t v) {
-            uint64_t ks = nvn::scratch(c, 32);
-            std::strncpy(reinterpret_cast<char*>(ks), k, 31);
-            nvn::guest_call(c, set_i32, {md, ks, uint64_t(uint32_t(v))});
-        };
-        if (is_audio) {
-            put("channel-count", ch);
-            put("sample-rate", sr);
-        } else {
-            put("width", w);
-            put("height", h);
-            put("stride", w);
-            put("slice-height", h);
-            put("color-format", 4);
-        }
+    int32_t type = 0, w = 0, h = 0, ch = 0, sr = 0;
+    if (!md || acnh_movie_get_output_format(c.x[0], &type, &w, &h, &ch, &sr) != MOVIE_OK) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
     }
-    c.x[0] = rc;
+    static const uint64_t set32 = movie_sym("_ZN5movie9MediaData8SetInt32EPKci");
+    static const uint64_t rect = movie_sym("_ZN5movie9MediaData7SetRectEPKciiii");
+    static const uint64_t setstr = movie_sym("_ZN5movie9MediaData9SetStringEPKcS2_");
+    auto put = [&](const char* k, int32_t v) { nvn::guest_call(c, set32, {md, movie_key(k), uint64_t(uint32_t(v))}); };
+    if (type == MOVIE_CODEC_VORBIS) {
+        nvn::guest_call(c, setstr, {md, movie_key("mime"), movie_key("audio/raw")});
+        put("channel-count", ch);
+        put("sample-rate", sr);
+    } else {
+        const char* mime = type == MOVIE_CODEC_VP8 ? "video/x-vnd.on2.vp8" : "video/x-vnd.on2.vp9";
+        nvn::guest_call(c, setstr, {md, movie_key("mime"), movie_key(mime)});
+        put("width", w);
+        put("height", h);
+        put("stride", w);
+        put("slice-height", h);
+        // inclusive, as in Android
+        nvn::guest_call(c, rect, {md, movie_key("crop"), 0, 0, uint64_t(uint32_t(w - 1)), uint64_t(uint32_t(h - 1))});
+    }
+    c.x[0] = MOVIE_OK;
 }
-void hle_movie_start(CPU& c) { c.x[0] = acnh_movie_start(c.x[0]); }
+void hle_movie_start(CPU& c) {
+    uint64_t self = c.x[0];
+    if (!movie_known(self)) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
+    }
+    for (int k = 0; k < 8; k++)
+        if (!acnh_movie_input_buffer(self, k)) acnh_movie_set_input_buffer(self, k, kernel_alloc(MOVIE_INPUT_CAPACITY));
+    movie_signal(c, self, acnh_movie_start(self));
+    c.x[0] = MOVIE_OK;
+}
 void hle_movie_stop(CPU& c) { c.x[0] = acnh_movie_stop(c.x[0]); }
 void hle_movie_flush(CPU& c) { c.x[0] = acnh_movie_flush(c.x[0]); }
-void hle_movie_acq_in(CPU& c) {
-    int32_t idx = 0, rem = 0;
-    uint32_t rc = acnh_movie_acquire_input(c.x[0], &idx, &rem);
-    if (rc == 0) {
-        if (c.x[1]) st<int32_t>(c.x[1], idx);
-        if (c.x[2]) st<int32_t>(c.x[2], rem);
+void hle_movie_acq_in(CPU& c) {  // Status (int* index, int* remaining)
+    if (!c.x[1] || !c.x[2]) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
     }
+    int32_t idx = -1, rem = 0;
+    uint32_t rc = acnh_movie_acquire_input(c.x[0], &idx, &rem);
+    st<int32_t>(c.x[1], idx);
+    st<int32_t>(c.x[2], rem);
     c.x[0] = rc;
 }
-void hle_movie_get_in(CPU& c) {
-    static const uint64_t set_range = find_symbol("_ZN5movie6Buffer8SetRangeEii");
-    if (c.x[2] && set_range) nvn::guest_call(c, set_range, {c.x[2], 0, 0});
-    c.x[0] = 0;
+void hle_movie_get_in(CPU& c) {  // Status (int index, Buffer*)
+    uint64_t buf = c.x[2], data = acnh_movie_input_buffer(c.x[0], int32_t(c.x[1]));
+    if (!buf || !data) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
+    }
+    static const uint64_t set_data = movie_sym("_ZN5movie6Buffer18SetDataAndCapacityEPvm");
+    static const uint64_t set_range = movie_sym("_ZN5movie6Buffer8SetRangeEii");
+    nvn::guest_call(c, set_data, {buf, data, MOVIE_INPUT_CAPACITY});
+    nvn::guest_call(c, set_range, {buf, 0, 0});
+    c.x[0] = MOVIE_OK;
 }
+// Status (int index, int offset, int size, int64_t presentation time (us), uint32_t flags)
 void hle_movie_send_in(CPU& c) {
-    static const uint64_t base = find_symbol("_ZNK5movie6Buffer4BaseEv");
-    static const uint64_t size = find_symbol("_ZNK5movie6Buffer4SizeEv");
-    uint64_t buf = c.x[2];
-    const uint8_t* ptr = base && buf ? reinterpret_cast<const uint8_t*>(nvn::guest_call(c, base, {buf})) : nullptr;
-    size_t sz = size && buf ? size_t(nvn::guest_call(c, size, {buf})) : 0;
-    c.x[0] = acnh_movie_send_input(c.x[0], int32_t(c.x[1]), ptr, sz, int64_t(c.x[3]), uint32_t(c.x[4]));
+    uint64_t self = c.x[0];
+    int32_t idx = int32_t(c.x[1]), offset = int32_t(c.x[2]), size = int32_t(c.x[3]);
+    uint64_t data = acnh_movie_input_buffer(self, idx);
+    if (!data || offset < 0 || size < 0 || uint64_t(offset) + uint64_t(size) > MOVIE_INPUT_CAPACITY) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
+    }
+    // Gentle back-pressure on the demuxer thread while the movie plays (never once it is skipped).
+    for (int wait = 0; wait < 16 && acnh_movie_should_wait(self); wait++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    uint32_t signals = 0;
+    uint32_t rc = acnh_movie_send_input(self, idx, reinterpret_cast<const uint8_t*>(data + uint64_t(offset)),
+                                        size_t(size), int64_t(c.x[4]), uint32_t(c.x[5]), &signals);
+    movie_signal(c, self, signals);
+    c.x[0] = rc;
 }
+// Status (int* index, int64_t* presentation time, uint32_t* flags, int* remaining)
 void hle_movie_acq_out(CPU& c) {
-    int32_t idx = 0, rem = 0;
+    if (!c.x[1] || !c.x[2] || !c.x[3] || !c.x[4]) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
+    }
+    int32_t idx = -1, rem = 0;
     int64_t pts = 0;
     uint32_t flags = 0;
     uint32_t rc = acnh_movie_acquire_output(c.x[0], &idx, &pts, &flags, &rem);
-    if (rc == 0) {
-        if (c.x[1]) st<int32_t>(c.x[1], idx);
-        if (c.x[2]) st<int64_t>(c.x[2], pts);
-        if (c.x[3]) st<uint32_t>(c.x[3], flags);
-        if (c.x[4]) st<int32_t>(c.x[4], rem);
-    }
+    st<int32_t>(c.x[1], idx);
+    st<int64_t>(c.x[2], pts);
+    st<uint32_t>(c.x[3], flags);
+    st<int32_t>(c.x[4], rem);
     c.x[0] = rc;
 }
-void hle_movie_get_out(CPU& c) {
-    static const uint64_t base = find_symbol("_ZNK5movie6Buffer4BaseEv");
-    static const uint64_t cap_fn = find_symbol("_ZNK5movie6Buffer8CapacityEv");
-    static const uint64_t set_range = find_symbol("_ZN5movie6Buffer8SetRangeEii");
+void hle_movie_get_out(CPU& c) {  // Status (int index, Buffer* out): the frame copied into the game's buffer
     uint64_t buf = c.x[2];
-    uint64_t dst = base && buf ? nvn::guest_call(c, base, {buf}) : 0;
-    size_t cap = cap_fn && buf ? size_t(nvn::guest_call(c, cap_fn, {buf})) : 0;
+    if (!buf) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
+    }
+    static const uint64_t base = movie_sym("_ZNK5movie6Buffer4BaseEv");
+    static const uint64_t cap_fn = movie_sym("_ZNK5movie6Buffer8CapacityEv");
+    static const uint64_t set_range = movie_sym("_ZN5movie6Buffer8SetRangeEii");
+    uint64_t self = c.x[0], idx = c.x[1];
+    uint64_t dst = nvn::guest_call(c, base, {buf}), cap = nvn::guest_call(c, cap_fn, {buf});
     size_t written = 0;
-    uint32_t rc = acnh_movie_copy_output(c.x[0], int32_t(c.x[1]), dst, cap, &written);
-    if (rc == 0 && set_range && buf) nvn::guest_call(c, set_range, {buf, 0, written});
+    uint32_t rc = acnh_movie_copy_output(self, int32_t(idx), dst, size_t(cap), &written);
+    if (rc == MOVIE_OK) nvn::guest_call(c, set_range, {buf, 0, written});
     c.x[0] = rc;
 }
-void hle_movie_get_out_sz(CPU& c) {
+void hle_movie_get_out_sz(CPU& c) {  // Status (int* size, int* count)
+    if (!c.x[1] || !c.x[2]) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
+    }
     int32_t sz = 0, cnt = 0;
     uint32_t rc = acnh_movie_get_output_buffer_size(c.x[0], &sz, &cnt);
-    if (rc == 0) {
-        if (c.x[1]) st<int32_t>(c.x[1], sz);
-        if (c.x[2]) st<int32_t>(c.x[2], cnt);
-    }
+    if (rc == MOVIE_OK) st<int32_t>(c.x[1], sz), st<int32_t>(c.x[2], cnt);
     c.x[0] = rc;
 }
-void hle_movie_rel_out(CPU& c) { c.x[0] = acnh_movie_release_output(c.x[0], int32_t(c.x[1])); }
-void hle_movie_get_out_fmt_wrap(CPU& c) {
+void hle_movie_rel_out(CPU& c) {  // Status (int index)
+    uint64_t self = c.x[0];
+    if (!movie_known(self)) {
+        c.x[0] = MOVIE_ERR_INVALID;
+        return;
+    }
+    movie_signal(c, self, acnh_movie_release_output(self, int32_t(c.x[1])));
+    c.x[0] = MOVIE_OK;
+}
+void hle_movie_get_out_fmt_wrap(CPU& c) {  // Status (int index, Buffer*, MediaData*)
     uint64_t self = c.x[0], md = c.x[3];
     hle_movie_get_out(c);
-    if (c.x[0] == 0 && md) {
+    if (c.x[0] == MOVIE_OK && md) {
         uint64_t saved = c.x[1];
         c.x[0] = self, c.x[1] = md;
         hle_movie_get_out_fmt(c);
         c.x[1] = saved;
     }
 }
-void hle_movie_get_out_buf_fmt(CPU& c) { c.x[1] = c.x[2]; hle_movie_get_out_fmt(c); }
+void hle_movie_get_out_buf_fmt(CPU& c) {  // Status (int index, MediaData*)
+    c.x[1] = c.x[2];
+    hle_movie_get_out_fmt(c);
+}
 
 uint64_t movie_vtable() {
     static uint64_t vt = 0;
@@ -1716,14 +1836,19 @@ uint64_t movie_vtable() {
     return vt;
 }
 
+// Decoder(DecoderType, DecoderOutputFormat, DecoderMode, int thread priority): the types we decode in software get our
+// vtable; any other runs the game's own decoder (the console's hardware decoder: it aborts here).
 void hle_movie_ctor(CPU& c) {
     ensure_host();
-    int type = int(c.x[1]);
+    int type = int(c.x[1]), format = int(c.x[2]);
 #ifdef NX_SERVICES_HAVE_VORBIS
-    bool ours = type == 6 || type == 7 || type == 11;
+    const bool vorbis = true;
 #else
-    bool ours = type == 6 || type == 7;
+    const bool vorbis = false;
 #endif
+    const bool ours = acnh_movie_handles(type, vorbis);
+    log("movie: Decoder(type %d, output format %d, mode %d): %s", type, format, int(c.x[3]),
+        ours ? "software decoder" : "the game's decoder");
     if (!ours) {
         static const uint64_t real =
             find_symbol("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi");
@@ -1732,7 +1857,7 @@ void hle_movie_ctor(CPU& c) {
     }
     st<uint64_t>(c.x[0], movie_vtable());
     st<uint64_t>(c.x[0] + 8, 0);
-    acnh_movie_create(c.x[0], type);
+    acnh_movie_create(c.x[0], type, format);
 }
 NX_HLE("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11DecoderModeEi", hle_movie_ctor);
 
