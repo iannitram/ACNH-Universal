@@ -299,14 +299,14 @@ pub extern "C" fn acnh_vi_vblank_hold() {
     }
     let seen = VI_VBLANKS.load(Ordering::Acquire);
     let prev = VI_LAST_DUE.load(Ordering::Relaxed);
-    let mut due = prev.saturating_add((interval as u64) * (k as u64));
-    if prev == 0 || due <= seen {
-        due = seen + 1;
-    }
+    let due = hold_due(prev, (interval as u64) * (k as u64), seen);
     if due - 1 > seen {
         let mut lk = VI_VB_SYNC.0.lock_or_recover();
         let deadline = Instant::now() + Duration::from_millis(100);
-        while VI_VBLANKS.load(Ordering::Acquire) < due - 1 {
+        // Ends early when the ticks stop (set_ticks notifies), as upstream's predicate does.
+        while VI_VBLANKS.load(Ordering::Acquire) < due - 1
+            && VI_PER_TICK.load(Ordering::Relaxed) != 0
+        {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -318,7 +318,28 @@ pub extern "C" fn acnh_vi_vblank_hold() {
             }
         }
     }
-    VI_LAST_DUE.store(due, Ordering::Relaxed);
+    VI_LAST_DUE.store(
+        hold_last(due, VI_VBLANKS.load(Ordering::Acquire)),
+        Ordering::Relaxed,
+    );
+}
+
+/// The vblank this frame is due at: `step` vblanks after the previous frame's (`prev`, 0: none yet). A due vblank that
+/// has already passed is the next one after `seen`.
+pub(crate) fn hold_due(prev: u64, step: u64, seen: u64) -> u64 {
+    let due = prev.saturating_add(step);
+    if prev == 0 || due <= seen {
+        seen + 1
+    } else {
+        due
+    }
+}
+
+/// What the next frame is counted from, after this frame's wait: its due vblank, unless the wait ended before it. Counted
+/// from its due one, each frame that missed its vblank fell further behind and waited the whole 100 ms (upstream
+/// hle_vi.cpp, 6812ac5).
+pub(crate) fn hold_last(due: u64, seen_after_wait: u64) -> u64 {
+    due.min(seen_after_wait + 1)
 }
 
 fn wait_vblank() -> u64 {
@@ -423,6 +444,10 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
     };
     let mut ticks: Option<VblankTicks> = None;
     let mut possible = vblanks_possible;
+    // Vblanks were seen and then stopped, or the window's display changed: looked for again on the backoff.
+    let mut lost = false;
+    // A known rate that is no multiple of 60 Hz: the timed tick, measured again only when the display changes.
+    let mut odd = false;
     let mut measuring = false;
     let mut next_measure = host.now();
     let mut backoff = FIRST_WAIT;
@@ -446,6 +471,7 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
                 host.set_ticks(0, 0);
                 v.per_tick = 0;
                 possible = true;
+                lost = true;
                 measuring = false;
                 next_measure = host.now();
                 backoff = FIRST_WAIT;
@@ -468,6 +494,13 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
         host.signal();
 
         if !possible {
+            if odd && host.generation() != v.generation {
+                odd = false;
+                possible = true;
+                v.generation = host.generation();
+                next_measure = host.now();
+                backoff = FIRST_WAIT;
+            }
             continue;
         }
         let now = host.now();
@@ -476,12 +509,19 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
                 MeasurePoll::Running => {}
                 MeasurePoll::NoVblanks => {
                     measuring = false;
-                    possible = false;
-                    host.log("vi: no vblanks to tick on: timed vsync");
+                    if lost {
+                        // Still no vblanks: looked for again on the backoff (2 s, 4 s, ... up to 512 s).
+                        next_measure = now.saturating_add(backoff);
+                        backoff = (backoff * 2).min(LAST_WAIT);
+                    } else {
+                        possible = false;
+                        host.log("vi: no vblanks to tick on: timed vsync");
+                    }
                 }
                 MeasurePoll::Found(found) => {
                     measuring = false;
                     if found.vblank != 0 && found.per_tick != 0 {
+                        lost = false;
                         v = found;
                         host.log(&format!(
                             "vi: vsync from the display's vblanks ({:.2} Hz now, {} per 60 Hz tick)",
@@ -490,6 +530,19 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
                         ));
                         ticks = Some(VblankTicks::new(v.period, v.per_tick, v.vblank));
                         host.set_ticks(v.per_tick, ticks.as_ref().unwrap().tick_period());
+                        continue;
+                    }
+                    if found.vblank != 0 {
+                        // Known, but not a multiple of 60 Hz: the timed tick, adopted; no measuring until the display
+                        // changes (upstream vblank_rate.h, 575dec5).
+                        lost = false;
+                        odd = true;
+                        possible = false;
+                        v = found;
+                        host.log(&format!(
+                            "vi: the display refreshes at {:.2} Hz, not a multiple of 60: timed vsync",
+                            1e9 / v.period
+                        ));
                         continue;
                     }
                     v.generation = found.generation;
@@ -541,6 +594,7 @@ impl VsyncHost for RealVsync {
     }
     fn set_ticks(&self, per_tick: i32, tick_period: u64) {
         VI_TICK_PERIOD.store(tick_period, Ordering::Relaxed);
+        let _lk = VI_VB_SYNC.0.lock_or_recover();
         VI_PER_TICK.store(per_tick, Ordering::Relaxed);
         VI_VB_SYNC.1.notify_all();
     }
@@ -606,6 +660,35 @@ pub extern "C" fn acnh_vi_get_vsync_event_and_start() -> u32 {
 }
 
 #[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_is_held_for_the_vblank_it_is_due_at() {
+        assert_eq!(hold_due(10, 3, 9), 13);
+        assert_eq!(hold_due(0, 3, 5), 6);
+    }
+
+    #[test]
+    fn a_due_vblank_that_has_passed_is_the_next_one() {
+        assert_eq!(hold_due(10, 3, 13), 14);
+    }
+
+    #[test]
+    fn a_wait_that_ended_early_counts_from_the_vblank_shown_at() {
+        assert_eq!(hold_last(10, 5), 6);
+        assert_eq!(hold_last(10, 12), 10);
+    }
+
+    #[test]
+    fn a_frame_that_missed_its_vblank_does_not_push_the_next_one_further() {
+        // The wait for due 6 ran out with 2 vblanks seen: the next frame is due 3 vblanks on (6), not 6 more (9).
+        let last = hold_last(hold_due(3, 3, 2), 2);
+        assert_eq!(hold_due(last, 3, 2), 6);
+    }
+}
+
+#[cfg(test)]
 mod vsync_loop_tests {
     use super::*;
     use std::cell::Cell;
@@ -613,20 +696,25 @@ mod vsync_loop_tests {
     const TIMED: u64 = 16_666_667;
     const SECOND: u64 = 1_000_000_000;
 
-    /// A display and a clock; `hz` 0: no vblanks at all. The measurement takes `measure_delay` of the simulated clock.
+    /// A display and a clock; `hz` 0: no vblanks at all. The display is dark from `stop_vblanks_at` until
+    /// `vblanks_back_at`, and its generation becomes 1 at `gen_change_at`. The measurement takes `measure_delay`.
     struct Fake {
         now: Cell<u64>,
         hz: i32,
         stop_at: u64,
         stop_vblanks_at: u64,
+        vblanks_back_at: u64,
+        gen_change_at: u64,
         signals: Cell<u64>,
         first_signal: Cell<u64>,
         measure_delay: u64,
         measure_ready: Cell<Option<u64>>,
+        measures: Cell<u32>,
         per_tick: Cell<i32>,
         per_tick_seen: Cell<i32>,
         tick_period_seen: Cell<u64>,
         switched: Cell<Option<u64>>,
+        last_ticks_at: Cell<u64>,
     }
 
     impl Fake {
@@ -636,19 +724,29 @@ mod vsync_loop_tests {
                 hz,
                 stop_at,
                 stop_vblanks_at: u64::MAX,
+                vblanks_back_at: u64::MAX,
+                gen_change_at: u64::MAX,
                 signals: Cell::new(0),
                 first_signal: Cell::new(0),
                 measure_delay,
                 measure_ready: Cell::new(None),
+                measures: Cell::new(0),
                 per_tick: Cell::new(0),
                 per_tick_seen: Cell::new(0),
                 tick_period_seen: Cell::new(0),
                 switched: Cell::new(None),
+                last_ticks_at: Cell::new(0),
             }
         }
 
         fn period(&self) -> u64 {
             1_000_000_000 / self.hz as u64
+        }
+
+        /// No vblanks right now: none at all, or the display's outage.
+        fn dark(&self) -> bool {
+            let now = self.now.get();
+            self.hz <= 0 || (now >= self.stop_vblanks_at && now < self.vblanks_back_at)
         }
     }
 
@@ -662,7 +760,7 @@ mod vsync_loop_tests {
             }
         }
         fn wait_vblank(&self) -> u64 {
-            if self.hz <= 0 || self.now.get() >= self.stop_vblanks_at {
+            if self.dark() {
                 return 0;
             }
             let t = self.now.get() + self.period();
@@ -676,7 +774,7 @@ mod vsync_loop_tests {
             }
         }
         fn generation(&self) -> u64 {
-            0
+            u64::from(self.now.get() >= self.gen_change_at)
         }
         fn timed_period(&self) -> u64 {
             TIMED
@@ -691,12 +789,14 @@ mod vsync_loop_tests {
                 }
                 self.per_tick_seen.set(per_tick);
                 self.tick_period_seen.set(tick_period);
+                self.last_ticks_at.set(self.now.get());
             }
             self.per_tick.set(per_tick);
         }
         fn vblank_seen(&self) {}
         fn log(&self, _line: &str) {}
         fn start_measure(&mut self, _before: Vblanks) {
+            self.measures.set(self.measures.get() + 1);
             self.measure_ready
                 .set(Some(self.now.get() + self.measure_delay));
         }
@@ -708,15 +808,15 @@ mod vsync_loop_tests {
                 return MeasurePoll::Running;
             }
             self.measure_ready.set(None);
-            if self.hz <= 0 {
+            if self.dark() {
                 return MeasurePoll::NoVblanks;
             }
             let period = 1e9 / self.hz as f64;
             MeasurePoll::Found(Vblanks {
-                vblank: self.now.get(),
+                vblank: self.now.get().max(1),
                 period,
                 per_tick: vblanks_per_tick(period),
-                generation: 0,
+                generation: self.generation(),
             })
         }
     }
@@ -777,5 +877,51 @@ mod vsync_loop_tests {
         assert!((80..=100).contains(&n), "signals: {n}");
         assert_eq!(f.per_tick_seen.get(), 3);
         assert_eq!(f.per_tick.get(), 0, "the timed tick took over again");
+    }
+
+    #[test]
+    fn vblanks_that_stop_are_looked_for_again_and_the_ticks_return() {
+        // Dark from 0.5 s to 1 s. The look at 0.5 s finds nothing; the next, on the 2 s backoff, at 2.5 s finds 180 Hz.
+        let mut f = Fake::new(180, 4 * SECOND, 0);
+        f.stop_vblanks_at = SECOND / 2;
+        f.vblanks_back_at = SECOND;
+        run_vsync_loop(&mut f, true);
+        assert_eq!(f.measures.get(), 3, "start, the stop, the backoff");
+        assert_eq!(f.per_tick_seen.get(), 3, "the real ticks are back");
+        assert!(
+            f.last_ticks_at.get() > 2 * SECOND,
+            "ticks again from {} ns, after the backoff",
+            f.last_ticks_at.get()
+        );
+    }
+
+    #[test]
+    fn a_display_change_measures_once_more() {
+        let mut f = Fake::new(180, 4 * SECOND, 0);
+        f.gen_change_at = 2 * SECOND;
+        run_vsync_loop(&mut f, true);
+        assert_eq!(f.measures.get(), 2, "the start, then once after the change");
+        assert!(
+            f.last_ticks_at.get() > 2 * SECOND,
+            "ticks again after the change"
+        );
+    }
+
+    #[test]
+    fn a_known_rate_that_is_no_multiple_of_60_is_adopted_and_not_measured_again() {
+        let f = run(75, 0, 5 * SECOND);
+        assert_eq!(f.measures.get(), 1, "measured once");
+        assert_eq!(f.per_tick.get(), 0, "the timed tick");
+        let n = f.signals.get();
+        assert!((290..=305).contains(&n), "signals in 5 s: {n}");
+    }
+
+    #[test]
+    fn a_known_odd_rate_is_measured_again_once_the_display_changes() {
+        let mut f = Fake::new(75, 5 * SECOND, 0);
+        f.gen_change_at = 2 * SECOND;
+        run_vsync_loop(&mut f, true);
+        assert_eq!(f.measures.get(), 2, "the start, then once after the change");
+        assert_eq!(f.per_tick.get(), 0);
     }
 }
