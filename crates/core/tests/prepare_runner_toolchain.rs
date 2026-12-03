@@ -98,7 +98,7 @@ fn linux_names_a_missing_patch_as_required_with_a_steamos_hint() {
     let base = toolchain_dir("linux-no-patch");
     let bin = base.join("usr/bin");
     for tool in [
-        "clang", "clang++", "curl", "python3", "cargo", "tar", "zstd", "patchelf",
+        "clang", "clang++", "curl", "cargo", "tar", "zstd", "patchelf",
     ] {
         file(&bin.join(tool));
     }
