@@ -192,28 +192,37 @@ fn read_request_head(stream: &mut TcpStream) -> RequestHead {
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
-        stream
+        if stream
             .set_read_timeout(Some(left.max(Duration::from_millis(1))))
-            .ok();
+            .is_err()
+        {
+            break;
+        }
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => data.extend_from_slice(&chunk[..n]),
         }
     }
-    if (data.len() as u64) > MAX_REQUEST_HEAD
-        || ((data.len() as u64) >= MAX_REQUEST_HEAD && !head_complete(&data))
-    {
-        return RequestHead::TooLarge;
+    classify_head(&data)
+}
+
+/// Judge what was read by where the head ends, not by how many bytes arrived: a complete head
+/// within the cap is a `Line` whatever trailed it; a complete head past the cap, or no end once
+/// the cap is full, is `TooLarge`; anything else is `Incomplete`.
+fn classify_head(data: &[u8]) -> RequestHead {
+    match head_end(data) {
+        Some(end) if (end as u64) <= MAX_REQUEST_HEAD => {
+            let Some(line_end) = data.iter().position(|&b| b == b'\n') else {
+                return RequestHead::Incomplete;
+            };
+            // Lossy, as the app always read it: a redirect's target is ASCII, so a stray byte
+            // cannot make a wrong request look like one.
+            RequestHead::Line(String::from_utf8_lossy(&data[..line_end]).into_owned())
+        }
+        Some(_) => RequestHead::TooLarge,
+        None if (data.len() as u64) >= MAX_REQUEST_HEAD => RequestHead::TooLarge,
+        None => RequestHead::Incomplete,
     }
-    if !head_complete(&data) {
-        return RequestHead::Incomplete;
-    }
-    let Some(end) = data.iter().position(|&b| b == b'\n') else {
-        return RequestHead::Incomplete;
-    };
-    // Lossy, as the app always read it: a redirect's target is ASCII, so a stray byte cannot
-    // make a wrong request look like one.
-    RequestHead::Line(String::from_utf8_lossy(&data[..end]).into_owned())
 }
 
 /// Answer an over-cap head with `431`, then close so the client sees a clean end rather than a
@@ -241,8 +250,21 @@ fn reject_oversized_head(stream: &mut TcpStream) {
     }
 }
 
+/// The offset just past the head's first blank line (`\r\n\r\n` or `\n\n`), if one has arrived.
+fn head_end(data: &[u8]) -> Option<usize> {
+    let crlf = data
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4);
+    let lf = data.windows(2).position(|w| w == b"\n\n").map(|i| i + 2);
+    match (crlf, lf) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn head_complete(data: &[u8]) -> bool {
-    data.windows(4).any(|w| w == b"\r\n\r\n") || data.windows(2).any(|w| w == b"\n\n")
+    head_end(data).is_some()
 }
 
 /// Build the full loopback redirect URL for a request target returned by [`Loopback::wait`].
@@ -476,6 +498,34 @@ mod tests {
             .unwrap();
         client.join().unwrap();
         assert_eq!(target, "/?code=after");
+    }
+
+    /// A complete GET head of exactly `len` bytes (blank line included).
+    fn padded_head(len: usize) -> Vec<u8> {
+        let mut head = b"GET /?code=x HTTP/1.1\r\nCookie: ".to_vec();
+        head.resize(len - 4, b'c');
+        head.extend_from_slice(b"\r\n\r\n");
+        head
+    }
+
+    #[test]
+    fn classify_head_judges_by_where_the_head_ends() {
+        let mut trailed = padded_head(8000);
+        trailed.extend_from_slice(&[b'x'; 500]);
+        assert!(matches!(classify_head(&trailed), RequestHead::Line(_)));
+
+        assert!(matches!(
+            classify_head(&vec![b'c'; 8500]),
+            RequestHead::TooLarge
+        ));
+        assert!(matches!(
+            classify_head(&padded_head(8500)),
+            RequestHead::TooLarge
+        ));
+        assert!(matches!(
+            classify_head(b"GET /?code=ab"),
+            RequestHead::Incomplete
+        ));
     }
 
     #[test]
