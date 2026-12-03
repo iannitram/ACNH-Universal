@@ -177,7 +177,7 @@ impl ScriptRunner for Fake {
             for module in ["sdk", "subsdk0", "main"] {
                 let gen = req.out.join("gen").join(module);
                 let current = std::fs::read_to_string(gen.join("profile.txt")).unwrap_or_default();
-                let wanted = wanted_profile(req, module)?;
+                let wanted = wanted_profile(req, &self.root(), module)?;
                 if current.trim() != wanted {
                     self.recompiled.push(module.to_owned());
                     std::fs::create_dir_all(&gen).unwrap();

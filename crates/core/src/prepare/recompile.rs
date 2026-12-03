@@ -99,7 +99,9 @@ fn module_profile(
 /// The profile a module's `gen/<module>/profile.txt` should hold: the `--hooks` and
 /// `--variant` arguments `rust_recompile` passes it, or `none`. Shared with Prepare's
 /// stage-done check so a cached recompile is skipped only when its profile is the wanted one.
-pub fn wanted_profile(req: &Request, module: &str) -> Result<String> {
+/// `root` is the runner's root, the same one `rust_recompile` gets, so both look for the
+/// SpeedFix patch in the same `<root>/private/mods_cache/`.
+pub fn wanted_profile(req: &Request, root: &Path, module: &str) -> Result<String> {
     let ver_ini = std::fs::read_to_string(req.out.join("version.ini"))
         .ok()
         .and_then(|s| Config::parse(&s).ok())
@@ -110,8 +112,7 @@ pub fn wanted_profile(req: &Request, module: &str) -> Result<String> {
         .ok()
         .map(|s| PathBuf::from(s.trim()))
         .unwrap_or_else(|| req.game.root.clone());
-    let root = req.source.clone().unwrap_or_else(repo_root);
-    let (profile, _, _) = module_profile(req, &root, module, hooks, version, &game_src);
+    let (profile, _, _) = module_profile(req, root, module, hooks, version, &game_src);
     Ok(profile)
 }
 

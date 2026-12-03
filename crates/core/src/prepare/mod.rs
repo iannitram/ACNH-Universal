@@ -134,6 +134,7 @@ fn player_output(req: &Request) -> PathBuf {
 fn stage_complete(
     stage: Stage,
     req: &Request,
+    root: &Path,
     expected_recomp_hash: &str,
     expected_player_hash: &str,
 ) -> bool {
@@ -154,7 +155,7 @@ fn stage_complete(
                 && MODULES.iter().all(|module| {
                     let gen = req.out.join("gen").join(module);
                     gen.join("table.cpp").is_file()
-                        && wanted_profile(req, module).is_ok_and(|wanted| {
+                        && wanted_profile(req, root, module).is_ok_and(|wanted| {
                             std::fs::read_to_string(gen.join("profile.txt"))
                                 .ok()
                                 .is_some_and(|profile| profile.trim() == wanted)
@@ -443,14 +444,20 @@ fn run_stages(
         || req.fan_mods.speedfix
         || ptbr_present
         || speedfix_present;
-    let expected_recomp_hash = recomp_hash(&runner.root())?;
+    let root = runner.root();
+    let expected_recomp_hash = recomp_hash(&root)?;
     let expected_player_hash = player_hash(&runner.root(), req.target)?;
     let player_stamp_current = std::fs::read_to_string(player_hash_file(req))
         .ok()
         .is_some_and(|recorded| recorded.trim() == expected_player_hash);
     let before = STAGES.map(|stage| {
-        stage_complete(stage, req, &expected_recomp_hash, &expected_player_hash)
-            && (stage != Stage::Tools || runner.tools_current())
+        stage_complete(
+            stage,
+            req,
+            &root,
+            &expected_recomp_hash,
+            &expected_player_hash,
+        ) && (stage != Stage::Tools || runner.tools_current())
             && !(recheck
                 && matches!(
                     stage,
@@ -466,7 +473,15 @@ fn run_stages(
         if stage == Stage::Build && matches!(req.target, Os::Ios | Os::Android) {
             continue;
         }
-        if was_there && stage_complete(stage, req, &expected_recomp_hash, &expected_player_hash) {
+        if was_there
+            && stage_complete(
+                stage,
+                req,
+                &root,
+                &expected_recomp_hash,
+                &expected_player_hash,
+            )
+        {
             continue;
         }
         if stage == Stage::Build && player_output(req).is_file() && !player_stamp_current {
