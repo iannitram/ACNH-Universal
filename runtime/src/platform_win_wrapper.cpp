@@ -1,20 +1,17 @@
-// Windows host (x86-64): memory (VirtualAlloc at fixed addresses), Win32 threads, high-resolution sleeps, files with
-// UTF-8 paths, the crash handler, hardware watchpoints (NX_WATCH) and main(). The window, input (every controller SDL
-// knows), audio, the settings screen and the event loop are platform_sdl_wrapper.cpp's.
+// Windows host (x86-64): the crash handler, hardware watchpoints (NX_WATCH) and main(). The OS calls
+// (memory, threads, sleeps, files, the data root, the process tuning and the DXGI vblank wait) are
+// in crates/runtime/src/platform/windows.rs. The window, input (every controller SDL knows), audio,
+// the settings screen and the event loop are platform_sdl_wrapper.cpp's.
 //
 // main() starts the game (nx::boot) on its own thread with a 64 MiB stack and then
 // runs the SDL event loop.
 #include <algorithm>
-#include <atomic>
-#include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <string>
 
 #include <windows.h>
-#include <dxgi.h>
-#include <timeapi.h>
 
 #include <SDL3/SDL.h>
 #define SDL_MAIN_HANDLED  // SDL_RegisterApp only: main() stays ours
@@ -34,169 +31,11 @@ void boot();
 
 namespace nx::plat {
 
-// ---- memory ---------------------------------------------------------------------------------------------------
-
-bool reserve(uint64_t addr, uint64_t size) {
-    return VirtualAlloc(reinterpret_cast<void*>(addr), size, MEM_RESERVE, PAGE_NOACCESS) != nullptr;
-}
-
-bool commit(uint64_t addr, uint64_t size) {
-    uint64_t a = addr & ~0xFFFull, e = (addr + size + 0xFFF) & ~0xFFFull;
-    return VirtualAlloc(reinterpret_cast<void*>(a), e - a, MEM_COMMIT, PAGE_READWRITE) != nullptr;
-}
-
-void decommit(uint64_t addr, uint64_t size) { VirtualFree(reinterpret_cast<void*>(addr), size, MEM_DECOMMIT); }
-
-// ---- threads and time -----------------------------------------------------------------------------------------
-
-struct ThreadStart {
-    ThreadFn fn;
-    void* arg;
-};
-
-static DWORD WINAPI thread_entry(void* p) {
-    ThreadStart s = *static_cast<ThreadStart*>(p);
-    delete static_cast<ThreadStart*>(p);
-    s.fn(s.arg);
-    return 0;
-}
-
-void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
-    HANDLE h = CreateThread(nullptr, stack_size, thread_entry, new ThreadStart{fn, arg},
-                            STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
-    if (h) CloseHandle(h);
-}
-
-void exit_thread() { ExitThread(0); }
-void exit_process(int code) {
-    std::fflush(nullptr);
-    ExitProcess(UINT(code));
-}
-
-// Sleep() and std::this_thread::sleep_for round up to the timer tick (1-15.6 ms), which made the vsync and present
-// pacing uneven (G4). A high-resolution waitable timer per thread sleeps to within ~0.5 ms; the last stretch spins.
-void sleep_ns(int64_t ns) {
-    if (ns <= 0) return;
-    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                                       TIMER_ALL_ACCESS);
-    const uint64_t end = monotonic_ns() + uint64_t(ns);
-    if (ns > 600000) {
-        LARGE_INTEGER due;
-        due.QuadPart = -((ns - 500000) / 100);  // relative, in 100 ns units
-        if (timer && SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0))
-            WaitForSingleObject(timer, INFINITE);
-        else
-            Sleep(DWORD((ns - 500000) / 1000000));
-    }
-    while (monotonic_ns() < end) YieldProcessor();
-}
-
-void yield() { SwitchToThread(); }
-
-// Thread names show in debuggers, profilers and crash dumps (G7).
-void set_thread_name(const char* name) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
-    std::wstring w(size_t(n > 0 ? n : 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, name, -1, w.data(), n);
-    SetThreadDescription(GetCurrentThread(), w.c_str());
-}
-
-int64_t current_thread_id() { return int64_t(GetCurrentThreadId()); }
 bool profile(const int64_t*, const uint64_t* const*, size_t, int, const std::string&) { return false; }
-
-// The display's vblank through DXGI: the output of the monitor that shows the window, looked up again every 2 s (the
-// window may move to another monitor; on a laptop with two GPUs the output belongs to whichever drives the panel) and
-// when SDL says that the window's display changed.
-uint64_t wait_vblank() {
-    static IDXGIFactory1* factory = nullptr;
-    static IDXGIOutput* output = nullptr;
-    static HMONITOR monitor = nullptr;
-    static uint64_t checked = 0, generation = 0;
-    const uint64_t now = monotonic_ns();
-    if (!output || now - checked > 2000000000ull || generation != display_generation()) {
-        checked = now, generation = display_generation();
-        if (factory && !factory->IsCurrent()) {  // monitors changed: this one still lists the earlier ones
-            factory->Release();
-            factory = nullptr;
-            monitor = nullptr;
-        }
-        if (!factory && FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
-            factory = nullptr;
-            return 0;
-        }
-        HWND hwnd = static_cast<HWND>(sdl_native_window());
-        HMONITOR m = hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY) : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-        if (m != monitor || !output) {
-            IDXGIOutput* found = nullptr;
-            IDXGIAdapter1* adapter = nullptr;
-            for (UINT a = 0; !found && factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; a++) {
-                IDXGIOutput* o = nullptr;
-                for (UINT k = 0; !found && adapter->EnumOutputs(k, &o) != DXGI_ERROR_NOT_FOUND; k++) {
-                    DXGI_OUTPUT_DESC d{};
-                    if (SUCCEEDED(o->GetDesc(&d)) && d.Monitor == m) found = o;
-                    else o->Release();
-                }
-                adapter->Release();
-            }
-            if (found) {
-                if (output) {
-                    output->Release();
-                    // seen here first: what was measured is another monitor's (services/fonts_vi.rs)
-                    display_changed();
-                    generation = display_generation();
-                }
-                output = found, monitor = m;
-            }
-        }
-        if (!output) return 0;
-    }
-    if (FAILED(output->WaitForVBlank())) {  // gone: looked up again at the next call
-        output->Release();
-        output = nullptr;
-        return 0;
-    }
-    return monotonic_ns();
-}
-
-uint64_t monotonic_ns() {
-    static const LARGE_INTEGER f = [] {
-        LARGE_INTEGER x;
-        QueryPerformanceFrequency(&x);
-        return x;
-    }();
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return uint64_t(t.QuadPart / f.QuadPart) * 1000000000ull + uint64_t(t.QuadPart % f.QuadPart) * 1000000000ull / uint64_t(f.QuadPart);
-}
-
-// ---- files and output -----------------------------------------------------------------------------------------
-
-FILE* fopen_utf8(const std::string& path, const char* mode) {
-    std::wstring wp = std::filesystem::u8path(path).wstring();
-    std::wstring wm(mode, mode + std::strlen(mode));
-    return _wfopen(wp.c_str(), wm.c_str());
-}
-int64_t ftell64(FILE* f) { return _ftelli64(f); }
-int fseek64(FILE* f, int64_t off, int origin) { return _fseeki64(f, off, origin); }
-uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
-    _lock_file(f);  // seek + read as one step for this FILE
-    _fseeki64_nolock(f, off, SEEK_SET);
-    uint64_t n = _fread_nolock(buf, 1, size, f);
-    _unlock_file(f);
-    return n;
-}
-
 
 void log_line(const char* line) { std::fprintf(stderr, "%s\n", line); }
 
-std::string data_root() {
-    const char* r = std::getenv("NX_DATA_ROOT");
-    return r ? r : nx::game::kInfo.pc_data_root;
-}
-
 std::string device_locale() { return ""; }
-
-
 
 }  // namespace nx::plat
 
@@ -302,17 +141,6 @@ LONG WINAPI throw_tracer(EXCEPTION_POINTERS* e) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-// The process at full speed: 1 ms timer resolution for the waits the game's own threads make, and no EcoQoS power
-// throttling when the window is in the background or the laptop is on battery (G4, G10).
-void tune_process() {
-    timeBeginPeriod(1);
-    PROCESS_POWER_THROTTLING_STATE pt{};
-    pt.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-    pt.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
-    pt.StateMask = 0;
-    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof pt);
-}
-
 void game_thread() {
     nx::plat::set_thread_name("game");
     if (g_watch) arm_watch(GetCurrentThread());
@@ -337,7 +165,7 @@ int main() {
         AddVectoredExceptionHandler(1, watch_handler);
         nx::log("watching writes to %llx", (unsigned long long)g_watch);
     }
-    tune_process();
+    nx::plat::tune_process();
 
     // The window class stays "<game title>Recomp": tools/capture.ps1 finds the window by it.
     std::string cls = std::string(nx::game::kInfo.title) + "Recomp";

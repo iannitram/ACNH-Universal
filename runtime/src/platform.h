@@ -101,6 +101,9 @@ void* create_window();       // native window handle for the Vulkan surface (HWN
 // Blocks until the next vertical blank of the display that shows the window (Windows: DXGI), and returns its time
 // (monotonic_ns); 0 when there is none to wait on, at once.
 uint64_t wait_vblank();
+#if defined(_WIN32)
+void tune_process();  // 1 ms timer resolution, no EcoQoS power throttling (platform/windows.rs)
+#endif
 // Changes when the window is on another display, or its display's mode or refresh rate is another (where wait_vblank
 // has vblanks to wait on; else always the same).
 uint64_t display_generation();
