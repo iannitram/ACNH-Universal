@@ -128,6 +128,7 @@ struct Host {
     int calls = 0;                     // in progress, under g_mu
     std::atomic<bool> closed{false};   // by the game, under g_mu; a call still in progress ends with EBADF
     std::atomic<bool> nonblock{false};  // as the game asked
+    std::atomic<bool> reuse_addr{false}, reuse_port{false};  // the game's, as last set (macOS mirrors the first into the host)
     std::atomic<bool> no_keep{false};  // a new socket could not stand on it after the Close
     std::atomic<int64_t> rcv_us{0}, snd_us{0};  // a datagram socket's timeouts; 0: none
     std::atomic<uint32_t> peer{0};  // a connected datagram socket's peer (host byte order), for its sends' count
@@ -660,6 +661,23 @@ void hostnet_Close(CPU& c) {
     ret(c, 0);
 }
 
+#if defined(__APPLE__) && defined(SO_REUSEPORT)
+// macOS shares a port only when both sockets have SO_REUSEPORT (SetSockOpt mirrors SO_REUSEADDR into it), so one with
+// only SO_REUSEADDR and one with only SO_REUSEPORT would share where Linux refuses them: refused here instead.
+static bool mixed_reuse_conflict(const Host& h, const sockaddr_in& in) {
+    if (h.type != kSockDgram || h.reuse_addr == h.reuse_port) return false;
+    std::lock_guard lk(g_mu);
+    return std::ranges::any_of(g_socks, [&](const std::shared_ptr<Host>& o) {
+        if (!o || o.get() == &h || o->type != kSockDgram || o->closed || o->reuse_addr == o->reuse_port ||
+            o->reuse_addr == h.reuse_addr)
+            return false;
+        const sockaddr_in me = local_name(o->s);
+        const bool same_addr = !me.sin_addr.s_addr || !in.sin_addr.s_addr || me.sin_addr.s_addr == in.sin_addr.s_addr;
+        return me.sin_port == in.sin_port && same_addr;
+    });
+}
+#endif
+
 void hostnet_Bind(CPU& c) {
     const Call h(int(c.x[0]));
     if (!h) return ret(c, fail(kEBADF));
@@ -670,6 +688,9 @@ void hostnet_Bind(CPU& c) {
         h->udp->kept = true;
         return ret(c, 0);
     }
+#if defined(__APPLE__) && defined(SO_REUSEPORT)
+    if (in.sin_port && mixed_reuse_conflict(*h, in)) return ret(c, fail(kEADDRINUSE));
+#endif
     if (h->closed) return ret(c, fail(kEBADF));
     if (bind(h->s, reinterpret_cast<sockaddr*>(&in), sizeof in) != 0) return ret(c, call_fail(*h));
     ret(c, 0);
@@ -894,7 +915,17 @@ void hostnet_SetSockOpt(CPU& c) {
         std::memcpy(&v, val, 4);
         if (level == kSolSocket && (name == kSoReuseAddr || name == kSoReusePort) && local_name(h->s).sin_port)
             h->no_keep = true;  // set once bound: what it was bound with is not what it says now
+        if (level == kSolSocket && name == kSoReuseAddr) h->reuse_addr = v != 0;
+        if (level == kSolSocket && name == kSoReusePort) h->reuse_port = v != 0;
         setsockopt(h->s, map_level(level), opt, reinterpret_cast<const char*>(&v), sizeof v);
+#if defined(__APPLE__) && defined(SO_REUSEPORT)
+        // macOS (BSD) shares a datagram port only with SO_REUSEPORT: SO_REUSEADDR on both sockets still gets
+        // EADDRINUSE. Linux, as the test expects, shares when both set SO_REUSEADDR, so mirror that one there.
+        if (h->type == kSockDgram && level == kSolSocket && (name == kSoReuseAddr || name == kSoReusePort)) {
+            const int32_t rp = h->reuse_port || h->reuse_addr;
+            setsockopt(h->s, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&rp), sizeof rp);
+        }
+#endif
     }
     ret(c, 0);  // options the host lacks (IP TTL/TOS, ...) are accepted, as they only tune the link
 }
