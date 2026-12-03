@@ -133,8 +133,7 @@ fn untar<R: Read>(reader: R, dest: &Path, strip: bool) -> Result<()> {
                 if let Ok(Some(t)) = safe_rel(&target, strip) {
                     make_parent(&out)?;
                     let _ = fs::remove_file(&out);
-                    fs::hard_link(dest.join(&t), &out)
-                        .or_else(|_| fs::copy(dest.join(&t), &out).map(|_| ()))?;
+                    write_hard_link(&dest.join(&t), &out)?;
                 }
             } else if link_stays_inside(&rel, &target) {
                 make_parent(&out)?;
@@ -157,6 +156,23 @@ fn make_parent(path: &Path) -> io::Result<()> {
         Some(parent) => fs::create_dir_all(parent),
         None => Ok(()),
     }
+}
+
+#[cfg(windows)]
+fn is_pe_binary(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll"))
+}
+
+fn write_hard_link(src: &Path, dst: &Path) -> io::Result<()> {
+    // On Windows (ReFS / Dev Drive), a hard link to a differently named .exe or .dll can report
+    // the target's name to tools like clang-cl whose behavior depends on argv[0]; copy instead.
+    #[cfg(windows)]
+    if is_pe_binary(src) || is_pe_binary(dst) {
+        return fs::copy(src, dst).map(|_| ());
+    }
+    fs::hard_link(src, dst).or_else(|_| fs::copy(src, dst).map(|_| ()))
 }
 
 #[cfg(unix)]
@@ -441,6 +457,54 @@ mod tests {
             let ar = dir.path().join(name);
             fs::write(&ar, make_zip(&entries)).unwrap();
             assert!(extract_mod_romfs(&ar, &ready).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn hard_link_pe_binaries_are_copied_on_windows() {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, data) in [
+            ("a.exe", &b"exe-bytes"[..]),
+            ("c.DLL", &b"dll-bytes"[..]),
+            ("p.txt", &b"txt-bytes"[..]),
+        ] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o755);
+            h.set_cksum();
+            b.append_data(&mut h, name, data).unwrap();
+        }
+        for (link, target) in [("b.exe", "a.exe"), ("d.dll", "c.DLL"), ("q.txt", "p.txt")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Link);
+            h.set_size(0);
+            h.set_mode(0o755);
+            b.append_link(&mut h, link, target).unwrap();
+        }
+        let raw = b.into_inner().unwrap();
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        e.write_all(&raw).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let ar = dir.path().join("links.tar.gz");
+        fs::write(&ar, e.finish().unwrap()).unwrap();
+
+        let out = dir.path().join("out");
+        extract(Kind::TarGz, &ar, &out, false).unwrap();
+
+        assert_eq!(fs::read(out.join("a.exe")).unwrap(), b"exe-bytes");
+        assert_eq!(fs::read(out.join("b.exe")).unwrap(), b"exe-bytes");
+        assert_eq!(fs::read(out.join("c.DLL")).unwrap(), b"dll-bytes");
+        assert_eq!(fs::read(out.join("d.dll")).unwrap(), b"dll-bytes");
+        assert_eq!(fs::read(out.join("p.txt")).unwrap(), b"txt-bytes");
+        assert_eq!(fs::read(out.join("q.txt")).unwrap(), b"txt-bytes");
+
+        #[cfg(windows)]
+        {
+            // Mutating the original must not change the extracted .exe/.dll copy.
+            fs::write(out.join("a.exe"), b"mutated").unwrap();
+            assert_eq!(fs::read(out.join("b.exe")).unwrap(), b"exe-bytes");
+            fs::write(out.join("c.DLL"), b"mutated").unwrap();
+            assert_eq!(fs::read(out.join("d.dll")).unwrap(), b"dll-bytes");
         }
     }
 }
