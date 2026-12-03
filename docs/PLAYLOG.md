@@ -36,7 +36,8 @@ On the Saves page, the runtime looks at the mounted volumes. It reads
 `JKSV/<folder>`, where the folder name contains "animal crossing" or the game's title ID
 `01006f8002326000`. Inside each such folder it offers the newest backup: a save folder or a
 `.zip` holding one, chosen by the time `main.dat` or the zip was last written. It does the same
-for Checkpoint saves under `switch/Checkpoint/saves/0x01006f8002326000`.
+for Checkpoint saves, in the folders under `switch/Checkpoint/saves` whose names start with
+`0x01006f8002326000`.
 
 The volumes are found like this:
 
@@ -46,11 +47,12 @@ The volumes are found like this:
   `/media` and `/mnt` that are not already named after the user.
 
 Found backups appear on the Saves page under "Saves found on this computer" (on a phone or
-tablet, "Saves found on this device"). Each has an "Import save…" button. The same button at
-the top of the page opens a picker, so a folder or `.zip` can also be chosen by hand.
+tablet, "Saves found on this device"). Each has an "Import save…" button. The same button
+above the list opens a folder picker, so a save folder can also be chosen by hand; a `.zip` is
+only offered from the found list.
 
-The settings screen opens with F1, or by pressing Minus and Plus together. On the Mac and
-Android builds a gear button opens it too.
+The settings screen opens with F1, or by pressing Minus and Plus together. On Android and
+iOS a gear button opens it too.
 
 Choosing Import asks first: "Importing replaces your current island. A backup is made first."
 After you say yes, the runtime checks the folder or zip, then copies it to a staging folder. It
@@ -63,7 +65,7 @@ import of the current save itself is refused as "this is the current save."
 ## Stepping a day
 
 `NX_TIME_OFFSET=<seconds>` moves the game's clock that many seconds from the computer's clock.
-A day is 86400 seconds, so day `n` is:
+A day is 86400 seconds, so `n` days ahead (0 is today) is:
 
 ```sh
 NX_TIME_OFFSET=$((86400 * n)) acnh-universal play

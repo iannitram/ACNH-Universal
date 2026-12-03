@@ -433,6 +433,15 @@ fn the_playlog_template_has_the_writers_keys_and_valid_values() {
             matches!(fields[4].1.as_str(), "\"ok\"" | "\"fail\""),
             "result is not ok or fail: {line}"
         );
+        assert!(
+            fields[0].1.len() == 22 && fields[0].1.ends_with("Z\""),
+            "time is not 20 characters ending in Z: {line}"
+        );
+        assert!(
+            fields[5].1 == "null" || fields[5].1.parse::<u32>().is_ok(),
+            "fps is not null or a number: {line}"
+        );
+        assert!(fields[6].1.starts_with('"'), "note is not a string: {line}");
     }
     assert!(lines > 0, "{} has no lines", path.display());
 }
