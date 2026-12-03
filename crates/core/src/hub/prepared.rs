@@ -1,8 +1,11 @@
 //! Prepared game data (Android, Linux, Windows) over a separate paired protocol.
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::time::UNIX_EPOCH;
 
 const DATA_WIRE: &[u8; 8] = b"ACNHDAT2";
+const INDEX_FILE: &str = ".prepared-index.json";
 const MAX_FILES: usize = 100_000;
 
 /// What a hub serves for one target: the manifest's target name, the files at the top of the
@@ -227,6 +230,9 @@ fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>)
             .file_name()
             .into_string()
             .map_err(|_| hub_error("invalid prepared path"))?;
+        if name.starts_with('.') {
+            continue;
+        }
         let path = format!("{relative}/{name}");
         let kind = entry.file_type()?;
         if kind.is_symlink() {
@@ -477,6 +483,119 @@ fn resume_stage(stage: &Path, manifest: &Manifest) -> Result<BTreeSet<usize>> {
     Ok(have)
 }
 
+/// Cached SHA-256 hashes of files installed in `<install>/game/` so unchanged files can be
+/// linked or copied into the next pull's stage without re-hashing the whole tree.
+#[derive(Serialize, Deserialize)]
+struct PreparedIndex {
+    files: Vec<IndexEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IndexEntry {
+    path: String,
+    size: u64,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    sha256: String,
+}
+
+fn file_mtime(metadata: &fs::Metadata) -> Option<(u64, u32)> {
+    let modified = metadata.modified().ok()?;
+    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some((duration.as_secs(), duration.subsec_nanos()))
+}
+
+fn read_prepared_index(installed: &Path) -> BTreeMap<String, IndexEntry> {
+    let Ok(bytes) = fs::read(installed.join(INDEX_FILE)) else {
+        return BTreeMap::new();
+    };
+    let Ok(index) = serde_json::from_slice::<PreparedIndex>(&bytes) else {
+        return BTreeMap::new();
+    };
+    index
+        .files
+        .into_iter()
+        .map(|entry| (entry.path.clone(), entry))
+        .collect()
+}
+
+fn write_prepared_index(dest: &Path, manifest: &Manifest) -> Result<()> {
+    let mut files = Vec::with_capacity(manifest.files.len());
+    for entry in &manifest.files {
+        let path = dest.join(&entry.path);
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != entry.size
+        {
+            continue;
+        }
+        let Some((mtime_secs, mtime_nanos)) = file_mtime(&metadata) else {
+            continue;
+        };
+        files.push(IndexEntry {
+            path: entry.path.clone(),
+            size: entry.size,
+            mtime_secs,
+            mtime_nanos,
+            sha256: entry.hash.clone(),
+        });
+    }
+    let bytes = serde_json::to_vec(&PreparedIndex { files })
+        .map_err(|_| hub_error("could not encode the prepared index"))?;
+    crate::platform::atomic_write(&dest.join(INDEX_FILE), &bytes)
+}
+
+/// Reuse unchanged files from the currently installed `game/` folder by hard-linking (or
+/// copying across filesystems) into `stage`, trusting `.prepared-index.json` when size and mtime
+/// match and hashing otherwise.
+fn resume_from_installed(
+    installed: &Path,
+    stage: &Path,
+    manifest: &Manifest,
+    have: &mut BTreeSet<usize>,
+) -> Result<()> {
+    if !directory_exists(installed)? {
+        return Ok(());
+    }
+    let index = read_prepared_index(installed);
+    let mut stage_ready = directory_exists(stage)?;
+    for (i, entry) in manifest.files.iter().enumerate() {
+        if have.contains(&i) {
+            continue;
+        }
+        let src = installed.join(&entry.path);
+        let metadata = match fs::symlink_metadata(&src) {
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() && m.len() == entry.size => m,
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let hash_matches = match index.get(&entry.path) {
+            Some(cached)
+                if cached.size == metadata.len()
+                    && file_mtime(&metadata) == Some((cached.mtime_secs, cached.mtime_nanos)) =>
+            {
+                cached.sha256 == entry.hash
+            }
+            _ => hash_file(&src)?.1 == entry.hash,
+        };
+        if !hash_matches {
+            continue;
+        }
+        if !stage_ready {
+            make_dir(stage)?;
+            stage_ready = true;
+        }
+        let dst = file_path(stage, &entry.path, true)?;
+        if fs::hard_link(&src, &dst).is_err() {
+            fs::copy(&src, &dst)?;
+        }
+        have.insert(i);
+    }
+    Ok(())
+}
+
 fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
     if cancel() {
         Err(hub_error("prepared transfer cancelled"))
@@ -488,6 +607,7 @@ fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
 struct PullOptions<'a> {
     free_bytes: u64,
     resume: bool,
+    installed: Option<&'a Path>,
     cancel: &'a dyn Fn() -> bool,
 }
 
@@ -498,7 +618,7 @@ fn pull_verified_to_stage(
     target: Os,
     stage_dir: &Path,
     options: &PullOptions<'_>,
-) -> Result<()> {
+) -> Result<Manifest> {
     let layout = layout(target)?;
     let peer = trusted(dirs, device)?;
     let key = pairing_key(&peer)?;
@@ -511,11 +631,16 @@ fn pull_verified_to_stage(
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|_| hub_error("invalid prepared data manifest"))?;
     validate(&manifest, layout)?;
-    let have = if options.resume && directory_exists(stage_dir)? {
+    let mut have = if options.resume && directory_exists(stage_dir)? {
         resume_stage(stage_dir, &manifest)?
     } else {
         BTreeSet::new()
     };
+    if options.resume {
+        if let Some(installed) = options.installed {
+            resume_from_installed(installed, stage_dir, &manifest, &mut have)?;
+        }
+    }
     let needed = manifest
         .files
         .iter()
@@ -567,7 +692,7 @@ fn pull_verified_to_stage(
     if channel.receive(t, &digest, 1)? != [1] {
         return Err(hub_error("hub did not finish the prepared transfer"));
     }
-    Ok(())
+    Ok(manifest)
 }
 
 /// Receive a verified prepared Android tree into `data_root/game`, preserving its siblings
@@ -599,6 +724,7 @@ pub fn pull_prepared(
             &PullOptions {
                 free_bytes: u64::MAX,
                 resume: false,
+                installed: None,
                 cancel: &|| false,
             },
         )?;
@@ -652,7 +778,7 @@ pub fn pull_prepared_desktop(
         let backup = dirs.data.join(".prepared-previous");
         let stage_path = dirs.data.join(".prepared-staging");
         let had_old = recover_install(&dest, &backup, &stage_path, true)?;
-        pull_verified_to_stage(
+        let manifest = pull_verified_to_stage(
             t,
             dirs,
             device,
@@ -661,10 +787,14 @@ pub fn pull_prepared_desktop(
             &PullOptions {
                 free_bytes,
                 resume: true,
+                installed: Some(&dest),
                 cancel,
             },
         )?;
         swap_in(&stage_path, &dest, &backup, had_old)?;
+        // The game is installed and verified; the index only speeds up the next pull, so a
+        // failure to write it must not turn a finished install into a reported error.
+        let _ = write_prepared_index(&dest, &manifest);
         Ok(dest)
     })()
     .map_err(transfer_error)
@@ -710,6 +840,7 @@ pub fn pull_prepared_app_with(
         &PullOptions {
             free_bytes: u64::MAX,
             resume: false,
+            installed: None,
             cancel: &|| false,
         },
     )

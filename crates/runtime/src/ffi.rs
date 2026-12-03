@@ -4,7 +4,50 @@
 //! `acnh_*_set_host` hands it to [`set_log`] and the whole crate logs through [`host_log`].
 
 use std::ffi::{c_char, CStr, CString};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
+
+/// The panic hook writes at most this many backtrace lines, so one report stays one screenful.
+const MAX_BACKTRACE_LINES: usize = 60;
+
+/// Formats the first line of a panic report: the message, where it happened, and the thread.
+pub(crate) fn panic_report(message: &str, location: Option<&str>, thread: &str) -> Vec<String> {
+    let location = location.unwrap_or("<unknown>");
+    vec![format!("panic: {message} at {location} (thread {thread})")]
+}
+
+static PANIC_HOOK: Once = Once::new();
+
+/// Installs the logging panic hook once, before the runtime has other init to do (issue #682).
+///
+/// The hook runs before Rust's "panic in a function that cannot unwind" abort, so its lines are the
+/// only record of where a real panic happened. It logs through [`host_log`], then the backtrace, then
+/// hands the panic to the previous hook so stderr keeps Rust's default output.
+pub(crate) fn install_panic_hook() {
+    PANIC_HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let message = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("<non-string panic>");
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+            let thread = std::thread::current();
+            let thread = thread.name().unwrap_or("<unnamed>");
+            for line in panic_report(message, location.as_deref(), thread) {
+                host_log(&line);
+            }
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            for line in backtrace.to_string().lines().take(MAX_BACKTRACE_LINES) {
+                host_log(line);
+            }
+            previous(info);
+        }));
+    });
+}
 
 /// The player's log callback (`const char*` in, one line out).
 pub(crate) type LogFn = extern "C" fn(*const c_char);
@@ -84,6 +127,22 @@ mod tests {
         host_log("one\0two");
         assert!(SEEN.lock_or_recover().iter().any(|l| l == "one two"));
         assert!(CALLS.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn panic_report_names_the_message_location_and_thread() {
+        assert_eq!(
+            panic_report(
+                "index out of bounds",
+                Some("src/loader/mod.rs:42:7"),
+                "main",
+            ),
+            vec!["panic: index out of bounds at src/loader/mod.rs:42:7 (thread main)".to_string()]
+        );
+        assert_eq!(
+            panic_report("boom", None, "worker"),
+            vec!["panic: boom at <unknown> (thread worker)".to_string()]
+        );
     }
 
     #[test]

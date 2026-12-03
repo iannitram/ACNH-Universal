@@ -86,7 +86,13 @@ endif()
 string(SUBSTRING "${NX_X86_LEVEL}" 1 1 NX_X86_LEVEL_NUMBER)
 set(NX_X86_MARCH "x86-64-${NX_X86_LEVEL}")  # -march (Linux; clang-cl's /clang:-march)
 if(MSVC)
-    add_compile_options(/EHsc)  # /EHsc: the player catches C++ exceptions (nx::LongJmp); clang-cl has them off
+    # /EHs, not /EHsc: the player catches C++ exceptions (nx::LongJmp), and clang-cl has them off. The "c" would let the
+    # compiler assume an extern "C" function never throws, so it may drop the catch around a call such as
+    # acnh_loader_call, which throws the guest's longjmp (issue #682; tests/eh_extern_c_test.cpp).
+    # CMake's own default CMAKE_CXX_FLAGS holds /EHsc for MSVC and clang-cl, and a later /EHs does not cancel it:
+    # it is replaced here (every target below, the player and the tests, takes the flags from this directory).
+    string(REPLACE "/EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    add_compile_options(/EHs)
     if(NX_X86_LEVEL STREQUAL "v3")
         add_compile_options(/arch:AVX2)
     endif()
@@ -136,6 +142,10 @@ endif()
 option(NX_TESTS "Build the standalone unit tests" OFF)
 if(NX_TESTS AND NOT ANDROID)
     enable_testing()
+    # A C++ exception ends in nx::fatal at the edge to Rust, not in an unwind through a Rust frame (issue #682).
+    add_executable(host_guard_test tests/host_guard_test.cpp)
+    target_include_directories(host_guard_test PRIVATE runtime/include runtime/src)
+    add_test(NAME host_guard COMMAND host_guard_test)
     add_executable(gpu_pick_test tests/gpu_pick_test.cpp runtime/src/nvn/nvn_gpu_pick.cpp)
     target_compile_definitions(gpu_pick_test PRIVATE NX_GPU_PICK_STANDALONE)
     target_include_directories(gpu_pick_test PRIVATE runtime/src/nvn)
@@ -149,6 +159,12 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(pad_keys_test tests/pad_keys_test.cpp)
     target_include_directories(pad_keys_test PRIVATE runtime/src runtime/include)
     add_test(NAME pad_keys COMMAND pad_keys_test)
+    if(WIN32)
+        # A LongJmp thrown through an extern "C" function reaches the caller's catch (needs /EHs, set above).
+        add_executable(eh_extern_c_test tests/eh_extern_c_test.cpp tests/eh_extern_c_thrower.cpp)
+        target_include_directories(eh_extern_c_test PRIVATE runtime/include)
+        add_test(NAME eh_extern_c COMMAND eh_extern_c_test)
+    endif()
     add_executable(budget_test tests/budget_test.cpp)
     target_include_directories(budget_test PRIVATE games/acnh)
     add_test(NAME budget COMMAND budget_test)
@@ -246,6 +262,11 @@ if(NX_TESTS AND NOT ANDROID)
         target_compile_options(layout_test PRIVATE -UNDEBUG)
         target_link_libraries(layout_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
         add_test(NAME compact_layout COMMAND layout_test)
+        # A C++ LongJmp (the static build's guest longjmp) crosses a Rust C-unwind frame (issue #682).
+        add_executable(loader_unwind_test tests/loader_unwind_test.cpp)
+        target_include_directories(loader_unwind_test PRIVATE runtime/include "${NX_RUNTIME_INCLUDE}")
+        target_link_libraries(loader_unwind_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
+        add_test(NAME loader_unwind COMMAND loader_unwind_test)
         add_executable(desktop_layout_test tests/desktop_layout_test.cpp)
         target_include_directories(desktop_layout_test PRIVATE runtime/include)
         add_test(NAME desktop_layout COMMAND desktop_layout_test)
@@ -754,12 +775,13 @@ elseif(UNIX)
     # The executable (PIE) loads near 0x55_5555_0000_0000, far above the guest ranges (0x40_0000_0000 and up). The
     # game runs on its own thread with a 64 MiB stack (crates/runtime/src/platform/unix_main.rs).
 else()
-    # Windows: SDL3 (window, input, audio, pickers: platform_sdl_wrapper.cpp) from SDL's VC development package
-    # (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the OS part in platform_win_wrapper.cpp, and the
-    # Vulkan loader of the GPU driver. Vulkan headers: NX_VULKAN_INCLUDE (the setup's Vulkan-Headers) or the LunarG SDK.
+    # Windows: SDL3 (window, input, audio, pickers; the C++ host hooks in platform_win_host.cpp) from SDL's VC
+    # development package (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the rest in Rust (platform/windows.rs,
+    # platform/windows_main.rs), and the Vulkan loader of the GPU driver. Vulkan headers: NX_VULKAN_INCLUDE (the setup's
+    # Vulkan-Headers) or the LunarG SDK.
     find_package(SDL3 REQUIRED CONFIG)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS "${NX_VULKAN_SDK}/Include")
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win_wrapper.cpp runtime/src/platform_sdl_wrapper.cpp
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win_host.cpp
                    runtime/src/app_icon.cpp assets/acnhrecomp.manifest)
     nx_add_windows_rc(${NX_GAME} assets/acnhrecomp.rc)
     # Parsing these again took most of the runtime's compile time. Each file still includes what it uses: the other

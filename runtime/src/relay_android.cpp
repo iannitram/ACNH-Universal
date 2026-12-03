@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <mutex>
 #include <string>
 
@@ -77,24 +78,33 @@ std::string g_data_root;  // the game folder of the last pull, for the log and r
 
 // ---- the calls back from Rust ---------------------------------------------------------------------------------
 
-extern "C" void nx_relay_log(const char* line) {
+extern "C" void nx_relay_log(const char* line) try {
     if (g_data_root.empty()) __android_log_write(ANDROID_LOG_INFO, nx::game::kInfo.id, line);
     else nx::log("%s", line);
+} catch (const std::exception&) {
+    // A C++ exception must not reach the Rust relay (its catch_unwind aborts on a foreign one): it is a failed call.
+    return;
 }
 
 // relay.ask lives in the game folder's config.ini, which the C++ side alone writes (config_save rewrites the file from
 // what it loaded): loaded fresh from the game folder of this pull first, so a key written meanwhile is kept.
-extern "C" bool nx_relay_ask_off() {
+extern "C" bool nx_relay_ask_off() try {
     nx::config_load();
     return nx::config_get("relay.ask", "") == "0";
+} catch (const std::exception&) {
+    // A C++ exception must not reach the Rust relay (its catch_unwind aborts on a foreign one): it is a failed call.
+    return false;
 }
-extern "C" bool nx_relay_remember_not_now() {
+extern "C" bool nx_relay_remember_not_now() try {
     nx::config_load();
     nx::config_set("relay.ask", "0");
     return nx::config_save();
+} catch (const std::exception&) {
+    // A C++ exception must not reach the Rust relay (its catch_unwind aborts on a foreign one): it is a failed call.
+    return false;
 }
 
-extern "C" char* nx_relay_ask(const char* request) {
+extern "C" char* nx_relay_ask(const char* request) try {
     Env e;
     if (!e.env || !g_relay || !g_ask) return nullptr;
     JNIEnv* env = e.env;
@@ -109,11 +119,14 @@ extern "C" char* nx_relay_ask(const char* request) {
     std::string text = str(env, answer);
     env->DeleteLocalRef(answer);
     return strdup(text.c_str());
+} catch (const std::exception&) {
+    // A C++ exception must not reach the Rust relay (its catch_unwind aborts on a foreign one): it is a failed call.
+    return nullptr;
 }
 
 // The answer in save-relay's wire format (SaveRelayResponse.toWire), malloc'ed into *out.
 extern "C" int nx_relay_http(const char* method, const char* url, const char* headers, const uint8_t* body,
-                             size_t body_len, size_t max_response_bytes, uint8_t** out, size_t* out_len) {
+                             size_t body_len, size_t max_response_bytes, uint8_t** out, size_t* out_len) try {
     *out = nullptr;
     *out_len = 0;
     Env e;
@@ -143,6 +156,9 @@ extern "C" int nx_relay_http(const char* method, const char* url, const char* he
                       static_cast<jobject>(jbody)})
         if (o) env->DeleteLocalRef(o);
     return result;
+} catch (const std::exception&) {
+    // A C++ exception must not reach the Rust relay (its catch_unwind aborts on a foreign one): it is a failed call.
+    return 1;
 }
 
 // ---- the natives of io.github.acnhrecomp.Relay ----------------------------------------------------------------

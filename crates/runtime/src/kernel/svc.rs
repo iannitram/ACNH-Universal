@@ -369,7 +369,7 @@ pub(crate) fn svc_wait_synchronization(
 
 // ---- Threads -----------------------------------------------------------------------------------
 
-extern "C" fn thread_main_trampoline(p: *mut c_void) {
+extern "C-unwind" fn thread_main_trampoline(p: *mut c_void) {
     // SAFETY: p came from Arc::into_raw on a KThread when the handle was created, and the handle table holds that strong count until the handle is closed.
     let t = unsafe { Arc::from_raw(p as *const KThread) };
     set_current_thread(Some(Arc::clone(&t)));

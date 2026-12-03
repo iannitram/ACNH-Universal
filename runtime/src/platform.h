@@ -1,6 +1,6 @@
 // What the runtime needs from the host OS. The Linux, macOS and iOS hosts are Rust
 // (crates/runtime/src/platform/unix.rs and unix_main.rs); platform_android_wrapper.cpp and, on Windows,
-// platform_win_wrapper.cpp with platform_sdl_wrapper.cpp implement it.
+// platform_win_host.cpp (with crates/runtime/src/platform/windows.rs and windows_main.rs) implement it.
 #pragma once
 
 #include <cstddef>
@@ -271,6 +271,7 @@ void thermal_frame(uint64_t interval_ns);  // one of the game's frames shown, th
 // role 0: the thread that replays and presents (frame_presented ticks it); 1: the game's main thread.
 void frame_thread_tick(int role);
 void frame_helper_tick();  // a helper thread of the frame, placed with the game main thread (NX_AFFINITY)
+void frame_game_main_thread();  // the game main thread at its start: placed by the presenter (NX_AFFINITY, #676)
 // The host thread id of a role (0 replay+present, 1 game main) as last seen by frame_thread_tick, 0 before (sampler.cpp).
 uint64_t frame_thread_id(int role);
 void frame_presented();  // after each present to the display

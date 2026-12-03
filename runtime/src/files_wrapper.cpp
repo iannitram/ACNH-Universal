@@ -1,5 +1,6 @@
 // Thin C++ wrapper forwarding nn::fs / nn::aoc HLE, mods_fetch, and game_folder
 // helpers to the Rust implementation in files/ffi_core.rs and files/ffi_extra.rs.
+#include "host_guard.h"
 #include "config.h"
 #include "nookkit.h"
 #include "platform.h"
@@ -89,15 +90,15 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhFilesHost host{};
-        host.data_root = host_data_root;
-        host.game_root = host_game_root;
-        host.log = host_log;
-        host.current_thread_id = host_current_thread_id;
-        host.monotonic_ns = host_monotonic_ns;
-        host.trace_enabled = host_trace_enabled;
-        host.discord_presence_file = host_discord_presence_file;
-        host.glyph_override = host_glyph_override;
-        host.read_asset = host_read_asset;
+        host.data_root = nx::guarded<host_data_root>;
+        host.game_root = nx::guarded<host_game_root>;
+        host.log = nx::guarded<host_log>;
+        host.current_thread_id = nx::guarded<host_current_thread_id>;
+        host.monotonic_ns = nx::guarded<host_monotonic_ns>;
+        host.trace_enabled = nx::guarded<host_trace_enabled>;
+        host.discord_presence_file = nx::guarded<host_discord_presence_file>;
+        host.glyph_override = nx::guarded<host_glyph_override>;
+        host.read_asset = nx::guarded<host_read_asset>;
         acnh_files_set_host(&host);
     });
 }
