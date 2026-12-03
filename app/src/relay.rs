@@ -86,11 +86,23 @@ pub fn choose(
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn system() -> SharedRelay {
     opened_each_step(|| match save_relay::platform::PathVars::current() {
-        Ok(vars) => choose(
-            &save_relay::platform::AppDirs::from_vars(&vars),
-            &save_relay::creds::KeyringStore::new(),
-            Arc::new(save_relay::http::UreqTransport::new()),
-        ),
+        Ok(vars) => {
+            let core_vars = acnh_core::platform::Vars {
+                home: vars.home.clone(),
+                data: vars.data.clone(),
+                config: vars.config.clone(),
+            };
+            let core_dirs = acnh_core::platform::AppDirs::for_os(
+                acnh_core::platform::Os::current(),
+                &core_vars,
+            );
+            let creds = acnh_core::relay::system_credentials(&core_dirs);
+            choose(
+                &save_relay::platform::AppDirs::from_vars(&vars),
+                &*creds,
+                Arc::new(save_relay::http::UreqTransport::new()),
+            )
+        }
         Err(error) => Box::new(RelayFailed(Error::Saves(error.to_string()))),
     })
 }

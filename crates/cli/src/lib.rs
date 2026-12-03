@@ -124,7 +124,7 @@ pub fn run_process(args: Vec<String>) -> i32 {
         out: &mut out,
         err: &mut err,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        sync: SyncEnv::real(&creds),
+        sync: SyncEnv::real(&*creds),
     };
     run(args, &mut cx)
 }
