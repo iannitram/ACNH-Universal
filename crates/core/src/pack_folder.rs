@@ -585,6 +585,8 @@ fn env_path(name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Only the Unix-only symlink tests below use it.
+    #[cfg(unix)]
     fn copy(from: &Path, to: &Path) -> Result<()> {
         fs::copy(from, to)?;
         Ok(())
