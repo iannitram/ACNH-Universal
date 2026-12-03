@@ -391,7 +391,7 @@ pub(super) fn game_module(name: &str) -> Option<&'static AcnhModuleInfo> {
     }
 }
 
-pub(super) extern "C" fn hle_nn_main(c: *mut AcnhCpu) {
+pub(super) extern "C-unwind" fn hle_nn_main(c: *mut AcnhCpu) {
     if let Some(sdk) = game_module("sdk") {
         init_module(c, sdk);
     }
@@ -419,7 +419,7 @@ pub(super) extern "C" fn hle_nn_main(c: *mut AcnhCpu) {
     call_internal(c, real);
 }
 
-pub(super) extern "C" fn hle_long_jmp(c: *mut AcnhCpu) {
+pub(super) extern "C-unwind" fn hle_long_jmp(c: *mut AcnhCpu) {
     // SAFETY: `c` is a valid guest CPU context.
     let (buf, val) = unsafe { ((*c).x[0], ((*c).x[1] as u32) as u64) };
     if let Some(cb) = host().game_longjmp {
@@ -428,9 +428,9 @@ pub(super) extern "C" fn hle_long_jmp(c: *mut AcnhCpu) {
     fatal_msg("longjmp handler missing");
 }
 
-pub(super) extern "C" fn hle_rtld_noop(_: *mut AcnhCpu) {}
+pub(super) extern "C-unwind" fn hle_rtld_noop(_: *mut AcnhCpu) {}
 
-pub(super) extern "C" fn hle_process_return(_: *mut AcnhCpu) {
+pub(super) extern "C-unwind" fn hle_process_return(_: *mut AcnhCpu) {
     log_msg("nn::init::Start returned");
     if let Some(cb) = host().exit_process {
         cb(0);

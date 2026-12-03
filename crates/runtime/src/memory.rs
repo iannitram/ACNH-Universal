@@ -188,7 +188,7 @@ fn host_fatal(msg: &str) -> ! {
             f(c.as_ptr());
         }
     }
-    panic!("fatal: {msg}");
+    std::process::abort();
 }
 
 fn host_reserve(addr: u64, size: u64) -> bool {
@@ -391,6 +391,7 @@ pub unsafe extern "C" fn acnh_memory_set_host(host: *const AcnhMemoryHost) {
 /// `bounds` must be null or point to a valid [`AcnhMemoryBounds`].
 #[no_mangle]
 pub unsafe extern "C" fn acnh_memory_init(bounds: *const AcnhMemoryBounds) {
+    crate::ffi::install_panic_hook();
     if bounds.is_null() {
         return;
     }

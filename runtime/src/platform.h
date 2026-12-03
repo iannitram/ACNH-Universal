@@ -1,6 +1,6 @@
 // What the runtime needs from the host OS. The Linux, macOS and iOS hosts are Rust
 // (crates/runtime/src/platform/unix.rs and unix_main.rs); platform_android_wrapper.cpp and, on Windows,
-// platform_win_wrapper.cpp with platform_sdl_wrapper.cpp implement it.
+// platform_win_host.cpp (with crates/runtime/src/platform/windows.rs and windows_main.rs) implement it.
 #pragma once
 
 #include <cstddef>

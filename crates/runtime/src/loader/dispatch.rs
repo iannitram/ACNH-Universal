@@ -40,7 +40,7 @@ pub(super) static CACHE_BASE: AtomicU64 = AtomicU64::new(0);
 pub(super) static CACHE_SPAN: AtomicU64 = AtomicU64::new(0);
 pub(super) static CALL_ANCHOR: AtomicU64 = AtomicU64::new(0);
 
-pub(super) extern "C" fn default_call_anchor(_: *mut AcnhCpu) {}
+pub(super) extern "C-unwind" fn default_call_anchor(_: *mut AcnhCpu) {}
 
 #[inline]
 pub(super) fn cache_slot(rel: u64) -> usize {

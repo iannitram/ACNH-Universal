@@ -3,8 +3,8 @@
 //! `runtime/src/thermal.cpp`, and `runtime/src/perf_hint.cpp`.
 //!
 //! `runtime/src/platform_wrapper.cpp`, `runtime/src/platform_unix_host.cpp` (the Linux, macOS and
-//! iOS shared callbacks) and the other per-OS wrappers (`platform_win_wrapper.cpp`,
-//! `platform_sdl_wrapper.cpp`, `platform_android_wrapper.cpp`,
+//! iOS shared callbacks), `runtime/src/platform_win_host.cpp` (the Windows callbacks) and the
+//! other per-OS wrappers (`platform_android_wrapper.cpp`,
 //! `platform_android_input_wrapper.cpp`, `platform_android_audio_wrapper.cpp`) provide the
 //! OS/SDL3/JNI/NDK host callbacks and forward `nx::plat::*` entry points here. The Linux, macOS
 //! and iPad hosts themselves are Rust (`unix.rs`, `unix_main.rs`, `sdl/`).
@@ -43,6 +43,11 @@ pub mod windows;
     any(target_os = "linux", target_os = "macos", target_os = "ios")
 ))]
 mod unix_main;
+
+/// The Windows player's `main`, crash handler and hardware watchpoints (only in the SDL-host
+/// player build).
+#[cfg(all(acnh_sdl_host, target_os = "windows"))]
+mod windows_main;
 
 use thermal::*;
 
@@ -551,7 +556,7 @@ mod tests {
         assert_eq!(s.ready, 2);
         assert_eq!(s.outcome, 4);
         assert_eq!(s.last_unix, 1_700_000_000);
-        assert_eq!(s.service[0] as u8, b'N');
+        assert_eq!(s.service[0].to_ne_bytes()[0], b'N');
         assert!(s.can_set_up);
 
         // Setup is offered only for StartedOff with Not now remembered.
@@ -562,7 +567,7 @@ mod tests {
         let long = "x".repeat(200);
         let s = save_sync_status_from(true, 0, 0, 0, &long, false);
         assert_eq!(s.service[63], 0);
-        assert_eq!(s.service[62] as u8, b'x');
+        assert_eq!(s.service[62].to_ne_bytes()[0], b'x');
     }
 
     #[test]
