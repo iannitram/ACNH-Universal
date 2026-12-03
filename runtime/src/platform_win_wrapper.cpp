@@ -142,7 +142,8 @@ uint64_t wait_vblank() {
             if (found) {
                 if (output) {
                     output->Release();
-                    display_changed();  // seen here first: what was measured is another monitor's (services/mod.rs)
+                    // seen here first: what was measured is another monitor's (services/fonts_vi.rs)
+                    display_changed();
                     generation = display_generation();
                 }
                 output = found, monitor = m;

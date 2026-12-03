@@ -38,8 +38,8 @@ bool frame_profile_on();
 void cpu_profile_register(const char* name);  // cpu_profile.cpp (NX_CPU_PROFILE; not on Android or Windows)
 void svc_frame_take(uint64_t& total, uint64_t& top_ns, uint32_t& top_imm, uint64_t& top_pc);
 uint64_t display_period_ns();
-uint64_t tick_period_ns();               // the display's measured 60 Hz tick (services/mod.rs)
-void set_present_interval(int interval);  // for vblank_hold (services/mod.rs)
+uint64_t tick_period_ns();               // the display's measured 60 Hz tick (services/fonts_vi.rs)
+void set_present_interval(int interval);  // for vblank_hold (services/fonts_vi.rs)
 void kernel_counters(uint64_t& tick_calls, uint64_t& yield_calls, uint64_t& yield_naps, uint64_t& sleep_calls);  // kernel_wrapper.cpp
 }
 namespace nx::nvn {
@@ -585,7 +585,7 @@ void pace_present(int interval) {
     static uint64_t next = 0;
     if (off || interval <= 0) return;
     if (g_frame < fast_until) interval = 1;
-    // also when paced by vsync: vblank_hold (services/mod.rs) holds each image this long
+    // also when paced by vsync: vblank_hold (services/fonts_vi.rs) holds each image this long
     set_present_interval(interval);
     uint64_t now = plat::monotonic_ns();
     if (present_vsync_paced()) {

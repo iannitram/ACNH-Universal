@@ -259,7 +259,7 @@ void* create_window() {
 void release_window(void*) {}
 // The window is shown from the start here (the launcher's hand-over, NX_WINDOW_RECT, is Windows only).
 void picture_shown() {}
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/mod.rs keeps its timed tick
+uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/fonts_vi.rs keeps its timed tick
 uint64_t display_generation() { return 0; }
 uint64_t window_generation() { return 1; }
 uint64_t window_shown_count() { return g_shown_count; }

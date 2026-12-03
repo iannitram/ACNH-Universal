@@ -764,7 +764,7 @@ void* create_window() {
 void release_window(void* w) { ANativeWindow_release(static_cast<ANativeWindow*>(w)); }
 // The window is shown from the start here (the launcher's hand-over, NX_WINDOW_RECT, is Windows only).
 void picture_shown() { driver_trial_picture(); }
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/mod.rs keeps its timed tick
+uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/fonts_vi.rs keeps its timed tick
 uint64_t display_generation() { return 0; }
 
 uint64_t window_generation() { return g_window_gen; }
@@ -1890,7 +1890,7 @@ extern "C" void android_main(android_app* app) {
     thermal_start();  // platform/thermal.rs: the thermal mode, and the clock caps on a rooted phone (NX_ROOT_CLOCKS=1)
     app->onAppCmd = on_cmd;
     app->onInputEvent = on_input;
-    // NX_SHOW_WHEN_LOCKED=1 (unattended test runs, tools/wonder_phone_course.sh): shown over the lock screen and turning
+    // NX_SHOW_WHEN_LOCKED=1 (unattended test runs): shown over the lock screen and turning
     // the screen on, as an alarm app; the phone itself stays locked.
     uint32_t flags = AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN;
     if (const char* e = getenv("NX_SHOW_WHEN_LOCKED"); e && e[0] == '1')

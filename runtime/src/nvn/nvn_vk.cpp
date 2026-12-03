@@ -35,8 +35,8 @@
 #include <nx/game.h>
 
 namespace nx {
-uint64_t tick_period_ns();  // services/mod.rs: the display's measured 60 Hz tick
-void vblank_hold();  // services/mod.rs: waits for the vblank before the one the image is due at
+uint64_t tick_period_ns();  // services/fonts_vi.rs: the display's measured 60 Hz tick
+void vblank_hold();  // services/fonts_vi.rs: waits for the vblank before the one the image is due at
 }
 
 namespace nx::nvn {
@@ -705,7 +705,7 @@ bool make_swapchain() {
         caps.supportedUsageFlags);
     // VSync (video.vsync, NX_VSYNC; on by default): FIFO. IMMEDIATE tore in full screen on the Mac (MoltenVK turns the
     // Metal layer's display sync off; only a window goes through the compositor, which hid it). Off: the game paces
-    // itself on its vsync event (services/mod.rs, 60 Hz) and a FIFO present also waits for the display's own
+    // itself on its vsync event (services/fonts_vi.rs, 60 Hz) and a FIFO present also waits for the display's own
     // refresh, two clocks drifting against each other (stutter near 60 fps, docs/nvn/DEBUG.md #33):
     // MAILBOX never blocks and shows the newest frame at each refresh, else IMMEDIATE.
     // NX_FIFO=1: FIFO either way (DEBUG.md #62).
@@ -1417,8 +1417,9 @@ void present_image(const int32_t* crop, Record&& record) {
         shown_now = g_picture;
     }
     VkPresentTimeGOOGLE when{uint32_t(display_timing_next(real)), 0};
-    // On the display's vblank its interval asks for (hle_vi.cpp). Not with AMD frame generation: its swapchain paces
-    // the game's frames and its own between them; both holding cost a 60 fps game a third of its frames (40 fps).
+    // On the display's vblank its interval asks for (services/fonts_vi.rs). Not with AMD frame generation: its
+    // swapchain paces the game's frames and its own between them; both holding cost a 60 fps game a third of its
+    // frames (40 fps).
     if (real && !ffx_fg_on()) vblank_hold();
     parts.mark(3);
     if (handed) {

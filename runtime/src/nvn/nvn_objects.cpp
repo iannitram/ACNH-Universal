@@ -767,7 +767,7 @@ void textures_written(uint64_t addr, uint64_t size) {
     }
 }
 
-// The texture whose storage starts at guest memory `addr` and has a GPU image (the camera's photo, services/mod.rs);
+// The texture whose storage starts at guest memory `addr` and has a GPU image (the camera's photo, services/am_set.rs);
 // 0 when there is none.
 uint64_t texture_at_memory(uint64_t addr) {
     using namespace nx::nvn;

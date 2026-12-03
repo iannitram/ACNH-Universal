@@ -123,7 +123,7 @@ void* create_window() {
         int w = 1280, h = 720;
         std::string r = setting("resolution");
         if (!r.empty()) std::sscanf(r.c_str(), "%dx%d", &w, &h);
-        // NX_WINDOW_RECT=x,y,w,h[,max]: the launcher's window, which this one replaces in place (recipe.rs).
+        // NX_WINDOW_RECT=x,y,w,h[,max]: the launcher's window, which this one replaces in place.
         int x = int(SDL_WINDOWPOS_CENTERED), y = int(SDL_WINDOWPOS_CENTERED);
         bool maximized = false;
         g_held_back = false;
@@ -356,7 +356,7 @@ static void sample_input() {
     sample_gamepads(opt, p);
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
-    // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
+    // The keys also go to the game as a USB keyboard (input/). While its text entry takes them, they type and
     // only the arrows, Enter and Backspace stay on the pad (cursor, confirm, delete); otherwise they drive the pad, a
     // button with a key that types only once it cannot be a first letter typed there (pad_keys.h).
     uint8_t usb[32] = {};
