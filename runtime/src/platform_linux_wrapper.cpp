@@ -1,9 +1,9 @@
 // Linux host (x86-64): memory (mmap at fixed addresses), pthreads, an SDL3 window with an SDL-made Vulkan surface
 // (X11 or Wayland, whichever SDL picked), SDL3 gamepad + keyboard, SDL3 audio, a signal crash handler and main.
 //
-// Same shape as platform_mac.cpp: main() starts the game (nx::boot) on its own thread and then runs the SDL event
-// loop. Anything that touches the window (creating it, its Vulkan surface) is done on the main thread; the game's
-// threads ask for it and wait. Input is sampled on the main thread into a snapshot read_pad() copies.
+// Same shape as platform_mac_wrapper.cpp: main() starts the game (nx::boot) on its own thread and then runs the
+// SDL event loop. Anything that touches the window (creating it, its Vulkan surface) is done on the main thread;
+// the game's threads ask for it and wait. Input is sampled on the main thread into a snapshot read_pad() copies.
 //
 // Data: NX_DATA_ROOT or games/<game>'s pc_data_root ("private/<game>"): analysis/{main,sdk}.bin, extract/romfs, user/.
 // Settings: NX_<KEY> environment variables, as on Windows and macOS.
@@ -67,7 +67,7 @@ void boot();
 
 namespace nx {
 void olsc_backup_on_exit();  // hle_olsc.cpp
-void game_clock_save();     // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();     // time.rs: a faster clock's gained time into config.ini
 }
 
 namespace nx::plat {
@@ -230,7 +230,7 @@ std::string device_locale() { return ""; }
 // The window, its Vulkan surface and the event loop live in Rust (crates/runtime/src/platform/sdl). The host keeps
 // only what its vblank tick needs.
 
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
+uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/fonts_vi.rs keeps its timed tick
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
@@ -290,7 +290,7 @@ const InputOptions& input_options() {
 
 SDL_Gamepad* g_gamepad = nullptr;  // player 1's controller: the settings screen's name and icons, and rumble
 
-// ---- several controllers, one per player (hle_hid.cpp reads players 2.. through read_player_pad) ---------------
+// ---- several controllers, one per player (input/ reads players 2.. through read_player_pad) ---------------
 
 namespace {
 SDL_Gamepad* g_pads[kMaxPlayers] = {};  // the controller that holds each player
@@ -402,7 +402,7 @@ void sample_input() {
     PadState& p = players[0];  // player 1: its controller, the keyboard and the settings screen
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
-    // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
+    // The keys also go to the game as a USB keyboard (input/). While its text entry takes them, they type and
     // only the arrows, Enter and Backspace stay on the pad (cursor, confirm, delete); otherwise they drive the pad, a
     // button with a key that types only once it cannot be a first letter typed there (pad_keys.h).
     uint8_t usb[32] = {};
@@ -629,7 +629,7 @@ void audio_pause(bool paused) {
 namespace {
 
 void crash_handler(int sig, siginfo_t* info, void* uc) {
-    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
+    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // memory.rs
     const auto& m = static_cast<ucontext_t*>(uc)->uc_mcontext;
     Dl_info d{};
     uint64_t pc = uint64_t(m.gregs[REG_RIP]);
@@ -687,7 +687,7 @@ int main(int argc, char** argv) {
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
 
 #ifdef NX_GAME_DYNAMIC
-    if (!nx::plat::load_game_or_explain()) return 1;  // game_folder.cpp
+    if (!nx::plat::load_game_or_explain()) return 1;  // files_wrapper.cpp
 #endif
 
     // The game on its own thread, with a big stack (recompiled calls nest deeply); the main thread keeps the event

@@ -243,6 +243,24 @@ jobs:
           # the archive uses a 2 GiB zstd window: bsdtar refuses it, zstd --long=31 reads it
           zstd -dc --long=31 "$T/llvm.tar.zst" | tar -x -C "$T/llvm" --strip-components=1
           cygpath -w "$T/llvm/bin" >> "$GITHUB_PATH"
+      - name: "Verify clang-cl compiles .c as C on both D: and C:"
+        run: |
+          # On ReFS (D: on GitHub Windows runners), a hard-linked clang-cl.exe can see its target's
+          # name and compile .c files as C++. Extract to C: as well and fail loudly if either does.
+          T=$(cygpath -u "$RUNNER_TEMP")
+          C_LLVM=$(cygpath -u "$USERPROFILE")/llvm-c-check
+          trap 'rm -rf "$C_LLVM"' EXIT
+          mkdir -p "$C_LLVM"
+          zstd -dc --long=31 "$T/llvm.tar.zst" | tar -x -C "$C_LLVM" --strip-components=1
+          cat > "$T/check_c.c" <<'EOF'
+          #ifdef __cplusplus
+          #error "clang-cl compiled a .c file as C++"
+          #endif
+          int f(void) { int class = 0; return class; }
+          EOF
+          "$T/llvm/bin/clang-cl.exe" -nologo -c "$(cygpath -w "$T/check_c.c")" -Fo"$(cygpath -w "$T/check_c_d.obj")"
+          "$C_LLVM/bin/clang-cl.exe" -nologo -c "$(cygpath -w "$T/check_c.c")" -Fo"$(cygpath -w "$T/check_c_c.obj")"
+          rm -f "$T/check_c.c" "$T/check_c_d.obj" "$T/check_c_c.obj"
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64

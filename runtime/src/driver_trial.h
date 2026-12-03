@@ -1,5 +1,5 @@
 // Android: a GPU driver that ends the game before it shows anything can't be changed back in the settings screen. A
-// driver is on trial until the game has run for a while with it (platform_android.cpp); one that ended the game
+// driver is on trial until the game has run for a while with it (platform_android_wrapper.cpp); one that ended the game
 // kStarts times in a row before that is replaced by the last that worked, else by "auto".
 //
 // The state is a small text file: the last driver that worked, the one on trial, its starts so far, and 1 until the

@@ -1,4 +1,4 @@
-// nn::time's calendar structures, which the SDK functions (hle_time.cpp) and time:u (svc_time.cpp) both fill
+// nn::time's calendar structures, which the SDK functions (time.rs) and time:u (time.rs) both fill
 #pragma once
 
 #include <cstdint>

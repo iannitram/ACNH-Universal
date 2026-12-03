@@ -1,4 +1,4 @@
-// The display's vblanks as ticks of 60 Hz (hle_vi.cpp). No OS calls here: tests/pacing_test.cpp.
+// The display's vblanks as ticks of 60 Hz (services/fonts_vi.rs). No OS calls here: tests/pacing_test.cpp.
 #pragma once
 #include <algorithm>
 #include <cmath>

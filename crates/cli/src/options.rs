@@ -63,6 +63,12 @@ pub(crate) const VALUE_FLAGS: &[&str] = &[
     "--install",
     "--package",
     "--sizes",
+    "--part",
+    "--day",
+    "--place",
+    "--result",
+    "--fps",
+    "--note",
 ];
 pub(crate) const BOOL_FLAGS: &[&str] = &["--anyway", "--pair", "--with-prepared", "--android"];
 

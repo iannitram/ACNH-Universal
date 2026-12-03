@@ -48,7 +48,7 @@
 
 namespace nx {
 void olsc_backup_on_exit();  // hle_olsc.cpp
-void game_clock_save();     // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();     // time.rs: a faster clock's gained time into config.ini
 }
 
 namespace nx::plat {
@@ -129,7 +129,8 @@ const InputOptions& input_options() {
     if (uint64_t g = nx::config_generation(); g != gen) {
         gen = g;
         // "auto" (the default): confirm on the bottom face button unless the pad is Nintendo's own (controller_kind);
-        // see platform_android_input.cpp's xbox_layout. Resolved where the buttons are read (the pad can change).
+        // see platform_android_input_wrapper.cpp's xbox_layout.
+        // Resolved where the buttons are read (the pad can change).
         const std::string layout = nx::config_get("input.layout", "auto");
         o.layout_auto = layout != "xbox" && layout != "console";
         o.xbox_layout = layout == "xbox";
@@ -264,7 +265,7 @@ void sample_input() {
     sample_gamepads(opt, p);
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
-    // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
+    // The keys also go to the game as a USB keyboard (input/). While its text entry takes them, they type and
     // only the arrows, Enter and Backspace stay on the pad (cursor, confirm, delete); otherwise they drive the pad, a
     // button with a key that types only once it cannot be a first letter typed there (pad_keys.h).
     uint8_t usb[32] = {};

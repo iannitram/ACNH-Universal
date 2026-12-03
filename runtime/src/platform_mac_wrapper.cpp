@@ -92,7 +92,7 @@ void cpu_profile_register(const char* name);  // cpu_profile.cpp
 
 namespace nx {
 void olsc_backup_on_exit();  // hle_olsc.cpp
-void game_clock_save();     // game_clock.cpp: a faster clock's gained time into config.ini
+void game_clock_save();     // time.rs: a faster clock's gained time into config.ini
 }
 
 namespace nx::plat {
@@ -289,7 +289,7 @@ std::string device_locale() { return ""; }
 // The window, its Metal layer, the Vulkan surface and the event loop live in Rust
 // (crates/runtime/src/platform/sdl). The host keeps only what its vblank tick needs.
 
-uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: hle_vi.cpp keeps its timed tick
+uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: services/fonts_vi.rs keeps its timed tick
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
@@ -390,7 +390,7 @@ static void cache_pad_info(SDL_Gamepad* pad) {
     g_pad_info_set = true;
 }
 
-// ---- several controllers, one per player (hle_hid.cpp reads players 2.. through read_player_pad) ---------------
+// ---- several controllers, one per player (input/ reads players 2.. through read_player_pad) ---------------
 
 namespace {
 SDL_Gamepad* g_pads[kMaxPlayers] = {};  // the controller that holds each player
@@ -529,7 +529,7 @@ static void sample_input() {
     PadState& p = players[0];  // player 1: its controller, the keyboard and the settings screen
     // Keyboard: the bindings from config.ini (defaults laid out for ACNH: WASD left stick, IJKL camera, arrows
     // D-pad, Space A, Shift B, X X, F Y, Q/E L/R, Z/C ZL/ZR, Enter +, Esc -).
-    // The keys also go to the game as a USB keyboard (hle_hid.cpp). While its text entry takes them, they type and
+    // The keys also go to the game as a USB keyboard (input/). While its text entry takes them, they type and
     // only the arrows, Enter and Backspace stay on the pad (cursor, confirm, delete); otherwise they drive the pad, a
     // button with a key that types only once it cannot be a first letter typed there (pad_keys.h).
     uint8_t usb[32] = {};
@@ -975,7 +975,7 @@ extern "C" void acnh_platform_host_touch_clear() { touch_input_clear(); }
 namespace {
 
 void crash_handler(int sig, siginfo_t* info, void* uc) {
-    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // write_watch.cpp
+    if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // memory.rs
     const auto* m = static_cast<ucontext_t*>(uc)->uc_mcontext;
     Dl_info d{};
     uint64_t pc = m->__ss.__pc;
@@ -1094,7 +1094,7 @@ int main(int argc, char** argv) {
 
     nx::plat::start_memory_guard();  // before anything can grow: a leak must never freeze the machine
 #ifdef NX_GAME_DYNAMIC
-    if (!nx::plat::load_game_or_explain()) return 1;  // game_folder.cpp
+    if (!nx::plat::load_game_or_explain()) return 1;  // files_wrapper.cpp
 #endif
     thread_cpu_watch();              // NX_THREAD_CPU
 

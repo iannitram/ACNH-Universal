@@ -12,6 +12,7 @@
 //! acnh-universal fleet
 //! acnh-universal cloud-upload --os <os> --install <folder> --prepared <folder> --build-id <id> --abi <abi>
 //! acnh-universal manifest --out <game folder> --build-id <id> --abi <abi>
+//! acnh-universal playlog --part <a|b|c|d> --day <n> --place <text> --result ok|fail [--fps <n>] [--note <text>] [--out <file>]
 //! acnh-universal help | --help
 //! ```
 //!
@@ -37,6 +38,7 @@ mod dev;
 mod hub;
 mod plain;
 mod play;
+mod playlog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod sync;
 
@@ -56,6 +58,7 @@ use self::hub::{hub_command, parse_hub, HubOptions};
 use self::options::{parse_sync, Common, SyncOptions};
 use self::plain::{fleet_command, parse_other, parse_plain, steam_add, PlainOptions};
 use self::play::{parse_play, play, PlayOptions};
+use self::playlog::{parse_playlog, playlog_command, PlaylogOptions};
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::sync::SyncEnv;
@@ -67,8 +70,9 @@ pub(crate) use self::options::Options;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use self::play::{print_card, report_sync, Guard, Stop};
 
-pub(crate) const USAGE: &str = "usage: acnh-universal check|build|play|sync|steam-add|hub|fleet|cloud-upload|manifest\n\
+pub(crate) const USAGE: &str = "usage: acnh-universal check|build|play|sync|steam-add|hub|fleet|cloud-upload|manifest|playlog\n\
 play [--profile <id>] [--keep relay|here] [--anyway]\n\
+playlog --part <a|b|c|d> --day <n> --place <text> --result ok|fail [--fps <n>] [--note <text>] [--out <file>]\n\
 sync setup --server <url> --user <name> [--device <name>] (app password on standard input)\n\
 sync sign-in gdrive|dropbox | sync status | sync off | sync push [--keep relay|here]\n\
 cloud-upload --os linux --install <folder> --prepared <folder> --build-id <id> --abi <abi>\n\
@@ -175,6 +179,7 @@ pub fn run(args: Vec<String>, cx: &mut Context<'_>) -> i32 {
         Command::Fleet(options) => outcome(fleet_command(&options), &options, cx),
         Command::Dev(options) => outcome(dev_command(&options), &options, cx),
         Command::Manifest(options) => outcome(manifest_command(&options, cx), &options, cx),
+        Command::Playlog(options) => outcome(playlog_command(&options, cx), &options, cx),
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         Command::CloudUpload(options) => outcome(cloud_upload(&options, cx), &options, cx),
         Command::Unknown(_) => {
@@ -228,6 +233,7 @@ enum Command {
     Fleet(PlainOptions),
     Dev(DevOptions),
     Manifest(ManifestOptions),
+    Playlog(PlaylogOptions),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     CloudUpload(CloudUploadOptions),
     Unknown(PlainOptions),
@@ -245,6 +251,7 @@ impl Command {
             Command::Fleet(o) => o.help,
             Command::Dev(o) => o.help,
             Command::Manifest(o) => o.help,
+            Command::Playlog(o) => o.help,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Command::CloudUpload(o) => o.help,
             Command::Unknown(o) => o.help,
@@ -268,6 +275,7 @@ fn dispatch(command: &str, args: &[String]) -> std::result::Result<Command, Stri
         "fleet" => Command::Fleet(parse_plain(command, args)?),
         "dev" => Command::Dev(parse_dev(command, args)?),
         "manifest" => Command::Manifest(parse_manifest(command, args)?),
+        "playlog" => Command::Playlog(parse_playlog(command, args)?),
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         "cloud-upload" => Command::CloudUpload(parse_cloud_upload(command, args)?),
         _ => Command::Unknown(parse_other(command, args)?),
@@ -549,6 +557,8 @@ mod tests {
             (&["fleet", "--pair"], "fleet", "--pair"),
             (&["dev", "--pair"], "dev", "--pair"),
             (&["manifest", "--pair"], "manifest", "--pair"),
+            (&["playlog", "--game", "game"], "playlog", "--game"),
+            (&["check", "--part", "a"], "check", "--part"),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             (&["cloud-upload", "--pair"], "cloud-upload", "--pair"),
         ];

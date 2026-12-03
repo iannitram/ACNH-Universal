@@ -78,7 +78,7 @@ pub struct AcnhMemoryHost {
     pub memguard_ios_available_bytes: Option<extern "C" fn() -> u64>,
     pub memguard_terminate: Option<extern "C" fn(code: i32)>,
     pub memguard_stderr: Option<extern "C" fn(msg: *const c_char)>,
-    /// Android (platform_android.cpp): this start says nothing about the GPU driver (upstream 04ad48b).
+    /// Android (platform_android_wrapper.cpp): this start says nothing about the GPU driver (upstream 04ad48b).
     pub memguard_driver_trial_left: Option<extern "C" fn()>,
 }
 

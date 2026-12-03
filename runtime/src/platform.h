@@ -1,5 +1,5 @@
-// What the runtime needs from the host OS. platform_mac.cpp, platform_linux.cpp, platform_android.cpp and, on Windows,
-// platform_win.cpp with platform_sdl.cpp implement it.
+// What the runtime needs from the host OS. platform_mac_wrapper.cpp, platform_linux_wrapper.cpp,
+// platform_android_wrapper.cpp and, on Windows, platform_win_wrapper.cpp with platform_sdl_wrapper.cpp implement it.
 #pragma once
 
 #include <cstddef>
@@ -25,7 +25,7 @@
 
 namespace nx {
 struct ModuleInfo;
-void log_flush();  // loader.cpp: the lines queued for the log file, written now
+void log_flush();  // loader/: the lines queued for the log file, written now
 }  // namespace nx
 
 struct SDL_Window;
@@ -35,13 +35,14 @@ namespace nx::plat {
 void set_window_icon(SDL_Window* window);  // app_icon.cpp (computers)
 
 #ifdef NX_GAME_DYNAMIC
-// ---- the game's code from the game folder (game_folder.cpp on desktop, platform_android.cpp on Android) ----
+// ---- the game's code from the game folder (files_wrapper.cpp on desktop,
+//      platform_android_wrapper.cpp on Android) ----
 const nx::ModuleInfo* game_module(const char* name);
 [[noreturn]] void game_longjmp(uint64_t buf, uint64_t val);
 #ifndef __ANDROID__
 std::string load_game(const std::string& folder);  // "" when loaded, else why not
 bool load_game_or_explain();  // the game root's (NX_GAME_ROOT, else the data root); false after showing why it is not playable
-void game_set_variant(bool on, uint64_t lo, uint64_t hi);  // Windows: the game DLL's 60 FPS switch (game_abi.cpp)
+void game_set_variant(bool on, uint64_t lo, uint64_t hi);  // Windows: the game DLL's 60 FPS switch (loader/)
 #endif
 #endif
 
@@ -164,7 +165,7 @@ bool https_request(const std::string& method, const std::string& url,
                    const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
                    int& status, std::string& out, std::string& error);
 #endif
-// thermal.cpp: the share of the asked rows the GPU keeps up with now (dynamic resolution; 1 elsewhere).
+// platform/thermal.rs: the share of the asked rows the GPU keeps up with now (dynamic resolution; 1 elsewhere).
 float dynamic_render_scale();
 // The settings' defaults that differ on phones: there the 3D picture's rows follow the GPU ("auto", above) and FSR
 // brings it to the screen's size.
@@ -198,12 +199,12 @@ struct PadState {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
-// Players 2.. (index 1..kMaxPlayers-1): one more controller each (platform_mac.cpp, platform_linux.cpp). false
-// while that player has none, and on hosts that only drive player 1.
+// Players 2.. (index 1..kMaxPlayers-1): one more controller each (platform_mac_wrapper.cpp,
+// platform_linux_wrapper.cpp). false while that player has none, and on hosts that only drive player 1.
 constexpr int kMaxPlayers = 4;
 bool read_player_pad(int index, PadState& p);
 void rumble(float low_freq, float high_freq, uint32_t duration_ms);
-// The mouse as the console's touch screen (hle_hid.cpp): the left button held at (u, v), across the window (0..1).
+// The mouse as the console's touch screen (input/): the left button held at (u, v), across the window (0..1).
 // The picture's place in the window comes from the present step (set_picture_box: x, y, w, h in 0..1), so a click
 // on the bars touches nothing.
 void set_mouse_touch(bool down, float u, float v);
@@ -222,7 +223,7 @@ void finger_cancel();  // it was no touch (the system took the gesture): the gam
 void finger_tap(float u, float v);
 void fingers_clear();  // the touch down is cancelled, and what the game has not seen yet is dropped
 void set_picture_box(float x, float y, float w, float h);
-// The PC keyboard as the console's USB keyboard (hle_hid.cpp): the held keys as USB HID usage ids (SDL's scancodes
+// The PC keyboard as the console's USB keyboard (input/): the held keys as USB HID usage ids (SDL's scancodes
 // are the same numbers) and KeyboardModifier bits. The game's text entry reads them; keyboard_typing() says it is
 // doing so now (it turned a key into a character lately), and while it is the keys stop driving the pad.
 void set_keyboard(uint64_t modifiers, const uint8_t keys[32]);
@@ -233,20 +234,20 @@ void keyboard_text_entry(bool open);
 bool keyboard_state_known();
 // Keys that type a character (letters, digits, space, punctuation): the ones whose press tells typing from playing.
 inline bool key_types(int usage) { return (usage >= 4 && usage <= 39) || (usage >= 44 && usage <= 56); }
-// Touch controls to draw over the picture (touch_layout.cpp): circles at x, y (0..1
+// Touch controls to draw over the picture (input/): circles at x, y (0..1
 // across the landscape screen), radius r (a fraction of its height), opacity alpha. 0 where nothing is drawn.
 struct OverlayShape {
     float x, y, r, alpha;
     uint32_t label = 0;  // its letters for present.frag: (first + 1) | (second + 1) << 8 into "ABXYRLZ+-"; 0: none
 };
 size_t touch_overlay(OverlayShape* out, size_t max);
-// Performance hints (perf_hint.cpp; Android ADPF, nothing elsewhere): the calling thread takes part in making frames;
-// a frame's work took `ns`.
+// Performance hints (platform/perf_hint.rs; Android ADPF, nothing elsewhere): the calling thread takes
+// part in making frames; a frame's work took `ns`.
 void perf_hint_thread();
 void perf_hint_frame(int64_t ns);
-void gpu_turbo();  // NX_GPU_TURBO=1: the Adreno GPU at its highest clock (perf_hint.cpp; Android)
-// Thermal governor (thermal.cpp; Android, nothing elsewhere): video.thermal / NX_THERMAL, and with NX_ROOT_CLOCKS=1 the
-// GPU and big-core clock caps (a rooted phone).
+void gpu_turbo();  // NX_GPU_TURBO=1: the Adreno GPU at its highest clock (platform/perf_hint.rs; Android)
+// Thermal governor (platform/thermal.rs; Android, nothing elsewhere): video.thermal / NX_THERMAL,
+// and with NX_ROOT_CLOCKS=1 the GPU and big-core clock caps (a rooted phone).
 void thermal_start();             // after config_apply
 void thermal_pause(bool paused);  // the app in the background: the system's caps put back until it returns
 int thermal_mode();               // 0 performance, 1 balanced, 2 cool
@@ -268,7 +269,7 @@ void frame_presented();  // after each present to the display
 uint64_t game_frames();  // the game's frames presented so far (not the repeats or generated ones): the FPS counter
 // Linux: asks power-profiles-daemon for its performance profile for as long as this process lives (frame_stats.cpp).
 void request_performance_profile();
-// Write watches (write_watch.cpp; page protection, POSIX): add fails when unsupported or full; take re-arms and
+// Write watches (memory.rs; page protection, POSIX): add fails when unsupported or full; take re-arms and
 // says whether the range was written since the last take; the crash handler calls fault first (true: handled).
 bool write_watch_add(uint64_t addr, uint64_t size);
 void write_watch_remove(uint64_t addr);
@@ -301,12 +302,12 @@ inline bool debug_files() {
 }
 // Ends the process when its memory footprint passes NX_MEM_LIMIT_GB (default: each system's own); logs it every 30 s (macOS).
 void start_memory_guard();
-// How much of [from, to) (monotonic ns) the memory guard spent reading (memguard_android.cpp; 0 elsewhere).
+// How much of [from, to) (monotonic ns) the memory guard spent reading (memory.rs; 0 elsewhere).
 uint64_t memguard_overlap_ns(uint64_t from, uint64_t to);
 // The calling thread's CPU time, page faults (major, minor) and context switches (voluntary, involuntary)
 // (frame_stats.cpp; Linux and Android, zeros elsewhere).
 void thread_counters(uint64_t& cpu_ns, long faults[2], long switches[2]);
-void input_script(PadState& p);  // NX_INPUT_SCRIPT presses (input_script.cpp), for unattended runs
+void input_script(PadState& p);  // NX_INPUT_SCRIPT presses (input/script_touch.rs), for unattended runs
 
 // ---- for the settings screen (ui/settings.cpp) ----
 void set_fullscreen(bool on);                  // live
@@ -327,7 +328,7 @@ bool pick_result(uint32_t id, std::string& path);  // true when it is over ("" =
 // Settings > Video > GPU driver: a driver file picked and copied into <game folder>/drivers/; answer via pick_result
 // ("ok:<file>", "error:<why>", "" = cancelled).
 uint32_t import_gpu_driver();
-// Local Play (hle_ldn.cpp): Wi-Fi's multicast lock held while a session is open, so the phone gets the searches'
+// Local Play (services/ldn.rs): Wi-Fi's multicast lock held while a session is open, so the phone gets the searches'
 // broadcasts (many drop them otherwise), and released after.
 void wifi_multicast(bool on);
 #endif

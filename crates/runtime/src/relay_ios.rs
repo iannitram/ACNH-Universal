@@ -489,7 +489,7 @@ impl BackgroundTask {
 // ---- the C exports ---------------------------------------------------------------------------
 
 extern "C" {
-    /// `runtime/src/platform_mac.cpp`: one line into the player's log (`nx::log`).
+    /// `runtime/src/platform_mac_wrapper.cpp`: one line into the player's log (`nx::log`).
     fn nx_relay_log(line: *const c_char);
 }
 
@@ -501,9 +501,9 @@ fn log(line: &str) {
 }
 
 extern "C" {
-    /// `runtime/src/platform_mac.cpp`: `relay.ask` is `0` in the player's settings.
+    /// `runtime/src/platform_mac_wrapper.cpp`: `relay.ask` is `0` in the player's settings.
     fn nx_relay_ask_off() -> bool;
-    /// `runtime/src/platform_mac.cpp`: `config_set("relay.ask", "0")` and `config_save()`.
+    /// `runtime/src/platform_mac_wrapper.cpp`: `config_set("relay.ask", "0")` and `config_save()`.
     fn nx_relay_remember_not_now() -> bool;
 }
 

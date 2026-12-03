@@ -117,7 +117,7 @@ pub(crate) fn record_input(runner: &mut InputScriptRunner, p: &AcnhPadState, t: 
     }
 }
 
-// ---- Touch layout (touch_layout.cpp) ----
+// ---- Touch layout ----
 
 pub(crate) const K_ACNH_ASPECT: f32 = 16.0 / 9.0;
 pub(crate) const K_ACNH_COUNT: usize = 16;

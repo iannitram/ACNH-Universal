@@ -1,4 +1,4 @@
-// A path the game gives, inside the folder of its mount (hle_fs.cpp resolve).
+// A path the game gives, inside the folder of its mount (files/mod.rs resolve).
 #pragma once
 
 #include <string>

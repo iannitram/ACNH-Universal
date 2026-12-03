@@ -10,7 +10,7 @@
 
 namespace nx {
 
-// The enabled mods' romfs folders, the first listed (the one that wins) first (hle_fs.cpp).
+// The enabled mods' romfs folders, the first listed (the one that wins) first (files/mod.rs).
 std::vector<std::string> romfs_mod_roots();
 
 // Reads the patches of every enabled mod and serves the files they change, patched, as virtual files (with the

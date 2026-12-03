@@ -1,7 +1,7 @@
 // Discord Rich Presence: "Playing <application name>", the time since the game started, what the player is doing
 // ("Day dreaming of <island>" at the title screen, "Living life on <island>", "Visiting <island>" in local play,
 // "Dreaming" in the Dream Suite), where (from the room and island models and the title music the game loads:
-// discord_presence_file, called by hle_fs.cpp), and the season and time of day from the host clock (the island's
+// discord_presence_file, called by files/mod.rs), and the season and time of day from the host clock (the island's
 // clock). It talks to the Discord client over its local IPC: \\.\pipe\discord-ipc-N on Windows; elsewhere, a Unix
 // socket discord-ipc-N in $XDG_RUNTIME_DIR, then in the Flatpak (Discord, Canary, Vesktop) and Snap folders there;
 // without it, in $TMPDIR or /tmp. A frame is {u32 opcode, u32 length} and JSON.
@@ -323,7 +323,7 @@ std::atomic<bool> g_on{false};
 
 }  // namespace
 
-// A file the game opened (hle_fs.cpp): a room or island model sets the place; the title music the title screen, the
+// A file the game opened (files/mod.rs): a room or island model sets the place; the title music the title screen, the
 // island's music (BGM_24Hour, BGM_Field) the end of it. The title's layouts and stages are all loaded at boot: no use.
 void discord_presence_file(const std::string& guest_path) {
     if (!g_on.load(std::memory_order_relaxed)) return;

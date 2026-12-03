@@ -97,7 +97,7 @@ pub(crate) fn first_line(s: &str) -> String {
         .to_string()
 }
 
-/// Copies bundled SpeedFix parameters into `<data_root>/mods` when opted in (`mod_fetch.cpp`).
+/// Copies bundled SpeedFix parameters into `<data_root>/mods` when opted in.
 #[no_mangle]
 pub extern "C" fn acnh_files_mods_fetch() {
     if let Ok(e) = std::env::var("NX_MOD_FETCH") {
@@ -304,6 +304,7 @@ mod mod_roots_tests {
 
     #[test]
     fn no_mods_listed_gives_no_roots() {
+        let _g = crate::test_lock::lock();
         if std::env::var_os("NX_MODS").is_some() {
             return; // the environment chose mods: not this test's case
         }
@@ -314,6 +315,7 @@ mod mod_roots_tests {
 
     #[test]
     fn roots_are_the_installed_mods_in_order() {
+        let _g = crate::test_lock::lock();
         let tmp = std::env::temp_dir().join(format!("acnh-mod-roots-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         for name in ["zeta", "alpha"] {

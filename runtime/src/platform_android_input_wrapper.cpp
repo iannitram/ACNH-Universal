@@ -2,7 +2,7 @@
 // Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
-//   <files>/analysis/{main,sdk}.bin   module images (tools/nso2bin.py)
+//   <files>/analysis/{main,sdk}.bin   module images (nso2bin.rs)
 //   <files>/extract/romfs/...         the RomFS
 //   <files>/user/...                  saves
 //   <files>/config.txt                optional: resolution=WxH
@@ -51,11 +51,11 @@
 #include "touch_layout.h"
 #include "ui/ui.h"
 
-// Android input: game controllers and touch (split from platform_android.cpp).
+// Android input: game controllers and touch (split from platform_android_wrapper.cpp).
 namespace nx::plat {
 
 // ---- input: game controllers + touch --------------------------------------------------------------------------
-// Touch, a drawn layout (touch_layout.cpp): its buttons and right stick first; then the left half is the virtual stick
+// Touch, a drawn layout (input/): its buttons and right stick first; then the left half is the virtual stick
 // (relative to where the finger went down), and the rest the game's own touch screen (ACNH), which a tap on the stick's
 // half reaches too. Without a drawn layout: left half = virtual stick; right half = four buttons in a diamond around
 // the thumb (Y attack up-left, X special up-right, B dash down-left, A interact down-right), top corners L / R, top
@@ -79,7 +79,7 @@ struct Touch {
 std::vector<Touch> g_touches;
 float g_w = 1, g_h = 1;
 bool g_gamepad = false;  // the last input came from a controller: the drawn touch controls hide
-bool g_pad_connected = false;  // a controller is connected (platform_android.cpp polls the system's input devices)
+bool g_pad_connected = false;  // a controller is connected (platform_android_wrapper.cpp polls the input devices)
 std::string g_pad_name, g_pad_kind;  // the first one's (controller_name, controller_kind)
 std::atomic<uint64_t> g_ui_taps{0};     // ui_taps
 std::atomic<bool> g_ui_finger{false};  // ui_finger_down
@@ -90,11 +90,12 @@ uint64_t run_button() {
     return run;
 }
 
-// Settings > Controls > Confirm / cancel buttons (input.layout), as on the other hosts (platform_sdl.cpp): "console"
-// keeps the game's A on the right face button, "xbox" puts it on the bottom one, "auto" (the default) chooses by
-// the controller in hand: the right one on Nintendo's own pads, the bottom one on every other (Xbox, PlayStation, a
-// Razer Kishi: their bottom button is the one labelled A or cross). With "console" as the default, an Xbox-labelled
-// pad's A was the game's B: it went through dialogue (A or B) but chose nothing in a menu (A only).
+// Settings > Controls > Confirm / cancel buttons (input.layout), as on the other hosts
+// (platform_sdl_wrapper.cpp): "console" keeps the game's A on the right face button, "xbox" puts it on the
+// bottom one, "auto" (the default) chooses by the controller in hand: the right one on Nintendo's own pads,
+// the bottom one on every other (Xbox, PlayStation, a Razer Kishi: their bottom button is the one labelled A or
+// cross). With "console" as the default, an Xbox-labelled pad's A was the game's B: it went through dialogue
+// (A or B) but chose nothing in a menu (A only).
 bool xbox_layout() {
     return acnh_platform_xbox_layout(controller_kind().c_str());
 }
@@ -125,7 +126,7 @@ void clear_touches() {
 }
 
 // Nothing more from the touches until new ones (the settings opened, the controls went off, the app lost the focus): not
-// even what the game has not seen yet. Under g_in, then g_touch_lock (hle_hid.cpp).
+// even what the game has not seen yet. Under g_in, then g_touch_lock (input/).
 void drop_touches() {
     g_touches.clear();
     fingers_clear();
@@ -230,7 +231,7 @@ int32_t on_input(android_app*, AInputEvent* e) {
         if (kind == AMOTION_EVENT_ACTION_DOWN) clear_touches();
         size_t drawn = 0;
         const TouchButton* layout = touch_buttons(drawn, g_w / g_h);
-        if (drawn) {  // a drawn layout (touch_layout.cpp): its buttons first, the rest of the left half is the stick
+        if (drawn) {  // a drawn layout (input/): its buttons first, the rest of the left half is the stick
             Touch t{AMotionEvent_getPointerId(e, index), x, y, x, y, false, touch_hit(x / g_w, y / g_h, g_w / g_h)};
             t.down_ns = monotonic_ns();
             const TouchZone zone = t.button ? TouchZone::None : touch_zone(x / g_w, y / g_h, g_w / g_h);
@@ -403,7 +404,7 @@ std::string controller_kind() {
 size_t touch_overlay(OverlayShape* out, size_t max) {
     size_t n = 0, k = 0;
     std::lock_guard lk(g_in);
-    if (ANativeWindow* w = android_window()) {  // the layout fits the screen's shape (touch_layout.cpp)
+    if (ANativeWindow* w = android_window()) {  // the layout fits the screen's shape (input/)
         g_w = float(ANativeWindow_getWidth(w));
         g_h = float(ANativeWindow_getHeight(w));
     }
