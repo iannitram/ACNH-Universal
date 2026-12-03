@@ -2031,10 +2031,12 @@ extern "C" void android_main(android_app* app) {
         // NX_HANDHELD=0 in config.txt (the launcher's TV mode): docked, 1080p. services/am_set.rs tests only whether the variable
         // exists, so "0" must remove it.
         // Without either, the device class's target (#670): a tablet docked (1080p), a phone or foldable handheld
-        // (720p). config.ini's video.mode, applied next, still wins either way.
+        // (720p). config.ini's video.mode, applied next, still wins either way. Found here in every case, on this
+        // thread: the settings screen asks again later from a game thread, which must not attach to Java.
+        const nx::plat::ClassTarget target = device_target();
         if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
             unsetenv("NX_HANDHELD");
-        else if (!device_target().docked)
+        else if (!target.docked)
             setenv("NX_HANDHELD", "1", 0);
     }
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.
