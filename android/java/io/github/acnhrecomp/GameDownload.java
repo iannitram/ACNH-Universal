@@ -505,10 +505,10 @@ public class GameDownload extends Service {
             File from = new File(part, it.path), to = new File(game, it.path);
             if (!from.exists() && to.isFile() && to.length() == it.size) continue;  // moved by an earlier run
             File parent = to.getParentFile();
-            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new Fatal("cannot make " + parent);
             // A game a folder copy or a hub pull installed is read-only, folders included (Home's
-            // setReadOnlyRecursive): nothing in a read-only folder can be replaced or moved in.
+            // setReadOnlyRecursive): unlock existing ancestors before creating new subfolders, too.
             writable(game, parent);
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new Fatal("cannot make " + parent);
             if (to.exists()) to.setWritable(true);
             if (to.exists() && !to.delete()) throw new Fatal("cannot replace " + to);
             if (!from.renameTo(to)) throw new Fatal("cannot move " + from + " to " + to);
