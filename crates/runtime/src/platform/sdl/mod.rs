@@ -53,6 +53,7 @@ extern "C" {
     #[cfg(not(target_os = "windows"))]
     fn acnh_platform_host_before_input();
     /// Player 1's settings-screen and iOS-touch tail of the sample; returns `ui`.
+    #[cfg(not(target_os = "windows"))]
     fn acnh_platform_host_input_tail(
         p1: *mut crate::input::AcnhPadState,
         ui_keys: u64,
@@ -61,8 +62,10 @@ extern "C" {
         controls: *mut bool,
     ) -> bool;
     /// `nx::ui::ui_key_buttons`: the buttons the settings screen acts on by itself for a key.
+    #[cfg(not(target_os = "windows"))]
     fn acnh_platform_host_ui_key_buttons(key: i32) -> u64;
     /// `nx::ui::ui_text_field`.
+    #[cfg(not(target_os = "windows"))]
     fn acnh_platform_host_ui_text_field() -> bool;
     /// A quit request: the island backup and the game clock are written, then the process ends.
     fn acnh_platform_host_on_quit();
@@ -98,6 +101,7 @@ mod host_stubs {
     pub unsafe fn acnh_platform_host_sample_input() {}
     #[cfg(not(target_os = "windows"))]
     pub unsafe fn acnh_platform_host_before_input() {}
+    #[cfg(not(target_os = "windows"))]
     pub unsafe fn acnh_platform_host_input_tail(
         _p1: *mut crate::input::AcnhPadState,
         _ui_keys: u64,
@@ -107,9 +111,11 @@ mod host_stubs {
     ) -> bool {
         false
     }
+    #[cfg(not(target_os = "windows"))]
     pub unsafe fn acnh_platform_host_ui_key_buttons(_key: i32) -> u64 {
         0
     }
+    #[cfg(not(target_os = "windows"))]
     pub unsafe fn acnh_platform_host_ui_text_field() -> bool {
         false
     }

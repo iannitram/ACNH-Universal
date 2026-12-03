@@ -6,9 +6,6 @@
 //! `platform_linux_wrapper.cpp`. The settings screen's and the iPad's tail of the sample stays in
 //! C++ (`acnh_platform_host_input_tail`), as does Windows' own input.
 
-// This is a thin SDL FFI layer: every unsafe block calls SDL on the main thread with live handles.
-#![allow(clippy::undocumented_unsafe_blocks)]
-
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -92,23 +89,26 @@ fn nintendo_pad(pad: *mut SdlGamepad) -> bool {
     if pad.is_null() {
         return false;
     }
-    // SAFETY: `pad` is a live SDL gamepad.
+    // SAFETY: `pad` is non-null, one SDL gave us and we have not closed; SDL returns a static name.
     let type_name = cstr_lossy(unsafe { SDL_GetGamepadStringForType(SDL_GetGamepadType(pad)) });
+    // SAFETY: the same live `pad`.
     input::nintendo_pad_by(&type_name, unsafe { SDL_GetGamepadVendor(pad) })
 }
 
 /// One controller's buttons and sticks, in the layout chosen in the settings.
 fn read_gamepad(pad: *mut SdlGamepad, opt: &InputOptions, p: &mut AcnhPadState, player1: bool) {
-    // SAFETY: `pad` is a live SDL gamepad.
+    // SAFETY: `pad` is a gamepad SDL gave us and we have not closed, used on the main thread.
     let held = |button: GamepadButton| unsafe { SDL_GetGamepadButton(pad, button as i32) };
+    // SAFETY: the same live `pad`.
     let left = unsafe { SDL_GetGamepadAxis(pad, GamepadAxis::LeftTrigger as i32) } as i32;
+    // SAFETY: the same live `pad`.
     let right = unsafe { SDL_GetGamepadAxis(pad, GamepadAxis::RightTrigger as i32) } as i32;
     let bottom_confirm = input::bottom_confirm(opt.layout_auto, opt.xbox_layout, nintendo_pad(pad));
     // The Guide/Home button is player 1's settings chord, and only on Apple's host.
     let guide_opens_settings = player1 && cfg!(any(target_os = "macos", target_os = "ios"));
     p.buttons = input::pad_buttons(held, left, right, bottom_confirm, guide_opens_settings);
     let axis = |axis: GamepadAxis, invert: bool| {
-        // SAFETY: `pad` is a live SDL gamepad.
+        // SAFETY: the same live `pad`, still open for this call.
         let value = unsafe { SDL_GetGamepadAxis(pad, axis as i32) } as i32;
         input::stick_axis(value, opt.deadzone, invert)
     };
@@ -143,7 +143,7 @@ fn pad_ptr(addr: usize) -> *mut SdlGamepad {
 }
 
 fn name_of(pad: *mut SdlGamepad) -> String {
-    // SAFETY: `pad` is a live SDL gamepad.
+    // SAFETY: `pad` is an open gamepad (non-null, not closed); SDL returns a NUL-terminated name or null.
     let name = cstr_lossy(unsafe { SDL_GetGamepadName(pad) });
     if name.is_empty() {
         "?".to_string()
@@ -193,20 +193,24 @@ fn sample_gamepads(
     // Disconnects close the pad.
     for (k, slot) in gamepads.pads.iter_mut().enumerate() {
         let pad = pad_ptr(*slot);
+        // SAFETY: `pad` is non-null and still open: only this function closes it, on the main thread.
         if !pad.is_null() && !unsafe { SDL_GamepadConnected(pad) } {
             host_log(&format!(
                 "input: player {}'s controller disconnected",
                 k + 1
             ));
+            // SAFETY: the same open `pad`; the slot is cleared right after, so it is closed once.
             unsafe { SDL_CloseGamepad(pad) };
             *slot = 0;
         }
     }
     gamepads.waiting.retain(|&addr| {
         let pad = pad_ptr(addr);
+        // SAFETY: a waiting pad is open (opened by the scan, not yet closed), on the main thread.
         if unsafe { SDL_GamepadConnected(pad) } {
             return true;
         }
+        // SAFETY: the same open `pad`; `retain` drops it from the list, so it is closed once.
         unsafe { SDL_CloseGamepad(pad) };
         false
     });
@@ -216,23 +220,28 @@ fn sample_gamepads(
     if now >= gamepads.next_scan {
         gamepads.next_scan = now + 250_000_000;
         let mut count = 0;
+        // SAFETY: SDL writes the count; the returned list (or null) is freed with `SDL_free` below.
         let ids = unsafe { SDL_GetGamepads(&mut count) };
         for i in 0..count.max(0) as usize {
             if ids.is_null() {
                 break;
             }
+            // SAFETY: `ids` is non-null and holds `count` ids, and `i < count`.
             let id = unsafe { *ids.add(i) };
             let mut known = false;
             for &addr in gamepads.pads.iter() {
                 let pad = pad_ptr(addr);
+                // SAFETY: a non-null player pad is open.
                 known |= !pad.is_null() && unsafe { SDL_GetGamepadID(pad) } == id;
             }
             for &addr in gamepads.waiting.iter() {
+                // SAFETY: a waiting pad is open.
                 known |= unsafe { SDL_GetGamepadID(pad_ptr(addr)) } == id;
             }
             if known {
                 continue;
             }
+            // SAFETY: `id` came from `SDL_GetGamepads` just now; null is checked below.
             let pad = unsafe { SDL_OpenGamepad(id) };
             if !pad.is_null() {
                 host_log(&format!(
@@ -244,8 +253,11 @@ fn sample_gamepads(
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 {
                     let mut guid = [0 as c_char; 40];
+                    // SAFETY: `id` is a listed gamepad id; the GUID is returned by value.
                     let raw = unsafe { SDL_GetGamepadGUIDForID(id) };
+                    // SAFETY: `guid` is a live 40-byte buffer and SDL writes at most its length, NUL-terminated.
                     unsafe { SDL_GUIDToString(raw, guid.as_mut_ptr(), guid.len() as i32) };
+                    // SAFETY: `pad` was just opened and is non-null.
                     let type_name =
                         cstr_lossy(unsafe { SDL_GetGamepadStringForType(SDL_GetGamepadType(pad)) });
                     let type_name = if type_name.is_empty() {
@@ -255,17 +267,17 @@ fn sample_gamepads(
                     };
                     // SAFETY: `guid` is NUL-terminated by SDL_GUIDToString.
                     let guid = unsafe { std::ffi::CStr::from_ptr(guid.as_ptr()) }.to_string_lossy();
+                    // SAFETY: `pad` was just opened and is non-null.
+                    let (vendor, product) =
+                        unsafe { (SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad)) };
                     host_log(&format!(
-                        "input: backend SDL3 type={} vendor:product={:04x}:{:04x} guid={}",
-                        type_name,
-                        unsafe { SDL_GetGamepadVendor(pad) },
-                        unsafe { SDL_GetGamepadProduct(pad) },
-                        guid
+                        "input: backend SDL3 type={type_name} vendor:product={vendor:04x}:{product:04x} guid={guid}"
                     ));
                 }
                 gamepads.waiting.push(pad as usize);
             }
         }
+        // SAFETY: `ids` is null or the list `SDL_GetGamepads` returned, freed once here.
         unsafe { SDL_free(ids.cast()) };
     }
 
@@ -283,6 +295,7 @@ fn sample_gamepads(
         gamepads.pads[k] = pad as usize;
         gamepads.joining[k] = true;
         // The player lights, on controllers that have them.
+        // SAFETY: `pad` is an open waiting pad, on the main thread.
         unsafe { SDL_SetGamepadPlayerIndex(pad, k as i32) };
         host_log(&format!("input: player {}: {}", k + 1, name_of(pad)));
         gamepads.waiting.remove(i);
@@ -324,6 +337,7 @@ pub(super) fn sample_input() {
     let p = &mut players[0];
 
     let window = super::window::window();
+    // SAFETY: `window` is non-null, the live SDL window, used on the main thread.
     let focused =
         !window.is_null() && unsafe { SDL_GetWindowFlags(window) } & SDL_WINDOW_INPUT_FOCUS != 0;
     let typing = crate::input::acnh_input_keyboard_typing();
@@ -344,9 +358,11 @@ pub(super) fn sample_input() {
     };
     {
         let mut keys = KEYS.lock_or_recover();
+        // SAFETY: `SDL_GetTicks` takes no arguments and reads a clock.
+        let ticks = unsafe { SDL_GetTicks() };
         keys.update(
             held.as_deref(),
-            unsafe { SDL_GetTicks() },
+            ticks,
             Game {
                 frame: crate::input::host_frame(),
                 known: crate::input::acnh_input_keyboard_state_known(),
@@ -356,6 +372,7 @@ pub(super) fn sample_input() {
     }
 
     // The settings screen's text fields: SDL only sends typed characters while text input is on.
+    // SAFETY: the host callback only reads the settings screen's state, on the main thread.
     let text_field = unsafe { super::acnh_platform_host_ui_text_field() };
     if !window.is_null() && text_field != TEXT_ON.load(Ordering::Relaxed) {
         let on = !TEXT_ON.load(Ordering::Relaxed);
@@ -380,6 +397,7 @@ pub(super) fn sample_input() {
             |key| keys.held(key),
             |key| keys.button(key),
             |key, bit| {
+                // SAFETY: the host callback is a pure lookup in the settings screen's key table.
                 if unsafe { super::acnh_platform_host_ui_key_buttons(key as i32) } & bit != 0 {
                     ui_keys |= bit;
                 } else {
@@ -399,6 +417,7 @@ pub(super) fn sample_input() {
     if focused {
         let keys = KEYS.lock_or_recover();
         usb = input::usb_report(|usage| keys.held(usage), typing);
+        // SAFETY: `SDL_GetModState` takes no arguments and reads SDL's keyboard state.
         let modifiers = unsafe { SDL_GetModState() };
         mods = input::modifier_bits(
             modifiers & SDL_KMOD_CTRL != 0,
@@ -415,6 +434,8 @@ pub(super) fn sample_input() {
     // The settings screen's tail: the ammo importer and nfp poll, the iPad's touch control, the
     // screen's own input, and the keyboard report it clears when it takes the input.
     let mut controls = false;
+    // SAFETY: `p` is player 1's pad (a live `AcnhPadState`), `usb` is a 32-byte buffer, and `mods` and
+    // `controls` are live locals; the host writes only within them and does not keep them.
     let ui = unsafe {
         super::acnh_platform_host_input_tail(p, ui_keys, usb.as_mut_ptr(), &mut mods, &mut controls)
     };
@@ -433,7 +454,9 @@ pub(super) fn sample_input() {
         let buttons = unsafe { SDL_GetMouseState(&mut mx, &mut my) };
         let mut ww = 0i32;
         let mut wh = 0i32;
+        // SAFETY: `window` is the live SDL window; SDL writes the two ints.
         unsafe { SDL_GetWindowSize(window, &mut ww, &mut wh) };
+        // SAFETY: `window` is the live SDL window.
         let focus = unsafe { SDL_GetWindowFlags(window) } & SDL_WINDOW_INPUT_FOCUS != 0;
         let down = !ui && !controls && focus && buttons & SDL_BUTTON_LMASK != 0 && ww > 0 && wh > 0;
         crate::input::acnh_input_set_mouse_touch(down, mx / ww as f32, my / wh as f32);
@@ -489,11 +512,14 @@ fn controller_name_string() -> String {
     // connected pad.
     let mut name = String::new();
     let mut count = 0;
+    // SAFETY: SDL writes the count; the returned list (or null) is freed below.
     let ids = unsafe { SDL_GetGamepads(&mut count) };
     if !ids.is_null() {
         if count > 0 {
+            // SAFETY: `ids` is non-null with `count > 0` entries; SDL returns a name or null.
             name = cstr_lossy(unsafe { SDL_GetGamepadNameForID(*ids) });
         }
+        // SAFETY: `ids` is the list `SDL_GetGamepads` returned, freed once.
         unsafe { SDL_free(ids.cast()) };
     }
     name
@@ -508,17 +534,21 @@ fn controller_kind_string() -> String {
     }
     let mut kind = String::new();
     let mut count = 0;
+    // SAFETY: SDL writes the count; the returned list (or null) is freed below.
     let ids = unsafe { SDL_GetGamepads(&mut count) };
     if !ids.is_null() {
         if count > 0 {
+            // SAFETY: `ids` is non-null with `count > 0` entries.
             let id = unsafe { *ids };
+            // SAFETY: `id` is a listed gamepad id.
             let type_id = unsafe { SDL_GetGamepadTypeForID(id) };
+            // SAFETY: SDL returns a static name for a type id, or null.
             let type_name = cstr_lossy(unsafe { SDL_GetGamepadStringForType(type_id) });
-            kind = input::kind_of_type(&type_name, type_id, unsafe {
-                SDL_GetGamepadVendorForID(id)
-            })
-            .to_string();
+            // SAFETY: `id` is a listed gamepad id.
+            let vendor = unsafe { SDL_GetGamepadVendorForID(id) };
+            kind = input::kind_of_type(&type_name, type_id, vendor).to_string();
         }
+        // SAFETY: `ids` is the list `SDL_GetGamepads` returned, freed once.
         unsafe { SDL_free(ids.cast()) };
     }
     kind
