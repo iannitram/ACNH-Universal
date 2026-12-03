@@ -258,8 +258,8 @@ jobs:
           #endif
           int f(void) { int class = 0; return class; }
           EOF
-          "$T/llvm/bin/clang-cl.exe" /nologo /c "$(cygpath -w "$T/check_c.c")" /Fo"$(cygpath -w "$T/check_c_d.obj")"
-          "$C_LLVM/bin/clang-cl.exe" /nologo /c "$(cygpath -w "$T/check_c.c")" /Fo"$(cygpath -w "$T/check_c_c.obj")"
+          "$T/llvm/bin/clang-cl.exe" -nologo -c "$(cygpath -w "$T/check_c.c")" -Fo"$(cygpath -w "$T/check_c_d.obj")"
+          "$C_LLVM/bin/clang-cl.exe" -nologo -c "$(cygpath -w "$T/check_c.c")" -Fo"$(cygpath -w "$T/check_c_c.obj")"
           rm -f "$T/check_c.c" "$T/check_c_d.obj" "$T/check_c_c.obj"
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
