@@ -469,13 +469,11 @@ uint32_t audio_queued() { return acnh_platform_audio_queued(); }
 void audio_pause(bool paused) { acnh_platform_audio_pause(paused); }
 
 // ---- memory, threads, time and files, moved to crates/runtime/src/platform/{unix,windows}.rs ----
-// iOS keeps reserve and game_root.
-
-#if (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
-bool reserve(uint64_t addr, uint64_t size) { return acnh_platform_reserve(addr, size); }
-#endif
+// iOS keeps game_root.
 
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+bool reserve(uint64_t addr, uint64_t size) { return acnh_platform_reserve(addr, size); }
+
 bool commit(uint64_t addr, uint64_t size) { return acnh_platform_commit(addr, size); }
 
 void decommit(uint64_t addr, uint64_t size) { acnh_platform_decommit(addr, size); }
@@ -575,6 +573,28 @@ std::string data_root() {
     out.resize(n);
     return out;
 }
+#endif
+
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+// The Saves page's save sync (platform.h, SaveSync): the relay's status and Sync now in Rust
+// (crates/runtime/src/relay_ios.rs), behind the shared host's nx::plat:: entry points.
+extern "C" void acnh_platform_save_sync_status(bool* offered, int* ready, int* outcome, int64_t* last, char* service,
+                                                size_t cap, bool* can_set_up);
+extern "C" bool acnh_platform_save_sync_now();
+extern "C" bool acnh_platform_save_sync_set_up();
+
+SaveSync save_sync_status() {
+    SaveSync s;
+    char service[64] = {};
+    acnh_platform_save_sync_status(&s.offered, &s.ready, &s.outcome, &s.last_unix, service, sizeof service,
+                                   &s.can_set_up);
+    s.service = service;
+    return s;
+}
+
+bool save_sync_now() { return acnh_platform_save_sync_now(); }
+
+bool save_sync_set_up() { return acnh_platform_save_sync_set_up(); }
 #endif
 
 #if defined(__APPLE__) && !TARGET_OS_IPHONE

@@ -1,8 +1,8 @@
-//! The Windows player's `main`, crash handler and hardware watchpoints, moved from
+//! The Windows player's `main`, crash handler and hardware watchpoints, moved from the former
 //! `runtime/src/platform_win_wrapper.cpp` (issue #657).
 //!
 //! Only the player build (the `acnh_sdl_host` SDL host, on Windows) has this module: `cargo test`
-//! links its own `main`, and the Linux and macOS twin is `unix_main.rs`.
+//! links its own `main`, and the Linux, macOS and iOS twin is `unix_main.rs`.
 //!
 //! The C++ the entry point must call (`nx::boot`, the guest dump, config and logging) is in
 //! `runtime/src/platform_win_host.cpp`, behind the `acnh_platform_host_*` functions called here.
@@ -31,6 +31,10 @@ const CPP_THROW: u32 = 0xE06D_7363;
 // `MAX_PATH` from `<windows.h>`.
 const MAX_PATH: usize = 260;
 
+// The C++ hooks (`platform_win_host.cpp`) and the CRT's `fflush`; none of it belongs in the cbindgen
+// header (`fflush` would clash with `<stdio.h>`).
+/// cbindgen:ignore
+#[allow(unused_doc_comments)]
 extern "C" {
     fn acnh_platform_host_config_apply() -> bool;
     fn acnh_platform_host_report_mode() -> bool;
@@ -99,7 +103,11 @@ fn host_where(pc: u64) -> String {
     let mut path = [0u8; MAX_PATH];
     // SAFETY: `path` is writable for its whole length and `module` is a live module handle.
     let n = unsafe { GetModuleFileNameA(module, path.as_mut_ptr(), MAX_PATH as u32) } as usize;
-    let path = &path[..n.min(MAX_PATH)];
+    if n == 0 {
+        // The C++ kept its "?" default when the call failed.
+        path[0] = b'?';
+    }
+    let path = &path[..n.clamp(1, MAX_PATH)];
     let name = path
         .iter()
         .rposition(|&b| b == b'\\' || b == b'/')

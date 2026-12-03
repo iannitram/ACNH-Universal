@@ -1,7 +1,6 @@
 //! The SDL3 window, event loop, pickers and Vulkan surface hand-off, moved from the former Windows
-//! host wrapper and the former Linux, macOS and iOS host wrappers (the C++ hooks now in
-//! `platform_unix_host.cpp` and `platform_win_host.cpp`, iOS's remainder in
-//! `platform_mac_wrapper.cpp`).
+//! SDL wrapper and the former Linux, macOS and iOS host wrappers (the C++ hooks now in
+//! `platform_unix_host.cpp` and `platform_win_host.cpp`).
 //!
 //! The window and its surface are made on the main thread; the game's threads ask for them with
 //! [`run_on_main`] and wait. Input is [`pads`] and audio is [`audio`]; the
@@ -22,7 +21,7 @@ mod pad_choice;
 mod pads;
 mod pick;
 /// cbindgen:ignore
-mod sys;
+pub(crate) mod sys;
 mod window;
 
 pub use audio::{

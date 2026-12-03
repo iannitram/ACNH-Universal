@@ -1,5 +1,6 @@
-// What the runtime needs from the host OS. platform_mac_wrapper.cpp, platform_android_wrapper.cpp and, on Windows,
-// platform_win_host.cpp implement it.
+// What the runtime needs from the host OS. The Linux, macOS and iOS hosts are Rust
+// (crates/runtime/src/platform/unix.rs and unix_main.rs); platform_android_wrapper.cpp and, on Windows,
+// platform_win_host.cpp (with crates/runtime/src/platform/windows.rs and windows_main.rs) implement it.
 #pragma once
 
 #include <cstddef>
@@ -202,8 +203,8 @@ struct PadState {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
-// Players 2.. (index 1..kMaxPlayers-1): one more controller each (platform_mac_wrapper.cpp,
-// platform_linux_wrapper.cpp). false while that player has none, and on hosts that only drive player 1.
+// Players 2.. (index 1..kMaxPlayers-1): one more controller each (the shared SDL host). false
+// while that player has none, and on hosts that only drive player 1.
 constexpr int kMaxPlayers = 4;
 bool read_player_pad(int index, PadState& p);
 void rumble(float low_freq, float high_freq, uint32_t duration_ms);

@@ -75,15 +75,19 @@ pub fn exe_va(pc: u64, exe_base: u64) -> u64 {
     pc.wrapping_sub(exe_base).wrapping_add(0x140000000)
 }
 
-/// `strtoull(s, nullptr, 16)`, as `NX_WATCH` was parsed: an optional `0x`/`0X`, surrounding
-/// whitespace, and 0 for anything that is not a hex number.
+/// `strtoull(s, nullptr, 16)`, as `NX_WATCH` was parsed: leading whitespace, an optional `0x`/`0X`,
+/// then the leading hex digits (the rest is ignored); 0 for no digits and `u64::MAX` on overflow.
 pub fn parse_hex(s: &str) -> u64 {
-    let s = s.trim();
+    let s = s.trim_start();
     let s = s
         .strip_prefix("0x")
         .or_else(|| s.strip_prefix("0X"))
         .unwrap_or(s);
-    u64::from_str_radix(s, 16).unwrap_or(0)
+    let end = s.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(s.len());
+    if end == 0 {
+        return 0;
+    }
+    u64::from_str_radix(&s[..end], 16).unwrap_or(u64::MAX)
 }
 
 /// The `CRASH:` line the top-level filter logs, unchanged from the C++ host.
@@ -908,6 +912,8 @@ mod tests {
         assert_eq!(parse_hex("  0X2a  "), 0x2a);
         assert_eq!(parse_hex(""), 0);
         assert_eq!(parse_hex("nonsense"), 0);
+        assert_eq!(parse_hex("1fzz"), 0x1f);
+        assert_eq!(parse_hex("fffffffffffffffff"), u64::MAX);
     }
 
     #[test]

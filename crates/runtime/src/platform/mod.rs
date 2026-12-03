@@ -2,11 +2,12 @@
 //! input/controller helpers, and window/path state, ported from `runtime/src/platform_*.cpp`,
 //! `runtime/src/thermal.cpp`, and `runtime/src/perf_hint.cpp`.
 //!
-//! `runtime/src/platform_wrapper.cpp`, `runtime/src/platform_unix_host.cpp` (Linux, macOS and
-//! iOS), `runtime/src/platform_win_host.cpp` (Windows) and the remaining per-OS wrappers
-//! (`platform_mac_wrapper.cpp` for iOS, `platform_android_wrapper.cpp`,
+//! `runtime/src/platform_wrapper.cpp`, `runtime/src/platform_unix_host.cpp` (the Linux, macOS and
+//! iOS shared callbacks), `runtime/src/platform_win_host.cpp` (the Windows callbacks) and the
+//! other per-OS wrappers (`platform_android_wrapper.cpp`,
 //! `platform_android_input_wrapper.cpp`, `platform_android_audio_wrapper.cpp`) provide the
-//! OS/SDL3/JNI/NDK host callbacks and forward `nx::plat::*` entry points here.
+//! OS/SDL3/JNI/NDK host callbacks and forward `nx::plat::*` entry points here. The Linux, macOS
+//! and iPad hosts themselves are Rust (`unix.rs`, `unix_main.rs`, `sdl/`).
 
 use crate::sync::LockExt;
 use std::collections::HashSet;
@@ -27,7 +28,7 @@ mod perf_hint;
 #[cfg(not(target_os = "android"))]
 pub mod sdl;
 mod thermal;
-/// Linux and macOS plain OS calls (memory, threads, time, files, the Mac's thread CPU watch).
+/// Linux, macOS and iOS plain OS calls (memory, threads, time, files, the thread CPU watch).
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod unix;
 
@@ -35,8 +36,12 @@ pub mod unix;
 /// vblank wait). Only the Windows calls are gated; the pure rules are tested on every host.
 pub mod windows;
 
-/// The Linux and macOS player's `main` and crash handler (only in the SDL-host player build).
-#[cfg(all(acnh_sdl_host, any(target_os = "linux", target_os = "macos")))]
+/// The Linux, macOS and iOS player's `main` and crash handler (only in the SDL-host player
+/// build).
+#[cfg(all(
+    acnh_sdl_host,
+    any(target_os = "linux", target_os = "macos", target_os = "ios")
+))]
 mod unix_main;
 
 /// The Windows player's `main`, crash handler and hardware watchpoints (only in the SDL-host
@@ -482,6 +487,50 @@ pub extern "C" fn acnh_platform_make_overlay_shape(
     }
 }
 
+// ---- the iPad's SaveSync mapping (platform.h) ---------------------------------------------------
+
+/// `SaveSyncReady::kSyncOff` in `runtime/src/platform.h`.
+pub const SAVE_SYNC_OFF: i32 = 1;
+/// `SaveSyncReady::kSyncStartedOff` in `runtime/src/platform.h`.
+pub const SAVE_SYNC_STARTED_OFF: i32 = 2;
+
+/// `platform.h`'s `SaveSync`, with a fixed service buffer so the C++ builds its `std::string`.
+#[repr(C)]
+pub struct AcnhSaveSync {
+    pub offered: bool,
+    pub ready: i32,
+    pub outcome: i32,
+    pub last_unix: i64,
+    pub service: [c_char; 64],
+    pub can_set_up: bool,
+}
+
+/// The Saves page's status from the relay's raw answer. Pure: `can_set_up` is the game started
+/// with save sync off and Not now kept it off.
+pub fn save_sync_status_from(
+    offered: bool,
+    ready: i32,
+    outcome: i32,
+    last_unix: u64,
+    service: &str,
+    ask_off: bool,
+) -> AcnhSaveSync {
+    let mut status = AcnhSaveSync {
+        offered,
+        ready,
+        outcome,
+        last_unix: last_unix as i64,
+        service: [0; 64],
+        can_set_up: ready == SAVE_SYNC_STARTED_OFF && ask_off,
+    };
+    let bytes = service.as_bytes();
+    let n = bytes.len().min(status.service.len() - 1);
+    for (dst, src) in status.service.iter_mut().zip(&bytes[..n]) {
+        *dst = *src as c_char;
+    }
+    status
+}
+
 // ---- Unit tests --------------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -489,6 +538,34 @@ mod tests {
     use super::perf_hint::*;
     use super::*;
     use std::ffi::CString;
+
+    #[test]
+    fn save_sync_status_maps_can_set_up_and_the_service() {
+        let s = save_sync_status_from(
+            true,
+            SAVE_SYNC_STARTED_OFF,
+            4,
+            1_700_000_000,
+            "Nextcloud",
+            true,
+        );
+        assert!(s.offered);
+        assert_eq!(s.ready, 2);
+        assert_eq!(s.outcome, 4);
+        assert_eq!(s.last_unix, 1_700_000_000);
+        assert_eq!(s.service[0] as u8, b'N');
+        assert!(s.can_set_up);
+
+        // Setup is offered only for StartedOff with Not now remembered.
+        assert!(!save_sync_status_from(true, SAVE_SYNC_STARTED_OFF, 0, 0, "", false).can_set_up);
+        assert!(!save_sync_status_from(true, 0, 0, 0, "", true).can_set_up);
+
+        // The service is cut to the buffer, NUL-terminated.
+        let long = "x".repeat(200);
+        let s = save_sync_status_from(true, 0, 0, 0, &long, false);
+        assert_eq!(s.service[63], 0);
+        assert_eq!(s.service[62] as u8, b'x');
+    }
 
     #[test]
     fn pad_kind_classification() {

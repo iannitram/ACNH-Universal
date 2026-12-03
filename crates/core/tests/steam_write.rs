@@ -211,11 +211,23 @@ mod running {
     use std::os::unix::fs::PermissionsExt;
 
     fn path_with_pgrep(script: Option<&str>) -> (tempfile::TempDir, std::ffi::OsString) {
+        use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         if let Some(script) = script {
             let pgrep = dir.path().join("pgrep");
-            std::fs::write(&pgrep, script).unwrap();
-            std::fs::set_permissions(&pgrep, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Write the script under a temporary name, sync and close it, then rename it into
+            // place, so the file is complete before it is exec'd. This does not stop a
+            // concurrent fork from briefly holding a write descriptor on the same inode (which
+            // makes the spawn fail with ETXTBSY, "Text file busy"); `steam_running_on` retries
+            // that case.
+            let tmp = dir.path().join("pgrep.tmp");
+            let mut file = std::fs::File::create(&tmp).unwrap();
+            file.write_all(script.as_bytes()).unwrap();
+            file.sync_all().unwrap();
+            file.set_permissions(std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            drop(file);
+            std::fs::rename(&tmp, &pgrep).unwrap();
         }
         let path = dir.path().as_os_str().to_owned();
         (dir, path)
@@ -243,5 +255,25 @@ mod running {
     fn pgrep_that_fails_reads_as_running() {
         let (_dir, path) = path_with_pgrep(Some("#!/bin/sh\nexit 2\n"));
         assert!(steam_running_on(Some(&path)));
+    }
+
+    #[test]
+    fn pgrep_that_finds_nothing_is_stable_under_parallel_spawns() {
+        let spawners: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..50 {
+                        std::process::Command::new("true").status().unwrap();
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..50 {
+            let (_dir, path) = path_with_pgrep(Some("#!/bin/sh\nexit 1\n"));
+            assert!(!steam_running_on(Some(&path)));
+        }
+        for spawner in spawners {
+            spawner.join().unwrap();
+        }
     }
 }

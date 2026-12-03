@@ -315,12 +315,10 @@ pub fn userdata_roots(vars: &Vars) -> Vec<PathBuf> {
 
 /// What a person is told when Steam is (or may be) running: `shortcuts.vdf` is only safe to
 /// write while Steam is closed, and Steam is always running in Game Mode.
-pub const CLOSE_STEAM: &str =
-    "Steam must be closed first. Switch to Desktop Mode and quit Steam (Steam menu, Exit), then add the shortcut again";
+pub const CLOSE_STEAM: &str = "Steam must be closed first. Switch to Desktop Mode and quit Steam (Steam menu, Exit), then add the shortcut again";
 
 /// The steps of [`CLOSE_STEAM`] as the end of a sentence that starts "To add this to Steam, ".
-pub const CLOSE_STEAM_STEPS: &str =
-    "switch to Desktop Mode, quit Steam (Steam menu, Exit), then run Add to Steam from there. The launcher never stops Steam for you.";
+pub const CLOSE_STEAM_STEPS: &str = "switch to Desktop Mode, quit Steam (Steam menu, Exit), then run Add to Steam from there. The launcher never stops Steam for you.";
 
 /// Whether the device is in Game Mode: the gamescope session, or Steam's gamepad UI. `desktop`
 /// is `XDG_CURRENT_DESKTOP`; `gamepad_ui` is whether `SteamGamepadUI` is set.
@@ -338,9 +336,37 @@ pub fn in_game_mode() -> bool {
 
 /// Whether Steam is running. It fails closed: a check that cannot be made (the program is
 /// missing, will not start, or answers with an error) reads as running, so the file is never
-/// written under a Steam that might rewrite it.
+/// written under a Steam that might rewrite it. A spawn that fails because the program is
+/// still being written (`ETXTBSY`, which a concurrent `fork` can cause) is retried a few
+/// times before it counts as a failure.
 pub fn steam_running() -> bool {
     steam_running_on(None)
+}
+
+/// Run `cmd`, retrying up to 5 times, 10 ms apart, when the spawn fails with `ETXTBSY`
+/// ("Text file busy") because another thread's `fork` still holds a descriptor for the
+/// program at `exec`. Any other error is returned at once.
+fn output_retrying_busy(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    let mut attempts = 0;
+    loop {
+        match cmd.output() {
+            Err(e) if is_executable_file_busy(&e) && attempts < 5 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_executable_file_busy(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(26)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file_busy(_: &std::io::Error) -> bool {
+    false
 }
 
 /// [`steam_running`] looking the check program up on `path` (instead of `PATH`), for tests.
@@ -354,10 +380,11 @@ pub fn steam_running_on(path: Option<&std::ffi::OsStr>) -> bool {
         command
     };
     if cfg!(target_os = "windows") {
-        return match command("tasklist")
-            .args(["/FI", "IMAGENAME eq steam.exe", "/NH"])
-            .output()
-        {
+        return match output_retrying_busy(command("tasklist").args([
+            "/FI",
+            "IMAGENAME eq steam.exe",
+            "/NH",
+        ])) {
             Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
                 .to_ascii_lowercase()
                 .contains("steam.exe"),
@@ -367,7 +394,7 @@ pub fn steam_running_on(path: Option<&std::ffi::OsStr>) -> bool {
     ["steam", "steam_osx", "Steam"].iter().any(|name| {
         // pgrep: 0 a match, 1 no match, anything else (2, 3, a signal) did not answer.
         !matches!(
-            command("pgrep").args(["-x", name]).output(),
+            output_retrying_busy(command("pgrep").args(["-x", name])),
             Ok(output) if output.status.code() == Some(1)
         )
     })
@@ -413,7 +440,7 @@ pub fn write_shortcut(
             for (_, path) in artwork::paths(&user_dir, old_id) {
                 match std::fs::remove_file(&path) {
                     Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(err.into())
+                        return Err(err.into());
                     }
                     _ => {}
                 }
