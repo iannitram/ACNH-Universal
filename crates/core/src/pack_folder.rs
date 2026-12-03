@@ -452,14 +452,67 @@ fn copy_dir_files(
     to: &Path,
     copy_file: &mut dyn FnMut(&Path, &Path) -> Result<()>,
 ) -> Result<()> {
+    copy_dir_into(from, to, copy_file, &mut Vec::new())
+}
+
+/// Copy the folder `from` into the fresh folder `to`, following directory links: the package
+/// holds a real folder of real files, never a link (`prepared/aoc/1000` is a link by design, made
+/// by the prepare). The canonical paths of the folders being copied are tracked in `seen`; a
+/// folder already being copied is a loop, and a link whose target is missing is refused.
+fn copy_dir_into(
+    from: &Path,
+    to: &Path,
+    copy_file: &mut dyn FnMut(&Path, &Path) -> Result<()>,
+    seen: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let canonical = fs::canonicalize(from)?;
+    if seen.contains(&canonical) {
+        return Err(Error::Build(format!(
+            "cannot pack {}: link loop",
+            from.display()
+        )));
+    }
+    seen.push(canonical);
+    let result = copy_dir_walk(from, to, copy_file, seen);
+    seen.pop();
+    result
+}
+
+fn copy_dir_walk(
+    from: &Path,
+    to: &Path,
+    copy_file: &mut dyn FnMut(&Path, &Path) -> Result<()>,
+    seen: &mut Vec<PathBuf>,
+) -> Result<()> {
     fs::create_dir_all(to)?;
     let mut entries: Vec<_> = fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let src = entry.path();
         let dest = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_files(&src, &dest, copy_file)?;
+        // `fs::metadata` follows a link, so a directory link recurses like a real folder and a
+        // file link copies the bytes it points at; a missing target fails here.
+        let meta = match fs::metadata(&src) {
+            Ok(meta) => meta,
+            Err(_) => {
+                return Err(Error::Build(format!(
+                    "cannot pack {}: link target is missing",
+                    src.display()
+                )));
+            }
+        };
+        if meta.is_dir() {
+            let canonical = fs::canonicalize(&src)?;
+            if seen.contains(&canonical) {
+                return Err(Error::Build(format!(
+                    "cannot pack {}: link loop",
+                    src.display()
+                )));
+            }
+            seen.push(canonical);
+            let result = copy_dir_walk(&src, &dest, copy_file, seen);
+            seen.pop();
+            result?;
         } else {
             copy_file(&src, &dest)?;
         }
