@@ -2,6 +2,99 @@
 
 use super::*;
 
+/// The folders, and the top-level files, the player is built from. `crates/` holds the
+/// runtime crate and everything it depends on in the workspace; `prepare/` holds the C++
+/// player and the game library's build; `third_party/` holds the libraries they link.
+const PLAYER_DIRS: [&str; 5] = ["runtime", "crates", "games", "prepare", "third_party"];
+const PLAYER_FILES: [&str; 3] = ["CMakeLists.txt", "Cargo.toml", "Cargo.lock"];
+
+/// A build folder or a private folder: no input of the player, and slow to walk.
+fn is_build_folder(name: &str) -> bool {
+    matches!(name, "target" | "private" | ".git") || name.starts_with("build")
+}
+
+/// `player_hash` for an in-memory list of `(path, bytes)`: the same style as `recomp_hash_with`
+/// and `crates/core/build.rs`. Paths are repo-relative with `/` separators, the bytes have
+/// `\r` dropped (so CRLF and LF checkouts hash the same), the files are hashed in sorted path
+/// order, and the target's key is part of the hash.
+pub fn player_hash_with(files: impl IntoIterator<Item = (String, Vec<u8>)>, target: Os) -> String {
+    let mut files: Vec<(String, Vec<u8>)> = files
+        .into_iter()
+        .map(|(path, bytes)| (path.replace('\\', "/"), bytes))
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = Sha256::new();
+    hasher.update(b"player:");
+    hasher.update(target.key().as_bytes());
+    hasher.update(b"\0");
+    for (path, bytes) in files {
+        hasher.update(path.as_bytes());
+        hasher.update(b"\0");
+        for byte in bytes {
+            if byte != b'\r' {
+                hasher.update([byte]);
+            }
+        }
+        hasher.update(b"\0");
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// The hash of the player's inputs under `root` (the checkout Prepare builds from).
+pub fn player_hash(root: &Path, target: Os) -> Result<String> {
+    let mut files = Vec::new();
+    for dir in PLAYER_DIRS {
+        collect_player_files(&root.join(dir), root, &mut files)?;
+    }
+    let cmake = root.join("cmake");
+    if cmake.is_dir() {
+        collect_player_files(&cmake, root, &mut files)?;
+    }
+    for file in PLAYER_FILES {
+        let path = root.join(file);
+        if path.is_file() {
+            push_player_file(&path, root, &mut files)?;
+        }
+    }
+    Ok(player_hash_with(files, target))
+}
+
+fn push_player_file(path: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let relative = relative.to_string_lossy().replace('\\', "/");
+    let bytes = std::fs::read(path)?;
+    out.push((relative, bytes));
+    Ok(())
+}
+
+/// Walk `dir` for the player's files, skipping build outputs, `private/`, `.git/` and
+/// symlinks (which are not followed).
+fn collect_player_files(dir: &Path, root: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            if is_build_folder(&name) {
+                continue;
+            }
+            collect_player_files(&entry.path(), root, out)?;
+        } else if file_type.is_file() {
+            push_player_file(&entry.path(), root, out)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn find_build_tool(root: &Path, name: &str) -> PathBuf {
     for dir in build_tool_dirs(root) {
         let fetched = dir.join(executable(Os::current(), name));
@@ -269,4 +362,69 @@ pub fn rust_build(req: &Request, root: &Path, jobs: u32) -> Result<()> {
         level::write_prepared_level(&req.out, x86_level, level::REVISION)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod player_hash_tests {
+    use super::{player_hash_with, Os};
+
+    fn files() -> Vec<(String, Vec<u8>)> {
+        vec![
+            (
+                "crates/runtime/src/lib.rs".to_owned(),
+                b"pub fn main() {}\n".to_vec(),
+            ),
+            (
+                "runtime/src/main.cpp".to_owned(),
+                b"int main() { return 0; }\n".to_vec(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn the_player_hash_is_the_same_for_the_same_files() {
+        assert_eq!(
+            player_hash_with(files(), Os::Linux),
+            player_hash_with(files(), Os::Linux)
+        );
+    }
+
+    #[test]
+    fn the_player_hash_sees_a_changed_byte_a_renamed_file_a_new_file_and_the_target() {
+        let base = player_hash_with(files(), Os::Linux);
+
+        let mut changed = files();
+        changed[0].1 = b"pub fn main() { }\n".to_vec();
+        assert_ne!(base, player_hash_with(changed, Os::Linux));
+
+        let mut renamed = files();
+        renamed[1].0 = "runtime/src/other.cpp".to_owned();
+        assert_ne!(base, player_hash_with(renamed, Os::Linux));
+
+        let mut added = files();
+        added.push(("games/acnh/game.cpp".to_owned(), b"x".to_vec()));
+        assert_ne!(base, player_hash_with(added, Os::Linux));
+
+        assert_ne!(base, player_hash_with(files(), Os::Windows));
+    }
+
+    #[test]
+    fn the_player_hash_drops_carriage_returns() {
+        let lf = vec![("CMakeLists.txt".to_owned(), b"a\nb\n".to_vec())];
+        let crlf = vec![("CMakeLists.txt".to_owned(), b"a\r\nb\r\n".to_vec())];
+        assert_eq!(
+            player_hash_with(lf, Os::Linux),
+            player_hash_with(crlf, Os::Linux)
+        );
+    }
+
+    #[test]
+    fn the_player_hash_does_not_depend_on_the_order_the_files_come_in() {
+        let mut reversed = files();
+        reversed.reverse();
+        assert_eq!(
+            player_hash_with(files(), Os::Linux),
+            player_hash_with(reversed, Os::Linux)
+        );
+    }
 }

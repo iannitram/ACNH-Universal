@@ -6,9 +6,9 @@ pub use acnh_core::error::Error;
 pub use acnh_core::gamefolder::GameFolder;
 pub use acnh_core::platform::{AppDirs, Os, Vars};
 pub use acnh_core::prepare::{
-    delivery_folder, delivery_subfolder, install_mod_archive, install_mods, prepare_installed,
-    prepare_with, recomp_hash, recomp_hash_with, rust_version, speedfix_args, speedfix_patch,
-    toolchain_with, Missing, ProcessRunner, Request, ScriptRunner,
+    delivery_folder, delivery_subfolder, install_mod_archive, install_mods, player_hash,
+    prepare_installed, prepare_with, recomp_hash, recomp_hash_with, rust_version, speedfix_args,
+    speedfix_patch, toolchain_with, Missing, ProcessRunner, Request, ScriptRunner,
 };
 pub use acnh_core::recipe::{Hub, Stage, STAGES};
 pub use acnh_core::version::Version;
@@ -227,6 +227,15 @@ pub fn make(paths: &[PathBuf]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "synthetic").unwrap();
     }
+}
+
+/// Record the player stamp a prepared folder needs for the Build stage to be skipped, as a
+/// real build would (the tests' runner builds from this checkout).
+pub fn stamp_player(out: &Path, target: Os) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let hash = player_hash(&root, target).unwrap();
+    std::fs::create_dir_all(out.join("build")).unwrap();
+    std::fs::write(out.join("build/.player-hash"), format!("{hash}\n")).unwrap();
 }
 
 pub fn toolchain_dir(name: &str) -> PathBuf {

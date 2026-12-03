@@ -3,17 +3,20 @@ mod common;
 
 use common::*;
 
-fn seed_all_stages_without_recomp_hash(out: &Path) {
+fn seed_all_stages_without_recomp_hash(out: &Path, target: Os) {
     std::fs::write(out.join(".prepare-tools.json"), "{}").unwrap();
     for stage in STAGES {
         make(&outputs(out, stage));
+        if stage == Stage::Build {
+            stamp_player(out, target);
+        }
     }
 }
 
 #[test]
 fn recompile_with_missing_hash_reruns_and_writes_hash() {
     let req = request("recomp-missing-hash", Os::Linux);
-    seed_all_stages_without_recomp_hash(&req.out);
+    seed_all_stages_without_recomp_hash(&req.out, req.target);
     assert!(!req.out.join("gen/.recomp-hash").exists());
 
     let mut fake = Fake::default();
@@ -37,7 +40,7 @@ fn recompile_with_missing_hash_reruns_and_writes_hash() {
 #[test]
 fn recompile_with_changed_hash_reruns_and_updates_hash() {
     let req = request("recomp-changed-hash", Os::Linux);
-    seed_all_stages_without_recomp_hash(&req.out);
+    seed_all_stages_without_recomp_hash(&req.out, req.target);
     std::fs::write(req.out.join("gen/.recomp-hash"), "stale-hash\n").unwrap();
 
     let mut fake = Fake::default();
@@ -61,7 +64,7 @@ fn recompile_with_changed_hash_reruns_and_updates_hash() {
 #[test]
 fn recompile_with_matching_hash_stays_cached() {
     let req = request("recomp-matching-hash", Os::Linux);
-    seed_all_stages_without_recomp_hash(&req.out);
+    seed_all_stages_without_recomp_hash(&req.out, req.target);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let expected = recomp_hash(&root).unwrap();
     std::fs::write(req.out.join("gen/.recomp-hash"), format!("{expected}\n")).unwrap();
