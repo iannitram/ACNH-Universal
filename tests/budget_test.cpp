@@ -42,6 +42,9 @@ void moved(const char* version, uint64_t scene_extra) {
 
 void check() {
     moved("3.0.3", 8 * kMiB);
+    // 3.0.3's values after the fixes, written out: a wrong slot in budget_values would not match these.
+    const nx::BudgetValues v303 = nx::budget_values(*table_for("3.0.3"));
+    EXPECT(v303.sys == 0xe8df000 && v303.scene == 0x24500000 && v303.others == 0x61600000);
     moved("3.0.2", 0);
     moved("2.0.7", 0);
     // 1.0.0 has no scene extra either (only its cSys moves).

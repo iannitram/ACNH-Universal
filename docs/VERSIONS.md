@@ -44,7 +44,7 @@ python3 tools/setup_acnh.py --game ~/ACNH-3.0.2 --out private/acnh-3.0.2
 | Phive half-built guard (game.cpp, a rare crash while Nook Inc. loads) | Yes | No | No | No |
 | Clear-on-bind fix (game.cpp, nvn_cmd.cpp) | Yes | Yes | Yes | No: the picture stays black |
 | cSys memory budget +64 MiB (game.cpp, per-build table) | Yes | Yes | Yes | No (a 3.8 MB allocation may fail at boot) |
-| cScene memory budget +8 MiB, 3.0.3 only (game.cpp, per-build table; Kapp'n's boat tour) | 3.0.3 only (from cOthers) | No | No | No |
+| cScene memory budget +8 MiB, 3.0.3 only (game.cpp; the per-build table in budget.h; Kapp'n's boat tour) | 3.0.3 only (from cOthers) | No | No | No |
 
 ## Status of the older builds (Windows, 2026-10-25)
 
