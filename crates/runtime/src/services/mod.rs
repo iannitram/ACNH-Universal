@@ -346,6 +346,7 @@ mod tests {
 
     #[test]
     fn process_get_info_constants_and_entropy() {
+        let _g = crate::test_lock::lock();
         let mut rc = 1u32;
         // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
         unsafe {
@@ -434,6 +435,7 @@ mod tests {
 
     #[test]
     fn small_services_bcat_ngc_ro_web_album() {
+        let _g = crate::test_lock::lock();
         let mut count = -1i32;
         assert_eq!(
             // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.

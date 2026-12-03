@@ -78,6 +78,7 @@ mod tests {
 
     #[test]
     fn host_log_reaches_the_installed_callback_and_blanks_nul_bytes() {
+        let _g = crate::test_lock::lock();
         set_log(Some(sink));
         set_log(None); // a table without a callback keeps the one already installed
         host_log("one\0two");
