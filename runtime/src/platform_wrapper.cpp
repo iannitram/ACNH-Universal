@@ -469,13 +469,11 @@ uint32_t audio_queued() { return acnh_platform_audio_queued(); }
 void audio_pause(bool paused) { acnh_platform_audio_pause(paused); }
 
 // ---- memory, threads, time and files, moved to crates/runtime/src/platform/unix.rs ----
-// The Linux and macOS hosts keep their Windows counterparts; iOS keeps reserve and game_root.
-
-#if (defined(__linux__) && !defined(__ANDROID__)) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
-bool reserve(uint64_t addr, uint64_t size) { return acnh_platform_reserve(addr, size); }
-#endif
+// The Linux and macOS hosts keep their Windows counterparts; iOS keeps game_root.
 
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+bool reserve(uint64_t addr, uint64_t size) { return acnh_platform_reserve(addr, size); }
+
 bool commit(uint64_t addr, uint64_t size) { return acnh_platform_commit(addr, size); }
 
 void decommit(uint64_t addr, uint64_t size) { acnh_platform_decommit(addr, size); }
