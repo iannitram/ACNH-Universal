@@ -26,7 +26,7 @@ extern "C" {
     fn getpagesize() -> c_int;
 }
 
-// <time.h>: a relative, monotonic sleep that restarts itself after a signal, as the Linux C++ had.
+// <time.h>: a relative, monotonic sleep; after a signal the loop in `sleep_ns` sleeps what is left.
 /// cbindgen:ignore
 #[allow(unused_doc_comments)]
 #[cfg(target_os = "linux")]
@@ -88,9 +88,9 @@ const VM_REGION_BASIC_INFO_64: c_int = 9;
 const VM_FLAGS_FIXED: c_int = 0;
 
 /// `struct vm_region_basic_info_64` from `<mach/vm_region.h>` (the 64-bit variant: `mach_vm_region`
-/// with `VM_REGION_BASIC_INFO_64`).
+/// with `VM_REGION_BASIC_INFO_64`). The header packs it to 4 bytes (36 bytes, count 9).
 #[cfg(target_os = "macos")]
-#[repr(C)]
+#[repr(C, packed(4))]
 #[derive(Default)]
 struct VmRegionBasicInfo64 {
     protection: libc::vm_prot_t,
@@ -300,23 +300,25 @@ struct ThreadStart {
 
 #[cfg(target_os = "linux")]
 extern "C" fn thread_entry(p: *mut c_void) -> *mut c_void {
-    // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back.
-    let start = unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
-    (start.fn_)(start.arg);
+    // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back and
+    // frees it here, before the function runs (which may end the thread with `exit_thread`).
+    let ThreadStart { fn_, arg } = *unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
+    fn_(arg);
     std::ptr::null_mut()
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 extern "C" fn thread_entry(p: *mut c_void) -> *mut c_void {
-    // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back.
-    let start = unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
+    // SAFETY: `p` came from `Box::into_raw` in `start_thread`; this thread takes that one box back and
+    // frees it here, before the function runs (which may end the thread with `exit_thread`).
+    let ThreadStart { fn_, arg } = *unsafe { Box::from_raw(p.cast::<ThreadStart>()) };
     // The game's threads (render, jobs, audio) are latency critical: default QoS lets macOS run them
     // on the M1's efficiency cores and stretch their sleeps and wakeups.
     // SAFETY: this only sets the calling thread's own QoS class; it has no other preconditions.
     unsafe {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     }
-    (start.fn_)(start.arg);
+    fn_(arg);
     std::ptr::null_mut()
 }
 
@@ -396,13 +398,15 @@ pub extern "C" fn acnh_platform_sleep_ns(ns: i64) {
     };
     #[cfg(target_os = "linux")]
     {
+        let mut req = ts;
         let mut remain = ts;
         loop {
-            // SAFETY: `ts` is a valid relative timespec; the syscall only reads it and updates `remain`.
-            let r = unsafe { clock_nanosleep(libc::CLOCK_MONOTONIC, 0, &ts, &mut remain) };
+            // SAFETY: `req` is a valid relative timespec; the call only reads it and fills `remain`.
+            let r = unsafe { clock_nanosleep(libc::CLOCK_MONOTONIC, 0, &req, &mut remain) };
             if r != libc::EINTR {
                 break;
             }
+            req = remain; // interrupted: sleep the time left, not the whole span again
         }
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -578,7 +582,7 @@ pub extern "C" fn acnh_platform_data_root(
 pub extern "C" fn acnh_platform_thread_cpu_watch() {
     let every = std::env::var("NX_THREAD_CPU")
         .ok()
-        .and_then(|e| e.trim().parse::<i32>().ok())
+        .map(|e| atoi(&e))
         .unwrap_or(0);
     if every <= 0 {
         return;
@@ -587,6 +591,28 @@ pub extern "C" fn acnh_platform_thread_cpu_watch() {
         .name("thread cpu".to_string())
         .spawn(move || thread_cpu_loop(every))
         .ok();
+}
+
+/// C `atoi` for the seconds: optional blanks and sign, then the leading digits ("5s" is 5, garbage is 0).
+#[cfg(target_os = "macos")]
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let (neg, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let n = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i32, |n, d| {
+            n.saturating_mul(10).saturating_add((d - b'0') as i32)
+        });
+    if neg {
+        -n
+    } else {
+        n
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -662,7 +688,7 @@ fn thread_cpu_loop(every: i32) {
                     .map(|prev| t - prev)
                     .unwrap_or(0.0);
                 let mut name = [0 as c_char; 64];
-                // SAFETY: `pthread_mach_thread_np` maps the port to the pthread; the buffer is 64 bytes.
+                // SAFETY: `pthread_from_mach_thread_np` maps the port to the pthread; the buffer is 64 bytes.
                 let pt = unsafe { libc::pthread_from_mach_thread_np(thread) };
                 if pt != 0 {
                     // SAFETY: `pt` is a live pthread and `name` is a 64-byte writable buffer.
@@ -733,6 +759,29 @@ mod tests {
         assert_eq!(decommit_span(page / 2, 2 * page, page), (page, 2 * page));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vm_region_info_matches_the_darwin_header() {
+        assert_eq!(std::mem::size_of::<VmRegionBasicInfo64>(), 36);
+        assert_eq!(vm_region_basic_info_count_64(), 9);
+        assert_eq!(atoi("5s"), 5);
+        assert_eq!(atoi(" 12"), 12);
+        assert_eq!(atoi("x"), 0);
+        assert_eq!(atoi(""), 0);
+        assert_eq!(atoi("-3"), -3);
+    }
+
+    /// Unmaps the test reservation when dropped, even if an assert fails.
+    struct Unmap(u64, u64);
+    impl Drop for Unmap {
+        fn drop(&mut self) {
+            // SAFETY: the two values are the reservation the test made.
+            unsafe {
+                libc::munmap(self.0 as *mut c_void, self.1 as size_t);
+            }
+        }
+    }
+
     #[test]
     fn reserve_commit_decommit_round_trip_at_a_fixed_address() {
         const BASE: u64 = 0x5000_0000_0000; // 80 TiB: high, and inside a 47-bit user space
@@ -743,6 +792,7 @@ mod tests {
             );
             return;
         }
+        let _unmap = Unmap(BASE, SIZE);
         assert!(acnh_platform_commit(BASE, SIZE));
 
         let page = page_size() as usize;
@@ -784,11 +834,6 @@ mod tests {
             } else {
                 assert_eq!(*b, pattern(i), "untouched byte {i} lost its data");
             }
-        }
-
-        // SAFETY: `BASE`/`SIZE` are the reservation made above.
-        unsafe {
-            libc::munmap(BASE as *mut c_void, SIZE as size_t);
         }
     }
 
