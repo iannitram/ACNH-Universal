@@ -18,6 +18,13 @@ crate-type = ["rlib", "staticlib"]
 # library into it. Off by default: the workspace builds and tests without a C++ toolchain.
 player = ["dep:cmake"]
 
+[lints.rust]
+# `acnh_sdl_host`: set only by the player's own staticlib builds (build.rs, `acnh-universal build`,
+# tools/build_ios.sh) through RUSTFLAGS. It links the SDL3 window, loop and pickers (`src/platform/sdl`)
+# to the SDL and `acnh_platform_host_*` symbols the C++ player defines. A cargo feature would be
+# switched on by `--all-features` in the workspace tests, whose binaries do not define them.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(acnh_sdl_host)'] }
+
 [dependencies]
 
 # The save-relay adapter in the iPad's player (`src/relay.rs`, issue #172): the same

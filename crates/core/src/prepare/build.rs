@@ -168,6 +168,12 @@ pub(super) fn build_runtime(
         "CARGO_BUILD_BUILD_DIR".to_owned(),
         target.display().to_string(),
     ));
+    // The player links SDL: this archive's window, loop and pickers call the C++ host, which is
+    // what `--cfg acnh_sdl_host` switches on (appended to any flags already set).
+    cargo_env.push((
+        "CARGO_ENCODED_RUSTFLAGS".to_owned(),
+        encoded_rustflags_with_sdl_host(),
+    ));
     run_logged(
         stage,
         &cargo,
@@ -201,6 +207,21 @@ pub(super) fn build_runtime(
         .and_then(|h| h.parent().map(Path::to_path_buf))
         .ok_or_else(|| stage_err(stage, "cbindgen did not generate acnh_runtime.h".to_owned()))?;
     Ok((lib, include))
+}
+
+/// `CARGO_ENCODED_RUSTFLAGS` (0x1f-separated): the caller's flags, from the same variable or from
+/// `RUSTFLAGS`, then `--cfg acnh_sdl_host`.
+fn encoded_rustflags_with_sdl_host() -> String {
+    let mut flags: Vec<String> = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        Ok(encoded) => encoded.split('\x1f').map(str::to_owned).collect(),
+        Err(_) => std::env::var("RUSTFLAGS")
+            .map(|f| f.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default(),
+    };
+    flags.retain(|f| !f.is_empty());
+    flags.push("--cfg".to_owned());
+    flags.push("acnh_sdl_host".to_owned());
+    flags.join("\x1f")
 }
 
 /// The newest `<dir>/**/acnh-runtime*/**/out/include/acnh_runtime.h`.
