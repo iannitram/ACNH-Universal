@@ -128,7 +128,7 @@ struct Host {
     int calls = 0;                     // in progress, under g_mu
     std::atomic<bool> closed{false};   // by the game, under g_mu; a call still in progress ends with EBADF
     std::atomic<bool> nonblock{false};  // as the game asked
-    bool reuse_addr = false, reuse_port = false;  // the game's, as last set (macOS mirrors the first into the host)
+    std::atomic<bool> reuse_addr{false}, reuse_port{false};  // the game's, as last set (macOS mirrors the first into the host)
     std::atomic<bool> no_keep{false};  // a new socket could not stand on it after the Close
     std::atomic<int64_t> rcv_us{0}, snd_us{0};  // a datagram socket's timeouts; 0: none
     std::atomic<uint32_t> peer{0};  // a connected datagram socket's peer (host byte order), for its sends' count
