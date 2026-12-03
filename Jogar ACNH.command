@@ -7,6 +7,18 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 cd "$REPO" || { echo "Project Dodo folder not found ($REPO)"; read -r -p "Press Enter to close"; exit 1; }
 BUILD=private/acnh/build
 
+# The pt-BR fan translation, when its zip is in Downloads and not installed yet: copied to private/translations, where
+# the launcher's Prepare finds it. Settings > Brazilian Portuguese fan translation then turns it on, and the next
+# Prepare installs it (archives as the game reads them, long dialogue lines re-wrapped). It stays on this computer:
+# private/ is never published. This runs before the launcher opens, so the first Prepare already sees the zip.
+if [ ! -d private/acnh/mods/ptbr/romfs ]; then
+  ptbr=$(ls -t "$HOME"/Downloads/acnh_ptbr*.zip 2>/dev/null | head -1)
+  if [ -n "$ptbr" ] && [ ! -f "private/translations/$(basename "$ptbr")" ] && mkdir -p private/translations &&
+     cp "$ptbr" private/translations/; then
+    echo "pt-BR translation copied to private/translations ($ptbr): turn on Settings > Brazilian Portuguese fan translation"
+  fi
+fi
+
 # Not set up yet: the launcher (the Mac app's own, acnh-app beside acnh-universal; built here the first time, a few
 # minutes) asks for the game folder, prepares the game from it and starts it.
 if [ ! -x "$BUILD/acnh" ]; then
@@ -42,17 +54,6 @@ if command -v ninja >/dev/null && [ -f "$BUILD/build.ninja" ]; then
   fi
   rmdir private/build.lock 2>/dev/null
   trap - EXIT
-fi
-
-# The pt-BR fan translation, when its zip is in Downloads and not installed yet: copied to private/translations, where
-# the launcher's Prepare finds it. With Settings > pt-BR on, the next Prepare installs it (archives as the game reads
-# them, long dialogue lines re-wrapped). It stays on this computer: private/ is never published.
-if [ ! -d private/acnh/mods/ptbr/romfs ]; then
-  ptbr=$(ls -t "$HOME"/Downloads/acnh_ptbr*.zip 2>/dev/null | head -1)
-  if [ -n "$ptbr" ] && [ ! -f "private/translations/$(basename "$ptbr")" ] && mkdir -p private/translations &&
-     cp "$ptbr" private/translations/; then
-    echo "pt-BR translation copied to private/translations ($ptbr): turn on Settings > pt-BR, then Prepare"
-  fi
 fi
 
 echo "Starting Animal Crossing: New Horizons..."
