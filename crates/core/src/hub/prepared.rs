@@ -792,7 +792,9 @@ pub fn pull_prepared_desktop(
             },
         )?;
         swap_in(&stage_path, &dest, &backup, had_old)?;
-        write_prepared_index(&dest, &manifest)?;
+        // The game is installed and verified; the index only speeds up the next pull, so a
+        // failure to write it must not turn a finished install into a reported error.
+        let _ = write_prepared_index(&dest, &manifest);
         Ok(dest)
     })()
     .map_err(transfer_error)
