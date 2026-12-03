@@ -47,5 +47,6 @@ peer: gilrs (crate) | MIT or Apache-2.0 | gamepad input on desktop
 | `crates/runtime/src/kernel.rs` (yield back-off) | fedebuonco/nxrt c41d913 `runtime/yield_backoff.{c,h}` | Unlicense | header comment in kernel.rs (the C++ copy was removed in #327) |
 | crates/core atomic write | iannitram/craft-libs f3327e14ca55e6ff65ab82e629917b38a6590e3a crates/atomic | MIT OR Apache-2.0 | header comment in crates/core/src/platform.rs |
 | `runtime/src/nvn/nvn_zero_copy.cpp` (Mali off by default) | YousefMohsen0/ACNHRecomp dd72002a77e402fcf4877f8ff4bf7ac57a431fbc | MIT | header comment in nvn_zero_copy.cpp |
+| `games/acnh/budget.h` (cScene +8 MiB on 3.0.3) | darkwingduck32/ACNHRecomp f77fbb55 "Reserve scene memory for Kapp'n boat tours on ACNH 3.0.3" | MIT | header comment in budget.h (#468) |
 | `third_party/patches/libadrenotools/0001-*.patch` | bylaws/libadrenotools pull 27, commit 2b227dd57b39e5ff29112e734ea05458b21161cf (Henrik Rydgard; open, unmerged) | BSD-2-Clause (Billy Laws) | patch header, `third_party/patches/libadrenotools/README.md` and `LICENSE.BSD-2-Clause`, `NOTICE` (#462) |
 | `third_party/patches/libadrenotools/0002-*.patch` | bylaws/liblinkernsbypass pull 6, head 6b3451824a4cc7a2859f3b2306661987d522c5e6 (Henrik Rydgard; open, unmerged) | BSD-2-Clause (Billy Laws) | same (#462) |
