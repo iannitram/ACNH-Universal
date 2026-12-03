@@ -303,8 +303,8 @@ fn outlined(t: u64, words: &[u32], t0: u64) -> u64 {
     let mut m = 0u64;
     let mut saved = 0u64;
     let start = ((t - t0) >> 2) as usize;
-    let end = (start + 64).min(words.len());
-    for &w in &words[start..end] {
+    let end = start.saturating_add(64).min(words.len());
+    for &w in words.get(start..end).unwrap_or(&[]) {
         if w & 0xFE40_03E0 == 0xA800_03E0 {
             // stp to the stack
             saved |= (1u64 << (w & 31)) | (1u64 << (w >> 10 & 31));

@@ -584,6 +584,9 @@ fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u6
                 v = (v << s) >> s;
             }
             let t = anchor.wrapping_add(v.wrapping_shl(shift));
+            if t == f.end as i64 {
+                continue; // an unreachable default's empty block: no miss (as jumptables::read_entries)
+            }
             if !(f.start as i64 <= t && t < f.end as i64) || !insns.contains(t as u64) {
                 misses += 1;
                 if count.is_none() && misses > 4 {
