@@ -646,6 +646,8 @@ pub fn download_game_from_relay_watched(
 #[cfg(feature = "cloud-stream")]
 mod cloud_stream;
 
+pub mod loopback;
+
 #[cfg(feature = "cloud-stream")]
 pub use cloud_stream::{collect_linux_cloud_files, upload_game_to_dropbox, DropboxStreamTransport};
 
