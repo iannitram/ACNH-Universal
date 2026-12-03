@@ -216,7 +216,7 @@ fn a_linux_hub_without_python_has_nothing_missing() {
     let base = temp("linux-no-python");
     let bin = base.join("usr/bin");
     for tool in [
-        "clang", "clang++", "curl", "cargo", "tar", "zstd", "patchelf",
+        "clang", "clang++", "curl", "cargo", "tar", "zstd", "patchelf", "patch",
     ] {
         file(&bin.join(tool));
     }

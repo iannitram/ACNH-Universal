@@ -142,6 +142,14 @@ pub fn toolchain_with(os: Os, path: impl AsRef<OsStr>, homebrew: &[PathBuf]) -> 
             true,
         ));
     }
+    if os == Os::Linux && find_tool(&dirs, os, "patch").is_none() {
+        missing.push(missing_piece(
+            "patch",
+            "the shader tool's build applies its patches with it.",
+            install_command(os, "patch"),
+            false,
+        ));
+    }
     if os == Os::Mac {
         if !has_xcode(&dirs) {
             missing.push(missing_piece(
