@@ -1052,26 +1052,30 @@ pub fn config_save() -> bool {
     let data_root = host_data_root();
     let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
     if st.unread {
-        // The file's settings, with what was set since on top; not readable yet: it stays as it is.
+        // Still unreadable: it stays as it is, and the save fails. Gone since: the settings are written as a fresh file.
         let text = match read_ini(&config_path(&data_root)) {
-            IniRead::Ok(text) => text,
-            IniRead::Missing | IniRead::Failed => return false,
+            IniRead::Ok(text) => Some(text),
+            IniRead::Missing => None,
+            IniRead::Failed => return false,
         };
-        let mut all = Vec::new();
-        parse_into(&text, &mut all);
-        for (k, v) in &st.entries {
-            match all.iter_mut().find(|(ak, _)| ak == k) {
-                Some(entry) => entry.1 = v.clone(),
-                None => all.push((k.clone(), v.clone())),
-            }
-        }
-        st.entries = all;
         st.unread = false;
-        GENERATION.fetch_add(1, Ordering::AcqRel); // for those that keep a setting until it changes
-        host_log(&format!(
-            "config: {} can be read now: its settings are kept",
-            config_path(&data_root).display()
-        ));
+        if let Some(text) = text {
+            // The file's settings, with what was set since on top.
+            let mut all = Vec::new();
+            parse_into(&text, &mut all);
+            for (k, v) in &st.entries {
+                match all.iter_mut().find(|(ak, _)| ak == k) {
+                    Some(entry) => entry.1 = v.clone(),
+                    None => all.push((k.clone(), v.clone())),
+                }
+            }
+            st.entries = all;
+            GENERATION.fetch_add(1, Ordering::AcqRel); // for those that keep a setting until it changes
+            host_log(&format!(
+                "config: {} can be read now: its settings are kept",
+                config_path(&data_root).display()
+            ));
+        }
     }
     let mut sections: Vec<String> = Vec::new();
     for (k, _) in &st.entries {
@@ -1626,6 +1630,29 @@ video.frame_rate = 60
         assert!(written.contains("mode = handheld"));
         assert!(written.contains("upscaler = fsr"));
         assert!(written.contains("kept = yes"));
+    }
+
+    #[test]
+    fn config_unreadable_then_missing_is_written_fresh() {
+        let g = TestGuard::new("unread_missing");
+        let path = g.dir.join("config.ini");
+        fs::create_dir(&path).unwrap();
+
+        config_load();
+        config_set("video.mode", "handheld");
+        assert!(!config_save());
+
+        // Gone since: the settings are written as a fresh file, and it is no longer unread.
+        fs::remove_dir(&path).unwrap();
+        assert!(config_save());
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("mode = handheld"));
+        config_set("video.upscaler", "fsr");
+        assert!(config_save());
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("upscaler = fsr"));
     }
 
     #[cfg(unix)]
