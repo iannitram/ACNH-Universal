@@ -213,10 +213,39 @@ fn hash_file(path: &Path) -> Result<(u64, String)> {
     crate::fsutil::size_and_sha256(path)
 }
 
-// Walk only recognized roots, and reject symlinks rather than follow them.
-fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>) -> Result<()> {
-    let dir = root.join(relative);
-    match fs::symlink_metadata(&dir) {
+fn aoc_link_target(root: &Path, link: &Path) -> Option<PathBuf> {
+    if !crate::platform::is_dir_link(link) {
+        return None;
+    }
+    let source_file = root.join("game_source.txt");
+    let meta = fs::symlink_metadata(&source_file).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let text = fs::read_to_string(&source_file).ok()?;
+    let game_raw = text.lines().next()?.trim();
+    if game_raw.is_empty() {
+        return None;
+    }
+    let game = fs::canonicalize(game_raw).ok()?;
+    let target = fs::canonicalize(link).ok()?;
+    if target.is_dir() && target.starts_with(game.join("aoc")) {
+        Some(target)
+    } else {
+        None
+    }
+}
+
+// Walk only recognized roots, and reject symlinks rather than follow them
+// (except vetted `aoc/<name>` directory links into `game_source.txt`).
+fn collect(
+    root: &Path,
+    dir: &Path,
+    relative: &str,
+    layout: &Layout,
+    items: &mut Vec<(Entry, PathBuf)>,
+) -> Result<()> {
+    match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => {
@@ -234,41 +263,53 @@ fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>)
             continue;
         }
         let path = format!("{relative}/{name}");
+        let disk_path = entry.path();
         let kind = entry.file_type()?;
-        if kind.is_symlink() {
+        if kind.is_symlink() || crate::platform::is_dir_link(&disk_path) {
+            if relative == "aoc" {
+                if let Some(target) = aoc_link_target(root, &disk_path) {
+                    collect(root, &target, &path, layout, items)?;
+                    continue;
+                }
+            }
             return Err(hub_error("prepared path is a symlink"));
         }
         if kind.is_dir() {
-            collect(root, &path, layout, files)?;
+            collect(root, &disk_path, &path, layout, items)?;
         } else if kind.is_file() && allowed(&path, layout) {
-            let (size, hash) = hash_file(&file_path(root, &path, false)?)?;
-            files.push(Entry { path, size, hash });
+            let (size, hash) = hash_file(&disk_path)?;
+            items.push((Entry { path, size, hash }, disk_path));
         }
     }
     Ok(())
 }
 
-fn make_manifest(root: &Path, layout: &Layout) -> Result<Manifest> {
+fn make_manifest(root: &Path, layout: &Layout) -> Result<(Manifest, Vec<PathBuf>)> {
     require_dir(root)?;
-    let mut files = Vec::new();
+    let mut items = Vec::new();
     for &name in layout.root_files {
-        let (size, hash) = hash_file(&file_path(root, name, false)?)?;
-        files.push(Entry {
-            path: name.into(),
-            size,
-            hash,
-        });
+        let disk_path = file_path(root, name, false)?;
+        let (size, hash) = hash_file(&disk_path)?;
+        items.push((
+            Entry {
+                path: name.into(),
+                size,
+                hash,
+            },
+            disk_path,
+        ));
     }
     for dir in ["analysis", "aoc", "fonts", "mods"] {
-        collect(root, dir, layout, &mut files)?;
+        collect(root, &root.join(dir), dir, layout, &mut items)?;
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    items.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+    let (files, paths): (Vec<Entry>, Vec<PathBuf>) = items.into_iter().unzip();
     let result = Manifest {
         target: layout.name.into(),
         files,
     };
     validate(&result, layout)?;
-    Ok(result)
+    Ok((result, paths))
 }
 
 /// Serve prepared data for `target` (Android, Linux or Windows) to a locally remembered peer
@@ -287,7 +328,7 @@ pub fn serve_prepared(
         let peer = trusted(dirs, device)?;
         let key = pairing_key(&peer)?;
         let mut channel = handshake_for(t, &key, target, true, DATA_WIRE)?;
-        let manifest = make_manifest(root, layout)?;
+        let (manifest, paths) = make_manifest(root, layout)?;
         let text = serde_json::to_vec(&manifest)
             .map_err(|_| hub_error("invalid prepared data manifest"))?;
         if text.len() > MAX_MANIFEST {
@@ -301,7 +342,7 @@ pub fn serve_prepared(
             if have.contains(&i) {
                 continue;
             }
-            let mut source = File::open(file_path(root, &entry.path, false)?)?;
+            let mut source = File::open(&paths[i])?;
             let mut remaining = entry.size;
             let mut index = 0u64;
             while remaining > 0 {
@@ -627,7 +668,15 @@ fn pull_verified_to_stage(
         Err(Error::Io(_)) => return Err(hub_error("prepared data is not available")),
         Err(error) => return Err(error),
     };
-    let text = channel.receive(t, b"prepared-manifest/v1", MAX_MANIFEST)?;
+    let text = match channel.receive(t, b"prepared-manifest/v1", MAX_MANIFEST) {
+        Ok(text) => text,
+        Err(Error::Io(_)) => {
+            return Err(hub_error(
+                "the hub refused the prepared set; see the hub's log",
+            ))
+        }
+        Err(error) => return Err(error),
+    };
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|_| hub_error("invalid prepared data manifest"))?;
     validate(&manifest, layout)?;
@@ -1027,5 +1076,33 @@ mod tests {
         assert!(recover_install(&dest, &backup, &stage, false).unwrap());
         assert_eq!(fs::read(dest.join("new")).unwrap(), b"new tree");
         assert!(!backup.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn make_manifest_refuses_symlinks_outside_aoc() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("prepared");
+        let game = temp.path().join("game");
+        fs::create_dir_all(root.join("analysis")).unwrap();
+        fs::create_dir_all(game.join("analysis")).unwrap();
+        fs::write(root.join("romfs.pak"), b"romfs").unwrap();
+        fs::write(root.join("spirv.pak"), b"spirv").unwrap();
+        fs::write(game.join("analysis/main.bin"), b"main").unwrap();
+        fs::write(
+            root.join("game_source.txt"),
+            format!("{}\n", game.display()),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            game.join("analysis/main.bin"),
+            root.join("analysis/main.bin"),
+        )
+        .unwrap();
+        let err = match make_manifest(&root, &LINUX) {
+            Ok(_) => panic!("expected symlink under analysis/ to be refused"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("prepared path is a symlink"));
     }
 }
