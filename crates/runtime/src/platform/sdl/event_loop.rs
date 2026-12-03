@@ -145,10 +145,16 @@ unsafe fn dispatch(event: &mut SdlEvent) {
         SDL_EVENT_WINDOW_ENTER_FULLSCREEN => {
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
             set_fullscreen_setting(true);
+            // Linux read the display again here (the mode can change with the fullscreen).
+            #[cfg(target_os = "linux")]
+            window::update_refresh_hz();
         }
         SDL_EVENT_WINDOW_LEAVE_FULLSCREEN => {
             #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
             set_fullscreen_setting(false);
+            // Linux read the display again here (the mode can change with the fullscreen).
+            #[cfg(target_os = "linux")]
+            window::update_refresh_hz();
         }
         SDL_EVENT_KEY_DOWN => {
             // SAFETY: the keyboard event variant is what the type says.

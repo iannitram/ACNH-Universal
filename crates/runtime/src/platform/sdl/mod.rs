@@ -15,6 +15,7 @@ use crate::sync::LockExt;
 
 mod event_loop;
 mod pick;
+/// cbindgen:ignore
 mod sys;
 mod window;
 
@@ -35,6 +36,8 @@ pub use window::{
 
 // ---- the C++ host callbacks the loop itself uses -----------------------------------------------
 
+/// cbindgen:ignore
+#[allow(unused_doc_comments)]
 extern "C" {
     /// `nx::ui::ui_event`: the settings screen and its own input.
     fn acnh_platform_host_ui_event(event: *const c_void);

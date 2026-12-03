@@ -106,6 +106,13 @@ fn keep_filter(extension: &str) -> *mut c_void {
     // The CString buffers stay where they are when the struct moves; the box keeps both alive and
     // gives the filter a stable address for SDL.
     let mut kept = KEPT_FILTERS.lock_or_recover();
+    // One filter for each extension, as the C++ kept: asking again reuses it.
+    if let Some(found) = kept
+        .iter()
+        .find(|k| k._name.to_bytes() == extension.as_bytes())
+    {
+        return &found.filter as *const SdlDialogFileFilter as *mut c_void;
+    }
     kept.push(Box::new(KeptFilter {
         _name: name,
         _pattern: pattern,
