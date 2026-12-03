@@ -56,6 +56,7 @@ dependencies = [
  "flate2",
  "hmac 0.12.1",
  "image",
+ "log",
  "lz4_flex",
  "lzma-rs",
  "mdns-sd",
