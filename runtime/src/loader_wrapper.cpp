@@ -248,6 +248,13 @@ std::string log_file_path() {
     return std::string(buf, n < sizeof(buf) ? n : sizeof(buf) - 1);
 }
 
+std::string prev_log_file_path() {
+    ensure_host();
+    char buf[4096];
+    size_t n = acnh_loader_prev_log_path(buf, sizeof(buf));
+    return std::string(buf, n < sizeof(buf) ? n : sizeof(buf) - 1);
+}
+
 void log_flush() {
     ensure_host();
     acnh_loader_log_flush();
