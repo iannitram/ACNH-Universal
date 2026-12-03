@@ -34,7 +34,7 @@ void button_input(CPU& c) { acnh_button_input(c, kPageTurner207); }
 
 // The software keyboard's manager (main+204ff60, x0; reached each frame through main+205fe90) drops the keys while
 // its state (+0x20) is one of its idle ones (+0x230, +0x38, +0xe0) or +0x163e9 is set: otherwise its text entry is
-// open and the PC keyboard types (runtime/src/hle_hid.cpp); closed, the keys drive the pad again.
+// open and the PC keyboard types (input/); closed, the keys drive the pad again.
 void text_entry(CPU& c) {
     uint64_t m = c.x[0], st = ld<uint64_t>(m + 0x20);
     plat::keyboard_text_entry(st && st != m + 0x230 && st != m + 0x38 && st != m + 0xe0 && !ld<uint8_t>(m + 0x163e9));

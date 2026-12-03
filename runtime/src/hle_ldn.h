@@ -1,4 +1,4 @@
-// What nn::ldn (hle_ldn.cpp), nn::socket on its network (hle_vsock.cpp) and the link (ldn_link.cpp) share.
+// What nn::ldn (services/ldn.rs), nn::socket on its network (hle_vsock.cpp) and the link (ldn_link.cpp) share.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -25,7 +25,7 @@ void vsock_reset();  // the session is over: no socket stays open for the next o
 
 // The link between consoles, ldn_mitm's protocol (ldn_link.cpp).
 void link_host_start();
-void link_stop();           // host or station: every connection ends (no lock of hle_ldn.cpp held)
+void link_stop();           // host or station: every connection ends (no lock of services/ldn.rs held)
 void link_push_info();      // host: the NetworkInfo to every station
 int link_scan(ldn::NetworkInfo* out, int max, const uint8_t* filter);  // hosts nearby: how many
 // Joins the host of the scanned network with this BSSID, as this node (its address filled in here): the node it got,
@@ -39,7 +39,7 @@ struct LinkStatus {
 };
 LinkStatus link_status();
 
-// What the link asks hle_ldn.cpp.
+// What the link asks services/ldn.rs.
 bool ldn_link_info(ldn::NetworkInfo* out);  // the hosted network's
 // host: a station's node in a free slot: its number, or -1. own_ip: this computer's address on the station's
 // connection, which becomes the host's node address when it is the first station (0: keep it).

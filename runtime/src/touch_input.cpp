@@ -124,7 +124,7 @@ void touch_input_pad(PadState& p, uint64_t now_ns) {
         return;
     }
     // The stick pushed past its ring also holds the run button; the Android host explains why only past the ring, after a
-    // moment, and back inside it to stop (platform_android_input.cpp read_pad).
+    // moment, and back inside it to stop (platform_android_input_wrapper.cpp read_pad).
     constexpr float kRing = 0.12f, kRunOn = 1.3f, kRunOff = 1.1f;
     constexpr uint64_t kRunDelayNs = 250'000'000;
     const bool can_run = config_get_bool("input.touch_run", true) && !(keyboard_state_known() && keyboard_typing());

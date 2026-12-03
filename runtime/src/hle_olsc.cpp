@@ -2,7 +2,7 @@
 //
 // Nextendo's cloud saves are reserved to its official applications (and limited to Splatoon 3, 5 MB), so the backup
 // the game makes is a local one: <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the
-// settings screen with the others (saves.cpp: the 3 newest automatic ones of each island are kept, apart from the
+// settings screen with the others (saves/mod.rs: the 3 newest automatic ones of each island are kept, apart from the
 // player's own, so automatic backups never push those out). ACNH keeps one island per console, so each
 // island (save profile) has one Island Backup, whatever user the game names; only the island being played is backed up.
 //
@@ -103,7 +103,7 @@ void save_state(const State& s) {
     std::error_code ec;
     fs::create_directories(p.parent_path(), ec);
     fs::path tmp = p;
-    tmp += ".new";  // not ".tmp": saves.cpp deletes those there as abandoned backups
+    tmp += ".new";  // not ".tmp": saves/backup.rs deletes those there as abandoned backups
     {
         std::ofstream out(tmp, std::ios::trunc);
         out << "setting=" << s.setting << "\ncustom=" << s.custom << "\nbackup=" << s.backup << "\ntime=" << s.time

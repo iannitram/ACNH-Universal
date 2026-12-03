@@ -1,7 +1,7 @@
 // The iPhone and iPad first-start game download (issue #231; SPEC M18). The small .ipa holds the player and no game;
 // when the game root has no analysis/main.bin, crates/runtime/src/platform/unix_main.rs calls nx_appgame_first_start (on
-// the game's thread)
-// before the game boots. This file shows the screens (Dropbox sign-in, "Download the game (about N GB)?", progress)
+// the game's thread) before the game boots. This file shows the screens (Dropbox sign-in,
+// "Download the game (about N GB)?", progress)
 // and moves the bytes in a background URLSession; the plan, the hash checks and the install are Rust
 // (crates/runtime/src/appgame.rs through acnh_appgame_*, which build on acnh_core::appgame), and the Dropbox
 // sign-in and token are Rust too (appgame_ios.rs).

@@ -17,7 +17,7 @@ void game_clock_set_offset(int64_t offset);
 // The time a faster clock gained, into config.ini: when the game is closed or sent to the background.
 void game_clock_save();
 
-// svc_time.cpp: rewrites the system clocks in time:u's shared memory (once the game has mapped it).
+// time.rs: rewrites the system clocks in time:u's shared memory (once the game has mapped it).
 void nx_time_refresh_shared_clocks();
 
 }  // namespace nx

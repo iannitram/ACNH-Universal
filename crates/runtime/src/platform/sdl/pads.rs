@@ -343,7 +343,7 @@ pub(super) fn sample_input() {
         !window.is_null() && unsafe { SDL_GetWindowFlags(window) } & SDL_WINDOW_INPUT_FOCUS != 0;
     let typing = crate::input::acnh_input_keyboard_typing();
 
-    // The keys reach the game as a USB keyboard too (hle_hid.cpp). While its text entry takes
+    // The keys reach the game as a USB keyboard too (input/). While its text entry takes
     // them, they type and only the arrows, Enter and Backspace stay on the pad.
     let held: Option<Vec<bool>> = if focused {
         // SAFETY: SDL owns SDL_SCANCODE_COUNT entries valid until the next pump.

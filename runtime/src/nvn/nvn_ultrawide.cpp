@@ -115,7 +115,8 @@ Scale wanted(uint64_t present) {
     } else if (int rows = std::atoi(r.c_str()); rows > 0) {
         s = rows / native;
     }
-    s *= plat::dynamic_render_scale();  // thermal.cpp: fewer rows while the GPU cannot keep up (output unchanged)
+    // platform/thermal.rs: fewer rows while the GPU cannot keep up (output unchanged)
+    s *= plat::dynamic_render_scale();
     s = std::clamp(s, 0.25, 2.0);  // 2: 2160 rows (4K)
     // Never more rows than the screen has (NX_UW_CAP=0: no cap). Taken here, in the scale every target and every
     // shader patch uses: capping the targets alone (as uw_resize did) left the shaders that read a target by pixel

@@ -234,7 +234,7 @@ void frame_presented() {
     uint64_t now = monotonic_ns();
     if (last) {
         double ms = double(now - last) / 1e6;
-        thermal_frame(now - last);  // the thermal governor's late frames (thermal.cpp)
+        thermal_frame(now - last);  // the thermal governor's late frames (platform/thermal.rs)
         bins[ms < 14 ? 0 : ms < 19 ? 1 : ms < 25 ? 2 : ms < 31 ? 3 : ms < 36 ? 4 : ms < 50 ? 5 : 6]++;
     }
     last = now;
