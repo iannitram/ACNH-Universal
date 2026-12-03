@@ -1071,7 +1071,10 @@ std::string driver_trial_start(const std::string& pick) {
     if (g_trial_paused) return pick;  // left already: Android may end the app
     g_trial = std::make_unique<nx::DriverTrial>(g_cache_dir + "/driver_trial.txt");
     const std::string to = g_trial->start(pick == "custom" && !custom.empty() ? custom : pick, custom);
-    if (g_trial->notice()) g_trial_notice = nx::ui::tr("video.gpu_driver.recovered");
+    if (g_trial->notice()) {
+        nx::ui::ui_set_language(nx::config_get("ui.language", "auto"));  // the settings screen sets it only later
+        g_trial_notice = nx::ui::tr("video.gpu_driver.recovered");
+    }
     if (to.empty()) return pick;
     nx::log("vulkan: the game ended early %d times in a row with video.gpu_driver = %s: %s instead",
             nx::DriverTrial::kStarts, pick.c_str(), to.c_str());

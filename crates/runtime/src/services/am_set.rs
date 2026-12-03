@@ -460,8 +460,7 @@ pub unsafe extern "C" fn acnh_hle_jpeg_set_pixel_data(pixels: u64, dim_ptr: u64,
     let width = std::ptr::read_unaligned(dim_ptr as *const i32);
     let height = std::ptr::read_unaligned((dim_ptr + 4) as *const i32);
     if width > 0 && height > 0 && width <= 8192 && height <= 8192 {
-        let a = if align > 0 { align as u64 } else { 1 };
-        let size = (width as u64).div_ceil(a) * a * 4 * (height as u64);
+        let size = picture_bytes(width, height, align);
         if let Some(Some(f)) = with_host(|h| h.nvn_wait_finish) {
             f();
         }
@@ -483,6 +482,18 @@ pub unsafe extern "C" fn acnh_hle_jpeg_set_pixel_data(pixels: u64, dim_ptr: u64,
             "jpeg: SetPixelData {width}x{height} at {pixels:x}{suffix}"
         ));
     }
+}
+
+/// Bytes of a width x height picture whose rows are rounded up to `align` pixels, 4 bytes each (RGBA8: the formats
+/// the game uses). The same rule as runtime/src/jpeg_size.h (upstream 0e127d8).
+pub(crate) fn picture_bytes(width: i32, height: i32, align: i32) -> u64 {
+    let a = if align > 0 { align as u64 } else { 1 };
+    (width as u64).div_ceil(a) * a * 4 * (height as u64)
+}
+
+/// The bytes Decode writes: the decoded picture's, never more than the buffer it was given.
+pub(crate) fn decoded_size(buffer: u64, width: i32, height: i32, align: i32) -> u64 {
+    buffer.min(picture_bytes(width, height, align))
 }
 
 pub fn sanitize_file_name_part(name: &str) -> String {
@@ -574,4 +585,27 @@ pub unsafe extern "C" fn acnh_hle_album_save_screenshot(
         }
     }
     SVC_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decoded_size, picture_bytes};
+
+    #[test]
+    fn jpeg_picture_bytes_round_rows_to_the_line_alignment() {
+        // 100 x 50 with rows rounded up to 8 pixels: 104 pixels * 4 bytes * 50 rows.
+        assert_eq!(picture_bytes(100, 50, 8), 104 * 4 * 50);
+        assert_eq!(picture_bytes(100, 50, 8), 20800);
+        // An alignment of 0 or 1 rounds to nothing.
+        assert_eq!(picture_bytes(100, 50, 0), 100 * 4 * 50);
+        assert_eq!(picture_bytes(100, 50, 1), 100 * 4 * 50);
+    }
+
+    #[test]
+    fn jpeg_decoded_size_is_the_smaller_of_the_buffer_and_the_picture() {
+        // A buffer smaller than the picture wins.
+        assert_eq!(decoded_size(1000, 100, 50, 8), 1000);
+        // The analysed size is smaller than the buffer: the picture wins.
+        assert_eq!(decoded_size(100000, 100, 50, 8), 20800);
+    }
 }

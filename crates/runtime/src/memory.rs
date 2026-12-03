@@ -78,6 +78,8 @@ pub struct AcnhMemoryHost {
     pub memguard_ios_available_bytes: Option<extern "C" fn() -> u64>,
     pub memguard_terminate: Option<extern "C" fn(code: i32)>,
     pub memguard_stderr: Option<extern "C" fn(msg: *const c_char)>,
+    /// Android (platform_android.cpp): this start says nothing about the GPU driver (upstream 04ad48b).
+    pub memguard_driver_trial_left: Option<extern "C" fn()>,
 }
 
 static HOST: Mutex<AcnhMemoryHost> = Mutex::new(AcnhMemoryHost {
@@ -96,6 +98,7 @@ static HOST: Mutex<AcnhMemoryHost> = Mutex::new(AcnhMemoryHost {
     memguard_ios_available_bytes: None,
     memguard_terminate: None,
     memguard_stderr: None,
+    memguard_driver_trial_left: None,
 });
 
 struct VmState {
@@ -823,6 +826,9 @@ pub extern "C" fn acnh_memguard_start(platform: u32) {
                             "memory: {:.2} GB is over the {gb:.1} GB limit (NX_MEM_LIMIT_GB): stopping",
                             f as f64 / GIB
                         ));
+                        if let Some(trial) = host_copy().memguard_driver_trial_left {
+                            trial();  // the memory, not the GPU driver
+                        }
                         if let Some(flush) = host_copy().log_flush {
                             flush();
                         }
@@ -854,6 +860,9 @@ pub extern "C" fn acnh_memguard_start(platform: u32) {
                             if let Ok(c) = CString::new(msg.as_str()) {
                                 stderr_fn(c.as_ptr());
                             }
+                        }
+                        if let Some(trial) = host_copy().memguard_driver_trial_left {
+                            trial();  // the memory, not the GPU driver
                         }
                         if let Some(term) = host_copy().memguard_terminate {
                             term(3);
