@@ -1,5 +1,5 @@
-// The kernel's own state, shared by kernel/mod.rs (handles, threads, waits, svc dispatch) and kernel/diag.rs (hang
-// report, stall sampler, backtraces). Not for the rest of the runtime: kernel.h is the interface.
+// The kernel's own state, shared by kernel/state.rs (handles, threads), kernel/svc.rs (waits, svc calls) and
+// kernel/diag.rs (hang report, stall sampler, backtraces). Not for the rest of the runtime: kernel.h is the interface.
 #pragma once
 
 #include <atomic>

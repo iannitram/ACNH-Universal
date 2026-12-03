@@ -1,4 +1,4 @@
-// Kernel objects shared by kernel/mod.rs and kernel/ipc.rs.
+// Kernel objects shared by kernel/state.rs and kernel/ipc.rs.
 #pragma once
 
 #include <atomic>
