@@ -28,16 +28,15 @@ pub fn sleep_timer_ns(ns: i64) -> Option<i64> {
     }
 }
 
-/// Whether the DXGI output lookup must run again: no output yet, older than 2 s, another display
-/// generation, or a factory that is no longer current (monitors changed).
+/// Whether the DXGI output lookup must run again: no output yet, older than 2 s, or another display
+/// generation. (Whether the factory is still current is asked inside the lookup, as the C++ did.)
 pub fn vblank_lookup_needed(
     has_output: bool,
     age_ns: u64,
     generation: u64,
     display_generation: u64,
-    factory_current: bool,
 ) -> bool {
-    !has_output || age_ns > 2_000_000_000 || generation != display_generation || !factory_current
+    !has_output || age_ns > 2_000_000_000 || generation != display_generation
 }
 
 // The process power-throttling values from `<winnt.h>`; the pure rule is tested on every host.
@@ -689,21 +688,20 @@ pub extern "C" fn acnh_platform_wait_vblank() -> u64 {
     let mut state = VBLANK.lock_or_recover();
     let now = acnh_platform_monotonic_ns();
     let display_generation = crate::platform::sdl::acnh_platform_display_generation();
-    // SAFETY: `factory` is null or a live IDXGIFactory1 from CreateDXGIFactory1 below.
-    let factory_current = !state.factory.is_null()
-        && unsafe { ((*state.factory).vtbl.as_ref().unwrap().is_current)(state.factory) != 0 };
     if vblank_lookup_needed(
         !state.output.is_null(),
         now.wrapping_sub(state.checked),
         state.generation,
         display_generation,
-        factory_current,
     ) {
         state.checked = now;
         state.generation = display_generation;
         // SAFETY: every pointer is a live COM interface obtained below; each Release matches one
         // AddRef from the factory/adapter enumeration. The interfaces are used only under this mutex.
         unsafe {
+            // SAFETY (`is_current`): `factory` is null or a live IDXGIFactory1 from CreateDXGIFactory1.
+            let factory_current = state.factory.is_null()
+                || ((*state.factory).vtbl.as_ref().unwrap().is_current)(state.factory) != 0;
             if !state.factory.is_null() && !factory_current {
                 // Monitors changed: this factory still lists the earlier ones.
                 ((*state.factory).vtbl.as_ref().unwrap().release)(state.factory);
@@ -827,17 +825,15 @@ mod tests {
 
     #[test]
     fn vblank_lookup_follows_time_generation_and_factory() {
-        // Fresh output, fresh factory, same generation, under 2 s: no look-up.
-        assert!(!vblank_lookup_needed(true, 0, 1, 1, true));
-        assert!(!vblank_lookup_needed(true, 2_000_000_000, 1, 1, true));
+        // Fresh output, same generation, under 2 s: no look-up.
+        assert!(!vblank_lookup_needed(true, 0, 1, 1));
+        assert!(!vblank_lookup_needed(true, 2_000_000_000, 1, 1));
         // Older than 2 s.
-        assert!(vblank_lookup_needed(true, 2_000_000_001, 1, 1, true));
+        assert!(vblank_lookup_needed(true, 2_000_000_001, 1, 1));
         // The window moved to another display, or its mode changed.
-        assert!(vblank_lookup_needed(true, 0, 1, 2, true));
-        // Monitors changed: the factory no longer lists them.
-        assert!(vblank_lookup_needed(true, 0, 1, 1, false));
+        assert!(vblank_lookup_needed(true, 0, 1, 2));
         // No output yet.
-        assert!(vblank_lookup_needed(false, 0, 1, 1, true));
+        assert!(vblank_lookup_needed(false, 0, 1, 1));
     }
 
     #[test]
