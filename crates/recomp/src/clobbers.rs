@@ -34,23 +34,24 @@ fn sx(v: u32, bits: u32) -> i64 {
 }
 
 /// The bit of a load's target register, 0 when it is none of KEPT (31 is XZR).
-fn reg(n: u32, v: bool) -> u64 {
+fn reg(n: u32, v: bool, gp: u64) -> u64 {
     if v {
         (1u64 << (32 + n)) & KEPT_V
     } else {
-        (1u64 << n) & KEPT_X
+        (1u64 << n) & gp
     }
 }
 
-/// The registers of KEPT the instruction may write, base register updates included.
-pub fn writes(w: u32) -> u64 {
+/// The registers of KEPT the instruction may write, base register updates included. `gp`: the general registers
+/// meant instead of x19-x29 (jumptables: all of them).
+pub fn writes(w: u32, gp: u64) -> u64 {
     let op = w >> 25 & 0xF;
     let rd = w & 31;
     let rn = w >> 5 & 31;
     if op & 0b1110 == 0b1000 {
         // data processing, immediate
         if rd != 31 {
-            return (1u64 << rd) & KEPT_X;
+            return (1u64 << rd) & gp;
         }
         let k = w >> 23 & 7; // add/sub and logical write SP, except their flag-setting forms
         if k == 2 || k == 3 {
@@ -61,7 +62,7 @@ pub fn writes(w: u32) -> u64 {
     if op & 0b1110 == 0b1010 {
         // branches, exceptions, system: only MRS and SYSL write a register
         return if w & 0xFFE0_0000 == 0xD520_0000 {
-            (1u64 << rd) & KEPT_X
+            (1u64 << rd) & gp
         } else {
             0
         };
@@ -72,16 +73,19 @@ pub fn writes(w: u32) -> u64 {
         let v = w >> 26 & 1 != 0;
         let load = w >> 22 & 1 != 0;
         let rt2 = w >> 10 & 31;
-        let base = (1u64 << rn) & (KEPT_X | SP);
+        let base = (1u64 << rn) & (gp | SP);
         if k == 5 {
             // pairs
-            return (if load { reg(rd, v) | reg(rt2, v) } else { 0 })
-                | (if w >> 23 & 1 != 0 { base } else { 0 });
+            return (if load {
+                reg(rd, v, gp) | reg(rt2, v, gp)
+            } else {
+                0
+            }) | (if w >> 23 & 1 != 0 { base } else { 0 });
         }
         if k == 7 {
             // single register
             let m = if load || (w >> 23 & 1 != 0 && !v) {
-                reg(rd, v)
+                reg(rd, v, gp)
             } else {
                 0
             };
@@ -90,34 +94,34 @@ pub fn writes(w: u32) -> u64 {
                     return m | (if w >> 10 & 1 != 0 { base } else { 0 }); // post- and pre-index
                 }
                 if w >> 10 & 3 != 2 {
-                    return reg(rd, v) | base; // atomics, authenticated loads
+                    return reg(rd, v, gp) | base; // atomics, authenticated loads
                 }
             }
             return m;
         }
         if k == 3 {
-            return reg(rd, v); // literal
+            return reg(rd, v, gp); // literal
         }
         if v {
             // structures: up to four registers
             let mut m = 0;
             if load {
                 for j in 0..4 {
-                    m |= reg((rd + j) % 32, true);
+                    m |= reg((rd + j) % 32, true, gp);
                 }
             }
             return m | (if w >> 23 & 1 != 0 { base } else { 0 });
         }
         // exclusive, ordered, compare and swap, tags: whatever their fields name
-        return reg(rd, false)
-            | reg(rt2, false)
-            | reg(w >> 16 & 31, false)
+        return reg(rd, false, gp)
+            | reg(rt2, false, gp)
+            | reg(w >> 16 & 31, false, gp)
             | (if k == 1 { 0 } else { base });
     }
     if op & 0b0111 == 0b0101 {
         // data processing, register
         if rd != 31 {
-            return (1u64 << rd) & KEPT_X;
+            return (1u64 << rd) & gp;
         }
         return if w & 0x3FE0_0000 == 0x0B20_0000 {
             SP
@@ -133,16 +137,16 @@ pub fn writes(w: u32) -> u64 {
         // conversions to and moves of a general register
         if w & 0x5F20_FC00 == 0x1E20_0000 || w & 0x5F20_0000 == 0x1E00_0000 {
             let o = w >> 16 & 7;
-            return reg(rd, o == 2 || o == 3 || o == 7);
+            return reg(rd, o == 2 || o == 3 || o == 7, gp);
         }
         if w & 0xBFE0_8400 == 0x0E00_0400 {
             // copies: smov and umov
             let o = w >> 11 & 15;
-            return reg(rd, o != 5 && o != 7);
+            return reg(rd, o != 5 && o != 7, gp);
         }
-        return reg(rd, true);
+        return reg(rd, true, gp);
     }
-    KEPT // SVE and unallocated: nothing the Switch runs
+    KEPT | gp // SVE and unallocated: nothing the Switch runs
 }
 
 struct Access {
@@ -313,11 +317,10 @@ fn flow(m: &Module, an: &Analysis, f: &Function, clob: &Clobbers, refs: &mut BTr
                         // not blr: br, ret
                         falls = false;
                         if w & 0xFFFF_FC1F == 0xD61F_0000 {
-                            if let Some(ts) = an.jump_tables.get(&a) {
-                                targets.extend_from_slice(ts);
-                            }
+                            targets.extend(an.br_targets(f, a));
                         }
-                        if targets.is_empty() {
+                        if targets.is_empty() || an.jump_notes.contains_key(&a) {
+                            // it may leave f
                             out |= s.ch | if s.sp != Some(0) { SP } else { 0 };
                         }
                     }
@@ -325,7 +328,7 @@ fn flow(m: &Module, an: &Analysis, f: &Function, clob: &Clobbers, refs: &mut BTr
                     // brk
                     falls = false;
                 } else {
-                    s.ch |= writes(w);
+                    s.ch |= writes(w, KEPT_X);
                 }
                 for t in targets {
                     if f.start <= t && t < f.end {
@@ -350,7 +353,7 @@ fn flow(m: &Module, an: &Analysis, f: &Function, clob: &Clobbers, refs: &mut BTr
             if w >> 25 & 0b0101 == 0b0100 && (k == 5 || k == 7) && (rn == 29 || rn == 31) {
                 let axis_v = w >> 26 & 1 != 0;
                 let Some(acc) = frame_access(w) else {
-                    let m = writes(w);
+                    let m = writes(w, KEPT_X);
                     s.ch |= m & !SP;
                     if m & SP != 0 {
                         s.sp = None;
@@ -369,7 +372,7 @@ fn flow(m: &Module, an: &Analysis, f: &Function, clob: &Clobbers, refs: &mut BTr
                 let base = if rn == 31 { s.sp } else { s.fp };
                 let at = base.map(|b| if acc.mode == 1 { b } else { b + acc.offset });
                 for j in 0..acc.count {
-                    let bit = reg(acc.regs[j], axis_v);
+                    let bit = reg(acc.regs[j], axis_v, KEPT_X);
                     if load != 0 {
                         if bit != 0
                             && acc.size >= 8
@@ -409,7 +412,7 @@ fn flow(m: &Module, an: &Analysis, f: &Function, clob: &Clobbers, refs: &mut BTr
                 a = a.wrapping_add(4);
                 continue;
             }
-            let m = writes(w);
+            let m = writes(w, KEPT_X);
             if m != 0 {
                 let imm = i64::from(w >> 10 & 0xFFF) << (if w >> 22 & 1 != 0 { 12 } else { 0 });
                 let imm = if w >> 30 & 1 != 0 { -imm } else { imm };
@@ -550,5 +553,25 @@ mod tests {
         let got = analyze(&m, &an, None);
         assert_eq!(got.get(&0x00), Some(&(1u64 << 19)));
         assert_eq!(got.get(&0x08), Some(&(1u64 << 19)));
+    }
+
+    #[test]
+    fn a_br_with_an_incompletely_known_table_leaves_the_function() {
+        // str x19, [sp, #16]; mov x19, x0; br x10 (table: 0x10); nop; ldr x19, [sp, #16]; ret
+        // The restore keeps x19 along the known path; the incomplete table means the br may also leave.
+        let m = module(&[
+            0xf900_0bf3,
+            0xaa00_03f3,
+            0xd61f_0140,
+            0xd503_201f,
+            0xf940_0bf3,
+            0xd65f_03c0,
+        ]);
+        let mut known = functions(&[0x00, 0x18]);
+        known.jump_tables.insert(0x08, vec![0x10]);
+        let mut noted = known.clone();
+        noted.jump_notes.insert(0x08, "not fully known".into());
+        assert_eq!(analyze(&m, &known, None).get(&0x00), None);
+        assert_eq!(analyze(&m, &noted, None).get(&0x00), Some(&(1u64 << 19)));
     }
 }

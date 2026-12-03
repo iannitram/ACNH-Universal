@@ -548,7 +548,8 @@ impl<'a> Emitter<'a> {
             ),
             "br" => {
                 let r = self.read(i, 0)?;
-                if let Some(targets) = self.analysis.jump_tables.get(&i.address) {
+                let targets = self.analysis.br_targets(f, i.address);
+                if !targets.is_empty() {
                     let cases: Vec<_> = targets
                         .iter()
                         .map(|&target| {

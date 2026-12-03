@@ -11,6 +11,7 @@ pub mod decode;
 pub mod driver;
 pub mod ehframe;
 pub mod emit;
+pub mod jumptables;
 pub mod load;
 pub mod stats;
 
