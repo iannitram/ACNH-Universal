@@ -1,0 +1,333 @@
+//! The SDL3 and Vulkan pieces the window and event loop use, declared by hand.
+//!
+//! No bindgen and no SDL3 crate: the player already links SDL3 (CMake `SDL3::SDL3`), so this
+//! only repeats the declarations and the constants the ported C++ read. The layouts are pinned
+//! against the headers the build uses: `/usr/include/SDL3` (SDL 3.4.12) on the Linux checks,
+//! SDL's development package on Windows and Homebrew/the iOS prefix on Apple. The struct
+//! comments name the header each number comes from.
+#![allow(non_snake_case, non_camel_case_types, dead_code)]
+
+use std::ffi::{c_char, c_void};
+
+// ---- opaque SDL types -------------------------------------------------------------------------
+
+/// `SDL_Window` (`SDL_video.h`): opaque here.
+#[repr(C)]
+pub struct SdlWindow {
+    _private: [u8; 0],
+}
+
+/// `SDL_DialogFileFilter` (`SDL_dialog.h`): a name and the extensions it matches.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SdlDialogFileFilter {
+    pub name: *const c_char,
+    pub pattern: *const c_char,
+}
+
+// SAFETY: the struct only holds pointers to process-wide constant strings; sharing it is safe.
+unsafe impl Send for SdlDialogFileFilter {}
+// SAFETY: the struct only holds pointers to process-wide constant strings; sharing it is safe.
+unsafe impl Sync for SdlDialogFileFilter {}
+
+// ---- constants (SDL3 headers) -----------------------------------------------------------------
+
+pub const SDL_INIT_AUDIO: u32 = 0x10; // SDL_init.h
+pub const SDL_INIT_VIDEO: u32 = 0x20; // SDL_init.h
+pub const SDL_INIT_GAMEPAD: u32 = 0x2000; // SDL_init.h
+
+pub const SDL_WINDOW_FULLSCREEN: u64 = 0x1; // SDL_video.h
+pub const SDL_WINDOW_HIDDEN: u64 = 0x8;
+pub const SDL_WINDOW_RESIZABLE: u64 = 0x20;
+pub const SDL_WINDOW_MAXIMIZED: u64 = 0x80;
+pub const SDL_WINDOW_INPUT_FOCUS: u64 = 0x200;
+pub const SDL_WINDOW_HIGH_PIXEL_DENSITY: u64 = 0x2000;
+pub const SDL_WINDOW_VULKAN: u64 = 0x10000000;
+pub const SDL_WINDOW_METAL: u64 = 0x20000000;
+
+pub const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF0000u32 as i32; // SDL_video.h
+
+pub const SDL_MESSAGEBOX_ERROR: u32 = 0x10; // SDL_messagebox.h
+
+pub const SDL_FILEDIALOG_OPENFILE: i32 = 0; // SDL_dialog.h (SDL_FileDialogType)
+pub const SDL_FILEDIALOG_OPENFOLDER: i32 = 2;
+
+pub const SDL_GETEVENT: i32 = 2; // SDL_events.h (SDL_EventAction)
+
+pub const SDL_SCANCODE_RETURN: i32 = 40; // SDL_scancode.h
+pub const SDL_SCANCODE_F11: i32 = 68;
+pub const SDL_KMOD_ALT: u16 = 0x0100 | 0x0200; // SDL_keycode.h, SDL_KMOD_LALT | SDL_KMOD_RALT
+
+// Event types (`SDL_events.h`): the enum is sequential where noted; the offsets are the header's.
+pub const SDL_EVENT_QUIT: u32 = 0x100;
+pub const SDL_EVENT_TERMINATING: u32 = 0x101;
+pub const SDL_EVENT_WILL_ENTER_BACKGROUND: u32 = 0x103;
+pub const SDL_EVENT_DID_ENTER_BACKGROUND: u32 = 0x104;
+pub const SDL_EVENT_WILL_ENTER_FOREGROUND: u32 = 0x105;
+pub const SDL_EVENT_DISPLAY_ORIENTATION: u32 = 0x151;
+pub const SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: u32 = 0x156;
+pub const SDL_EVENT_WINDOW_SHOWN: u32 = 0x202;
+pub const SDL_EVENT_WINDOW_HIDDEN: u32 = 0x203;
+pub const SDL_EVENT_WINDOW_EXPOSED: u32 = 0x204;
+pub const SDL_EVENT_WINDOW_MOVED: u32 = 0x205;
+pub const SDL_EVENT_WINDOW_RESIZED: u32 = 0x206;
+pub const SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: u32 = 0x207;
+pub const SDL_EVENT_WINDOW_MINIMIZED: u32 = 0x209;
+pub const SDL_EVENT_WINDOW_RESTORED: u32 = 0x20b;
+pub const SDL_EVENT_WINDOW_FOCUS_GAINED: u32 = 0x20e;
+pub const SDL_EVENT_WINDOW_CLOSE_REQUESTED: u32 = 0x210;
+pub const SDL_EVENT_WINDOW_DISPLAY_CHANGED: u32 = 0x213;
+pub const SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: u32 = 0x214;
+pub const SDL_EVENT_WINDOW_OCCLUDED: u32 = 0x216;
+pub const SDL_EVENT_WINDOW_ENTER_FULLSCREEN: u32 = 0x217;
+pub const SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: u32 = 0x218;
+pub const SDL_EVENT_KEY_DOWN: u32 = 0x300;
+pub const SDL_EVENT_FINGER_DOWN: u32 = 0x700;
+pub const SDL_EVENT_FINGER_UP: u32 = 0x701;
+pub const SDL_EVENT_FINGER_MOTION: u32 = 0x702;
+pub const SDL_EVENT_FINGER_CANCELED: u32 = 0x703;
+pub const SDL_EVENT_FIRST: u32 = 0;
+pub const SDL_EVENT_LAST: u32 = 0xFFFF;
+
+// Property names (`SDL_video.h`, `SDL_dialog.h`).
+pub const SDL_PROP_WINDOW_CREATE_TITLE_STRING: &[u8] = b"SDL.window.create.title\0";
+pub const SDL_PROP_WINDOW_CREATE_X_NUMBER: &[u8] = b"SDL.window.create.x\0";
+pub const SDL_PROP_WINDOW_CREATE_Y_NUMBER: &[u8] = b"SDL.window.create.y\0";
+pub const SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER: &[u8] = b"SDL.window.create.width\0";
+pub const SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER: &[u8] = b"SDL.window.create.height\0";
+pub const SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER: &[u8] = b"SDL.window.create.flags\0";
+pub const SDL_PROP_WINDOW_WIN32_HWND_POINTER: &[u8] = b"SDL.window.win32.hwnd\0";
+pub const SDL_PROP_FILE_DIALOG_WINDOW_POINTER: &[u8] = b"SDL.filedialog.window\0";
+pub const SDL_PROP_FILE_DIALOG_TITLE_STRING: &[u8] = b"SDL.filedialog.title\0";
+pub const SDL_PROP_FILE_DIALOG_FILTERS_POINTER: &[u8] = b"SDL.filedialog.filters\0";
+pub const SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER: &[u8] = b"SDL.filedialog.nfilters\0";
+
+pub const SDL_HINT_VIDEO_DRIVER: &[u8] = b"SDL_VIDEO_DRIVER\0";
+pub const SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS: &[u8] =
+    b"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS\0";
+
+// Vulkan results (`vulkan_core.h`).
+pub const VK_SUCCESS: i32 = 0;
+pub const VK_ERROR_INITIALIZATION_FAILED: i32 = -3;
+pub const VK_ERROR_EXTENSION_NOT_PRESENT: i32 = -7;
+pub const VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT: i32 = 1000217000;
+pub const VK_EXT_METAL_SURFACE_EXTENSION_NAME: &[u8] = b"VK_EXT_metal_surface\0";
+
+// ---- structs whose layout the loop reads ------------------------------------------------------
+
+/// `SDL_DisplayMode` (`SDL_video.h`, SDL 3.4): display id, format, size, refresh rate, then a
+/// private pointer. sdldisplay.h orders `w`, `h`, `pixel_density`, `refresh_rate`,
+/// `refresh_rate_numerator`, `refresh_rate_denominator`, `internal`.
+#[repr(C)]
+#[allow(dead_code)]
+pub struct SdlDisplayMode {
+    pub display_id: u32,
+    pub format: i32,
+    pub w: i32,
+    pub h: i32,
+    pub pixel_density: f32,
+    pub refresh_rate: f32,
+    pub refresh_rate_numerator: i32,
+    pub refresh_rate_denominator: i32,
+    pub internal: *mut c_void,
+}
+
+/// `SDL_Rect` (`SDL_rect.h`): four ints.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+#[allow(dead_code)]
+pub struct SdlRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// `SDL_WindowEvent` (`SDL_events.h`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub struct SdlWindowEvent {
+    pub type_: u32,
+    pub reserved: u32,
+    pub timestamp: u64,
+    pub window_id: u32,
+    pub data1: i32,
+    pub data2: i32,
+}
+
+/// `SDL_KeyboardEvent` (`SDL_events.h`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub struct SdlKeyboardEvent {
+    pub type_: u32,
+    pub reserved: u32,
+    pub timestamp: u64,
+    pub window_id: u32,
+    pub which: u32,
+    pub scancode: i32,
+    pub key: u32,
+    pub mod_: u16,
+    pub raw: u16,
+    pub down: bool,
+    pub repeat: bool,
+}
+
+/// `SDL_TouchFingerEvent` (`SDL_events.h`): the iPad's fingers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub struct SdlTouchFingerEvent {
+    pub type_: u32,
+    pub reserved: u32,
+    pub timestamp: u64,
+    pub touch_id: u64,
+    pub finger_id: u64,
+    pub x: f32,
+    pub y: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub pressure: f32,
+    pub window_id: u32,
+}
+
+/// `SDL_Event` (`SDL_events.h`): a union padded to 128 bytes (the header's `Uint8 padding[128]`,
+/// needed for Visual C++/GCC ABI compatibility). The variants read below are the ones the loop
+/// uses; the padding fixes the size the same way the header does.
+#[repr(C)]
+pub union SdlEvent {
+    pub type_: u32,
+    pub window: SdlWindowEvent,
+    pub key: SdlKeyboardEvent,
+    pub tfinger: SdlTouchFingerEvent,
+    pub padding: [u8; 128],
+}
+
+/// `VkMetalSurfaceCreateInfoEXT` (`vulkan_metal.h`): sType, pNext, flags, and the CAMetalLayer.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[repr(C)]
+pub struct VkMetalSurfaceCreateInfoEXT {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub p_layer: *const c_void,
+}
+
+const _: () = assert!(std::mem::size_of::<SdlEvent>() == 128);
+const _: () = assert!(std::mem::align_of::<SdlEvent>() == 8);
+const _: () = assert!(std::mem::size_of::<SdlDisplayMode>() == 40);
+const _: () = assert!(std::mem::size_of::<SdlRect>() == 16);
+const _: () = assert!(std::mem::size_of::<SdlWindowEvent>() == 32);
+const _: () = assert!(std::mem::size_of::<SdlKeyboardEvent>() == 40);
+const _: () = assert!(std::mem::size_of::<SdlTouchFingerEvent>() == 56);
+const _: () = assert!(std::mem::offset_of!(SdlWindowEvent, window_id) == 16);
+const _: () = assert!(std::mem::offset_of!(SdlWindowEvent, data1) == 20);
+const _: () = assert!(std::mem::offset_of!(SdlWindowEvent, data2) == 24);
+const _: () = assert!(std::mem::offset_of!(SdlKeyboardEvent, scancode) == 24);
+const _: () = assert!(std::mem::offset_of!(SdlKeyboardEvent, mod_) == 32);
+const _: () = assert!(std::mem::offset_of!(SdlTouchFingerEvent, finger_id) == 24);
+const _: () = assert!(std::mem::offset_of!(SdlTouchFingerEvent, x) == 32);
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const _: () = assert!(std::mem::size_of::<VkMetalSurfaceCreateInfoEXT>() == 32);
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const _: () = assert!(std::mem::offset_of!(VkMetalSurfaceCreateInfoEXT, p_layer) == 24);
+
+// ---- SDL3 functions ---------------------------------------------------------------------------
+
+extern "C" {
+    pub fn SDL_GetError() -> *const c_char;
+    pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> bool;
+    pub fn SDL_Init(flags: u32) -> bool;
+
+    pub fn SDL_CreateProperties() -> u32;
+    pub fn SDL_DestroyProperties(props: u32);
+    pub fn SDL_SetStringProperty(props: u32, name: *const c_char, value: *const c_char) -> bool;
+    pub fn SDL_SetNumberProperty(props: u32, name: *const c_char, value: i64) -> bool;
+    pub fn SDL_SetPointerProperty(props: u32, name: *const c_char, value: *mut c_void) -> bool;
+
+    pub fn SDL_CreateWindow(title: *const c_char, w: i32, h: i32, flags: u64) -> *mut SdlWindow;
+    pub fn SDL_CreateWindowWithProperties(props: u32) -> *mut SdlWindow;
+    pub fn SDL_GetWindowSizeInPixels(window: *mut SdlWindow, w: *mut i32, h: *mut i32) -> bool;
+    pub fn SDL_GetWindowSize(window: *mut SdlWindow, w: *mut i32, h: *mut i32) -> bool;
+    pub fn SDL_GetWindowFlags(window: *mut SdlWindow) -> u64;
+    pub fn SDL_GetWindowProperties(window: *mut SdlWindow) -> u32;
+    pub fn SDL_RaiseWindow(window: *mut SdlWindow);
+    pub fn SDL_ShowWindow(window: *mut SdlWindow) -> bool;
+    pub fn SDL_SetWindowPosition(window: *mut SdlWindow, x: i32, y: i32) -> bool;
+    pub fn SDL_SetWindowFullscreen(window: *mut SdlWindow, on: bool) -> bool;
+    pub fn SDL_GetPointerProperty(
+        props: u32,
+        name: *const c_char,
+        default_value: *mut c_void,
+    ) -> *mut c_void;
+
+    pub fn SDL_GetDisplayForWindow(window: *mut SdlWindow) -> u32;
+    pub fn SDL_GetCurrentDisplayMode(display: u32) -> *const SdlDisplayMode;
+    pub fn SDL_GetDisplayName(display: u32) -> *const c_char;
+    pub fn SDL_GetCurrentVideoDriver() -> *const c_char;
+
+    pub fn SDL_ShowSimpleMessageBox(
+        flags: u32,
+        title: *const c_char,
+        message: *const c_char,
+        window: *mut SdlWindow,
+    ) -> bool;
+    pub fn SDL_OpenURL(url: *const c_char) -> bool;
+
+    pub fn SDL_PollEvent(event: *mut SdlEvent) -> bool;
+    pub fn SDL_PumpEvents();
+    pub fn SDL_PeepEvents(
+        events: *mut SdlEvent,
+        numevents: i32,
+        action: i32,
+        min: u32,
+        max: u32,
+    ) -> i32;
+    pub fn SDL_Delay(ms: u32);
+
+    pub fn SDL_Vulkan_LoadLibrary(path: *const c_char) -> bool;
+    pub fn SDL_Vulkan_GetVkGetInstanceProcAddr() -> *mut c_void;
+    pub fn SDL_Vulkan_GetInstanceExtensions(count: *mut u32) -> *const *const c_char;
+    pub fn SDL_Vulkan_CreateSurface(
+        window: *mut SdlWindow,
+        instance: *mut c_void,
+        allocator: *mut c_void,
+        surface: *mut u64,
+    ) -> bool;
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn SDL_Metal_CreateView(window: *mut SdlWindow) -> *mut c_void;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn SDL_Metal_GetLayer(view: *mut c_void) -> *mut c_void;
+
+    pub fn SDL_ShowFileDialogWithProperties(
+        kind: i32,
+        callback: Option<extern "C" fn(*mut c_void, *const *const c_char, i32)>,
+        userdata: *mut c_void,
+        props: u32,
+    );
+}
+
+/// The one `vkCreateMetalSurfaceEXT` the Mac/iPad surface hand-off needs.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub type PfnVkCreateMetalSurfaceExt = unsafe extern "C" fn(
+    instance: *mut c_void,
+    create_info: *const VkMetalSurfaceCreateInfoEXT,
+    allocator: *mut c_void,
+    surface: *mut u64,
+) -> i32;
+
+/// The message from `SDL_GetError`, for the log.
+pub fn sdl_error() -> String {
+    // SAFETY: SDL_GetError returns a NUL-terminated string valid until the next SDL call on this
+    // thread; it is only read here, immediately.
+    let ptr = unsafe { SDL_GetError() };
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: as above: non-null, NUL-terminated, and read immediately.
+    unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}

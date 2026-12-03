@@ -1,10 +1,8 @@
-// The SDL3 half of the PC hosts (Linux, Windows): the game window with an SDL-made Vulkan surface, every gamepad SDL
-// knows + keyboard + mouse, SDL3 audio, the settings screen's hooks (fullscreen, volume, controller, pickers) and the
-// main thread's event loop. platform_win.cpp adds memory, threads, time, files, the crash
-// handler and main(), which calls sdl_start() and then sdl_main_loop() (platform_sdl.h).
+// The Windows host's input, audio and settings-screen half: every gamepad SDL knows + keyboard + mouse, SDL3 audio and
+// the settings screen's hooks (volume, controller). The window, its Vulkan surface and the main thread's event loop
+// live in Rust (crates/runtime/src/platform/sdl); this file only samples input and runs the host's main-thread work.
 //
-// Anything that touches the window (creating it, its Vulkan surface) is done on the main thread; the game's threads
-// ask for it and wait. Input is sampled on the main thread into a snapshot read_pad() copies.
+// Input is sampled on the main thread into a snapshot read_pad() copies.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -41,7 +39,6 @@
 
 #include <acnh_runtime.h>
 
-#include "platform_sdl.h"
 #include "glyph_layout.h"
 #include "sdl_audio_frame.h"
 #include "sdl_audio_queue.h"
@@ -58,128 +55,40 @@ namespace nx::plat {
 
 namespace {
 
-std::thread::id g_main_thread;
-
-// Work for the main thread (window creation, surfaces), run between event polls.
+// Work for the main thread (rumble), queued from other threads and run between event polls.
 std::mutex g_main_lock;
 std::deque<std::function<void()>> g_main_work;
 
-void run_on_main(std::function<void()> fn) {
-    if (std::this_thread::get_id() == g_main_thread) {
-        fn();
-        return;
-    }
-    std::mutex m;
-    std::condition_variable cv;
-    bool done = false;
-    {
-        std::lock_guard lk(g_main_lock);
-        g_main_work.push_back([&] {
-            fn();
-            std::lock_guard l2(m);
-            done = true;
-            cv.notify_one();
-        });
-    }
-    std::unique_lock lk(m);
-    cv.wait(lk, [&] { return done; });
-}
-
-SDL_Window* g_window = nullptr;
-std::atomic<bool> g_held_back{false};  // made hidden, for picture_shown to show
-int g_held_x = 0, g_held_y = 0;        // where: a window made hidden was shown elsewhere than it was asked to be
-std::atomic<uint64_t> g_shown_count{0};  // window_shown_count
-bool g_occluded = false;
+SDL_Window* g_window = nullptr;  // the Rust SDL loop sets it (acnh_platform_host_set_sdl_window)
 
 std::mutex g_pad_lock;
 PadState g_pad;
 
 }  // namespace
-void update_refresh_hz();  // below, with display_refresh_hz
 
-bool sdl_start() {
-    g_main_thread = std::this_thread::get_id();
-    // One app id with the launcher: Wayland and the taskbars find the icon in io.github.acnhrecomp.desktop.
-    SDL_SetAppMetadata("ACNH Universal", NX_VERSION_STRING, "io.github.acnhrecomp");
-    // Controllers while another window is in front: only when the player asks (F1 > Controls; off by default).
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, nx::config_get_bool("input.background", false) ? "1" : "0");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
-        std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-        return false;
+// ---- the per-host callbacks the Rust SDL loop uses ------------------------------------------------------------
+
+extern "C" void acnh_platform_host_set_sdl_window(void* window) {
+    g_window = static_cast<SDL_Window*>(window);
+}
+
+extern "C" void acnh_platform_host_drain_main_work() {
+    std::deque<std::function<void()>> work;
+    {
+        std::lock_guard lk(g_main_lock);
+        work.swap(g_main_work);
     }
-    return true;
+    for (auto& fn : work) fn();
 }
 
-// ---- window ---------------------------------------------------------------------------------------------------
+void sample_input();  // below
 
-void* sdl_native_window() {
-    SDL_Window* w = g_window;
-    return w ? SDL_GetPointerProperty(SDL_GetWindowProperties(w), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr) : nullptr;
+extern "C" void acnh_platform_host_sample_input() { sample_input(); }
+
+extern "C" void acnh_platform_host_on_quit() {
+    nx::olsc_backup_on_exit();
+    nx::game_clock_save();
 }
-
-void* create_window() {
-    run_on_main([] {
-        if (g_window) return;
-        int w = 1280, h = 720;
-        std::string r = setting("resolution");
-        if (!r.empty()) std::sscanf(r.c_str(), "%dx%d", &w, &h);
-        // NX_WINDOW_RECT=x,y,w,h[,max]: the launcher's window, which this one replaces in place (launcher/pipeline.cpp).
-        int x = int(SDL_WINDOWPOS_CENTERED), y = int(SDL_WINDOWPOS_CENTERED);
-        bool maximized = false;
-        g_held_back = false;
-        if (const char* e = std::getenv("NX_WINDOW_RECT")) {
-            int rx, ry, rw, rh;
-            char max[8] = {};
-            if (std::sscanf(e, "%d,%d,%d,%d,%7s", &rx, &ry, &rw, &rh, max) >= 4 && rw > 0 && rh > 0)
-                x = rx, y = ry, w = rw, h = rh, maximized = std::string(max) == "max";
-            g_held_back = !headless();  // shown with the first picture (picture_shown): the launcher's stays till then
-            g_held_x = rx, g_held_y = ry;
-        }
-        SDL_PropertiesID props = SDL_CreateProperties();
-        const std::string title = nx_game_window_title(nx::game::kInfo.title);
-        SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title.c_str());
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, x);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, w);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, h);
-        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER,
-                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_VULKAN |
-                                  (maximized ? SDL_WINDOW_MAXIMIZED : 0) | (headless() || g_held_back ? SDL_WINDOW_HIDDEN : 0));
-        g_window = SDL_CreateWindowWithProperties(props);
-        SDL_DestroyProperties(props);
-        if (!g_window) {
-            log_line(SDL_GetError());
-            return;
-        }
-        nx::plat::set_window_icon(g_window);
-        if (!headless() && !g_held_back) {
-            SDL_RaiseWindow(g_window);
-            if (setting("fullscreen") == "1") SDL_SetWindowFullscreen(g_window, true);
-        }
-        int pw = 0, ph = 0;
-        SDL_GetWindowSizeInPixels(g_window, &pw, &ph);
-        acnh_platform_window_set_size(uint32_t(pw), uint32_t(ph));
-        update_refresh_hz();
-    });
-    return g_window;  // the Vulkan surface is made from it (on the main thread, vulkan_create_surface)
-}
-
-void release_window(void*) {}
-
-void picture_shown() {
-    if (!g_held_back) return;
-    g_held_back = false;
-    std::lock_guard lk(g_main_lock);  // not waited for: the presenting thread goes on
-    g_main_work.push_back([] {
-        if (!g_window) return;
-        if (!(SDL_GetWindowFlags(g_window) & SDL_WINDOW_MAXIMIZED)) SDL_SetWindowPosition(g_window, g_held_x, g_held_y);
-        SDL_ShowWindow(g_window);
-        SDL_RaiseWindow(g_window);
-        if (setting("fullscreen") == "1") SDL_SetWindowFullscreen(g_window, true);
-    });
-}
-uint64_t window_generation() { return 1; }
-uint64_t window_shown_count() { return g_shown_count; }
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
@@ -437,49 +346,6 @@ static void sample_input() {
 
 // ---- settings screen hooks (platform.h) --------------------------------------------------------------------------
 
-// The refresh rate of the window's display, read on the main thread when the window is made, when it moves (not only
-// on SDL's display change event) and when its display's mode changes (nvn_vk.cpp presents each game frame for that
-// many vsyncs).
-std::atomic<int> g_refresh_hz{60};
-std::atomic<uint64_t> g_display_generation{0};
-void display_changed() { g_display_generation++; }
-uint64_t display_generation() { return g_display_generation; }
-
-void update_refresh_hz() {
-    if (!g_window) return;
-    struct Mode {
-        SDL_DisplayID display = 0;
-        int w = 0, h = 0;
-        float hz = 0;
-        bool operator==(const Mode&) const = default;
-    };
-    static Mode last;
-    const SDL_DisplayID d = SDL_GetDisplayForWindow(g_window);
-    const SDL_DisplayMode* m = SDL_GetCurrentDisplayMode(d);
-    if (!m || m->refresh_rate <= 20) return;
-    const Mode mode{d, m->w, m->h, m->refresh_rate};
-    if (mode == last) return;
-    const int hz = int(m->refresh_rate + 0.5f);
-    g_refresh_hz = hz;
-    acnh_platform_window_set_refresh_hz(hz);
-    const char* name = SDL_GetDisplayName(d);
-    nx::log("platform: the window is on display %u (%s), %dx%d at %.2f Hz", unsigned(d), name ? name : "?", m->w, m->h,
-            m->refresh_rate);
-    if (last.display) display_changed(), g_shown_count++;
-    last = mode;
-}
-
-void show_fatal(const char* text) {
-    if (headless()) return;
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ACNH Universal", text, nullptr);
-}
-
-void set_fullscreen(bool on) {
-    run_on_main([on] {
-        if (g_window) SDL_SetWindowFullscreen(g_window, on);
-    });
-}
-
 std::string controller_name() {
     SDL_Gamepad* pad = g_gamepad;
     const char* n = pad ? SDL_GetGamepadName(pad) : nullptr;
@@ -506,81 +372,6 @@ void rumble(float low_freq, float high_freq, uint32_t duration_ms) {
     g_main_work.push_back([low16, high16, duration_ms] {
         if (g_gamepad) SDL_RumbleGamepad(g_gamepad, low16, high16, duration_ms);
     });
-}
-
-void open_path(const std::string& path) {
-    std::error_code ec;
-    std::filesystem::path p = std::filesystem::absolute(std::filesystem::u8path(path), ec);
-    std::u8string g = (ec ? std::filesystem::u8path(path) : p).generic_u8string();
-    std::string url = (g.size() > 1 && g[1] == u8':' ? "file:///" : "file://") + std::string(g.begin(), g.end());
-    run_on_main([url] { SDL_OpenURL(url.c_str()); });
-}
-
-namespace {
-std::mutex g_pick_lock;
-bool g_pick_done = false;
-uint32_t g_pick_id = 0;  // the latest request's: an older dialog's late answer is ignored
-std::string g_pick_path;
-void SDLCALL picked(void* id, const char* const* list, int) {
-    std::lock_guard lk(g_pick_lock);
-    if (uint32_t(reinterpret_cast<uintptr_t>(id)) != g_pick_id) return;
-    acnh_platform_pick_complete(list && list[0] ? list[0] : "");
-    g_pick_path = list && list[0] ? list[0] : "";
-    g_pick_done = true;
-}
-uint32_t new_pick() {
-    std::lock_guard lk(g_pick_lock);
-    g_pick_done = false;
-    return ++g_pick_id;
-}
-}  // namespace
-
-uint32_t pick_path(bool zip, const std::string& title) {
-    acnh_platform_pick_begin();
-    const uint32_t id = new_pick();
-    run_on_main([id, zip, title] {
-        SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, g_window);
-        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
-        if (zip) {
-            static const SDL_DialogFileFilter filter = {"ZIP", "zip"};
-            SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, const_cast<SDL_DialogFileFilter*>(&filter));
-            SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1);
-        }
-        SDL_ShowFileDialogWithProperties(zip ? SDL_FILEDIALOG_OPENFILE : SDL_FILEDIALOG_OPENFOLDER, picked,
-                                         reinterpret_cast<void*>(uintptr_t(id)), props);
-        SDL_DestroyProperties(props);
-    });
-    return id;
-}
-
-uint32_t pick_file(const std::string& title, const char* extension) {
-    acnh_platform_pick_begin();
-    const uint32_t id = new_pick();
-    run_on_main([id, title, extension] {
-        SDL_PropertiesID props = SDL_CreateProperties();
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, g_window);
-        SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, title.c_str());
-        // SDL reads the filter until its callback, after this returns: one for each extension, kept (main thread only).
-        static std::map<std::string, SDL_DialogFileFilter> filters;
-        auto [filter, added] = filters.try_emplace(extension);
-        if (added) filter->second = {filter->first.c_str(), filter->first.c_str()};
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, &filter->second);
-        SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1);
-        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, picked, reinterpret_cast<void*>(uintptr_t(id)), props);
-        SDL_DestroyProperties(props);
-    });
-    return id;
-}
-
-bool pick_result(uint32_t id, std::string& path) {
-    std::lock_guard lk(g_pick_lock);
-    path.clear();
-    if (id != g_pick_id) return true;  // another request replaced it
-    if (!g_pick_done) return false;
-    g_pick_done = false;
-    path = g_pick_path;
-    return true;
 }
 
 bool read_player_pad(int, PadState&) { return false; }  // player 1 only on this host
@@ -680,120 +471,6 @@ void audio_pause(bool paused) {
         SDL_PauseAudioStreamDevice(g_stream);
     else
         SDL_ResumeAudioStreamDevice(g_stream);
-}
-
-// ---- Vulkan (the system loader, through SDL) ------------------------------------------------------------------
-
-void* vulkan_get_instance_proc_addr() {
-    static void* gipa = [] {
-        if (!SDL_Vulkan_LoadLibrary(nullptr)) {
-            log_line(SDL_GetError());
-            return static_cast<void*>(nullptr);
-        }
-        return reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr());
-    }();
-    return gipa;
-}
-
-// The window system's surface extension (VK_KHR_xlib_surface, VK_KHR_wayland_surface, ...): SDL lists it next to
-// VK_KHR_surface, which vk_bridge.cpp adds by itself.
-const char* vulkan_surface_extension() {
-    static const char* ext = [] {
-        const char* found = "VK_KHR_xlib_surface";
-        Uint32 n = 0;
-        const char* const* names = SDL_Vulkan_GetInstanceExtensions(&n);
-        for (Uint32 k = 0; names && k < n; k++)
-            if (std::strcmp(names[k], VK_KHR_SURFACE_EXTENSION_NAME) != 0) found = names[k];
-        log("platform: %s video driver, %s", SDL_GetCurrentVideoDriver(), found);
-        return found;
-    }();
-    return ext;
-}
-
-int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface, void* /*gipa: SDL's own*/) {
-    VkSurfaceKHR s = VK_NULL_HANDLE;
-    bool ok = false;
-    run_on_main([&] {
-        ok = native_window && SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(native_window),
-                                                       static_cast<VkInstance>(instance), nullptr, &s);
-        if (!ok) log("platform: SDL_Vulkan_CreateSurface: %s", SDL_GetError());
-    });
-    *surface = reinterpret_cast<uint64_t>(s);
-    return ok ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
-}
-
-void sdl_main_loop() {
-    for (;;) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            nx::ui::ui_event(e);
-            switch (e.type) {
-            case SDL_EVENT_QUIT:
-                nx::log("platform: quit requested (window closed)");
-                nx::olsc_backup_on_exit();
-                nx::game_clock_save();
-                exit_process(0);
-            case SDL_EVENT_WINDOW_MINIMIZED:
-            case SDL_EVENT_WINDOW_HIDDEN:
-                acnh_platform_window_set_minimized(true);
-                break;
-            case SDL_EVENT_WINDOW_RESTORED:
-            case SDL_EVENT_WINDOW_SHOWN:
-                acnh_platform_window_set_minimized(false);
-                g_shown_count++;
-                break;
-            case SDL_EVENT_WINDOW_FOCUS_GAINED:
-                g_shown_count++;
-                break;
-            case SDL_EVENT_WINDOW_OCCLUDED:
-                g_occluded = true;
-                break;
-            case SDL_EVENT_WINDOW_EXPOSED:  // also each time it has to be drawn again
-                if (std::exchange(g_occluded, false)) g_shown_count++;
-                break;
-            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-                acnh_platform_window_set_size(uint32_t(e.window.data1), uint32_t(e.window.data2));
-                break;
-            case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
-            case SDL_EVENT_WINDOW_MOVED:
-            case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
-            case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
-            case SDL_EVENT_WINDOW_RESIZED:
-                update_refresh_hz();
-                // Another display (its own pixels per point), or a size SDL reported in points only: the pixel size
-                // read again, so video.aspect = auto and the swapchain follow the screen the window is on.
-                if (g_window) {
-                    int pw = 0, ph = 0;
-                    if (SDL_GetWindowSizeInPixels(g_window, &pw, &ph) && pw > 0 && ph > 0)
-                        acnh_platform_window_set_size(uint32_t(pw), uint32_t(ph));
-                }
-                break;
-            case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
-            case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: {
-                // However it changed (F11, the settings screen), the setting follows the window, so the settings
-                // screen shows it and the next start opens the same way.
-                const char* now = e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ? "1" : "0";
-                if (nx::config_get("video.fullscreen", "0") != now) nx::config_set("video.fullscreen", now), nx::config_save();
-                break;
-            }
-            case SDL_EVENT_KEY_DOWN:
-                if ((e.key.scancode == SDL_SCANCODE_F11 ||
-                     (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT))) && g_window)
-                    SDL_SetWindowFullscreen(g_window, !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN));
-                break;
-            default:
-                break;
-            }
-        }
-        std::deque<std::function<void()>> work;
-        {
-            std::lock_guard lk(g_main_lock);
-            work.swap(g_main_work);
-        }
-        for (auto& fn : work) fn();
-        sample_input();
-        SDL_Delay(2);
-    }
 }
 
 }  // namespace nx::plat

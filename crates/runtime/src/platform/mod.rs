@@ -24,6 +24,8 @@ use crate::input::{
 };
 
 mod perf_hint;
+#[cfg(not(target_os = "android"))]
+pub mod sdl;
 mod thermal;
 
 use thermal::*;
@@ -72,7 +74,7 @@ fn host_monotonic_ns() -> u64 {
     start.elapsed().as_nanos() as u64
 }
 
-fn copy_str_to_buf(s: &str, out: *mut c_char, cap: usize) -> usize {
+pub(crate) fn copy_str_to_buf(s: &str, out: *mut c_char, cap: usize) -> usize {
     let bytes = s.as_bytes();
     if !out.is_null() && cap > 0 {
         let n = bytes.len().min(cap - 1);
@@ -213,55 +215,6 @@ pub extern "C" fn acnh_platform_window_set_refresh_hz(hz: i32) {
 #[no_mangle]
 pub extern "C" fn acnh_platform_display_refresh_hz() -> i32 {
     WIN_REFRESH_HZ.load(Ordering::Relaxed)
-}
-
-// File/folder picker result queue.
-#[derive(Default)]
-struct PickState {
-    done: bool,
-    path: String,
-}
-
-static PICK_MU: OnceLock<Mutex<PickState>> = OnceLock::new();
-
-fn pick_mu() -> &'static Mutex<PickState> {
-    PICK_MU.get_or_init(|| Mutex::new(PickState::default()))
-}
-
-#[no_mangle]
-pub extern "C" fn acnh_platform_pick_begin() {
-    let mut g = pick_mu().lock_or_recover();
-    g.done = false;
-}
-
-#[no_mangle]
-pub extern "C" fn acnh_platform_pick_complete(path: *const c_char) {
-    let mut g = pick_mu().lock_or_recover();
-    g.path = cstr_or_empty(path).to_string();
-    g.done = true;
-}
-
-/// Take the completed picker result if ready.
-///
-/// # Safety
-/// `out` must be null or writable for `cap` bytes; `out_len` must be null or writable.
-#[no_mangle]
-pub unsafe extern "C" fn acnh_platform_pick_take(
-    out: *mut c_char,
-    cap: usize,
-    out_len: *mut usize,
-) -> bool {
-    let mut g = pick_mu().lock_or_recover();
-    if !g.done {
-        return false;
-    }
-    g.done = false;
-    let len = copy_str_to_buf(&g.path, out, cap);
-    if !out_len.is_null() {
-        // SAFETY: Valid pointer per caller contract.
-        unsafe { *out_len = len };
-    }
-    true
 }
 
 // ---- Audio Gain --------------------------------------------------------------------------------
