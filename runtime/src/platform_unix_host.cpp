@@ -305,6 +305,11 @@ extern "C" bool acnh_platform_host_crash_dump(int sig, uint64_t pc, uint64_t dat
     nx::log_recent_files();
     std::fflush(nullptr);
     return false;
-} NX_HOST_GUARD_CATCH("acnh_platform_host_crash_dump")
+} catch (const std::exception&) {
+    // Inside the signal handler: not nx::fatal (it would exit, losing the signal and its core dump). Rust re-raises it.
+    return false;
+} catch (const nx::LongJmp&) {
+    return false;
+}
 
 }  // namespace nx::plat

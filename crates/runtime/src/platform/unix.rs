@@ -40,6 +40,14 @@ extern "C" {
     ) -> c_int;
 }
 
+// <pthread.h>: `pthread_exit`, declared as a function that unwinds. glibc ends the thread with a forced unwind
+// (issue #682), and libc declares it plain `"C"`, through which an unwind is undefined.
+/// cbindgen:ignore
+#[allow(unused_doc_comments)]
+extern "C-unwind" {
+    fn pthread_exit(value: *mut c_void) -> !;
+}
+
 // <sys/mman.h>: only in newer kernels, and not exported by libc for Linux. On x86-64 and AArch64
 // Linux it is 0x100000 (the generic value; the flag arrived in Linux 4.17).
 #[cfg(target_os = "linux")]
@@ -447,7 +455,7 @@ pub extern "C" fn acnh_platform_start_thread(
 #[no_mangle]
 pub extern "C-unwind" fn acnh_platform_exit_thread() -> ! {
     // SAFETY: `pthread_exit` ends only the calling thread; null is the allowed "no value" argument.
-    unsafe { libc::pthread_exit(std::ptr::null_mut()) }
+    unsafe { pthread_exit(std::ptr::null_mut()) }
 }
 
 #[no_mangle]

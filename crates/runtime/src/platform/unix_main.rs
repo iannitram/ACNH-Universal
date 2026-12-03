@@ -22,8 +22,13 @@ extern "C" {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn acnh_platform_host_main_thread_named();
     fn acnh_platform_host_start_memory_guard();
-    fn acnh_platform_host_game_thread();
     fn acnh_platform_host_crash_dump(sig: c_int, pc: u64, data_addr: u64) -> bool;
+}
+
+extern "C-unwind" {
+    // `C-unwind`: on glibc a guest ExitThread on the game thread is a forced unwind (`pthread_exit`) out of this
+    // call into `run_game` (issue #682). The C++ catches every exception it throws itself.
+    fn acnh_platform_host_game_thread();
 }
 
 #[cfg(target_os = "ios")]
