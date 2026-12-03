@@ -30,11 +30,8 @@ pub fn player_hash_with(files: impl IntoIterator<Item = (String, Vec<u8>)>, targ
     for (path, bytes) in files {
         hasher.update(path.as_bytes());
         hasher.update(b"\0");
-        for byte in bytes {
-            if byte != b'\r' {
-                hasher.update([byte]);
-            }
-        }
+        let text: Vec<u8> = bytes.into_iter().filter(|b| *b != b'\r').collect();
+        hasher.update(&text);
         hasher.update(b"\0");
     }
     format!("{:x}", hasher.finalize())
