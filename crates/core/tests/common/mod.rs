@@ -116,11 +116,16 @@ impl ScriptRunner for Fake {
         if self.fail_at == Some(stage) {
             return Err(vec!["boom at /home/me/x".to_owned()]);
         }
-        if self.android_builds && args.first().is_some_and(|a| a == "tools/build_android.sh") {
+        if self.android_builds
+            && without_env(args)
+                .first()
+                .is_some_and(|a| a == "tools/build_android.sh")
+        {
             let out = args.iter().position(|a| a == "--out").map(|i| &args[i + 1]);
             let out = PathBuf::from(out.expect("the script is given --out"));
             std::fs::create_dir_all(&out).unwrap();
             std::fs::write(out.join("libacnh_game.so"), b"elf-bytes").unwrap();
+            std::fs::write(out.join("acnh.apk"), b"fake apk").unwrap();
         }
         Ok(())
     }
