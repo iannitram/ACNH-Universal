@@ -42,4 +42,30 @@ fn main() {
         .map(|b| format!("{b:02x}"))
         .collect();
     println!("cargo:rustc-env=ACNH_CORE_FINGERPRINT={hex}");
+
+    // NX_GAME_ABI as CMakeLists.txt and `prepare::deliver::nx_game_abi` compute it: the first 12
+    // hex digits of SHA-1 over the three runtime headers, so the app can check a downloaded
+    // game against it (#339).
+    let headers = root.join("../../runtime/include/nx");
+    let mut text = Vec::new();
+    let mut abi = String::from("unknown");
+    for name in ["cpu.h", "module.h", "runtime.h"] {
+        let path = headers.join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        match std::fs::read(&path) {
+            Ok(bytes) => text.extend_from_slice(&bytes),
+            Err(_) => {
+                text.clear();
+                break;
+            }
+        }
+    }
+    if !text.is_empty() {
+        abi = sha1::Sha1::digest(&text)
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+    }
+    println!("cargo:rustc-env=ACNH_NX_GAME_ABI={abi}");
 }
