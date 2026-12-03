@@ -1,6 +1,6 @@
 // Locked tests for platform::link_dir (issue 551: Windows Prepare, junction paths with `/`).
 // Temp folders only, made up here: no game data (M14).
-use acnh_core::platform::{is_dir_link, link_dir, unlink_dir};
+use acnh_core::platform::{is_dir_link, link_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,7 @@ fn game_tree() -> (tempfile::TempDir, PathBuf) {
 }
 
 /// The same path with every `\` turned into `/`.
+#[cfg(windows)]
 fn fwd(p: &Path) -> PathBuf {
     PathBuf::from(p.to_string_lossy().replace('\\', "/"))
 }
@@ -25,6 +26,7 @@ fn read_through(link: &Path) -> String {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use acnh_core::platform::unlink_dir;
 
     #[test]
     fn target_and_link_with_forward_slashes_make_a_junction() {
