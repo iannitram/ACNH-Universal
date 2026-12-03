@@ -523,12 +523,14 @@ void touch_layout_editor() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p0, ImVec2(p0.x + w, p0.y + h), rgb(58, 92, 70), 10.0f * g_scale);
     dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), rgb(107, 79, 54), 10.0f * g_scale, 0, 2.0f * g_scale);
-    // Where the stick starts (touch_zone), shaded.
+#if defined(__ANDROID__)
+    // Where the stick starts (touch_zone), shaded. Android's: on iOS the stick is the left half, as before.
     const float zone = plat::touch_stick_zone(aspect);
     const bool mirrored = plat::touch_mirrored();
     dl->AddRectFilled(ImVec2(p0.x + (mirrored ? 1.0f - zone : 0.0f) * w, p0.y),
                       ImVec2(p0.x + (mirrored ? 1.0f : zone) * w, p0.y + h), rgb(255, 255, 255, 22), 10.0f * g_scale,
                       mirrored ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersLeft);
+#endif
     float sx, sy, sr;
     plat::touch_stick_rest(aspect, plat::touch_mirrored(), sx, sy, sr);
     dl->AddCircle(ImVec2(p0.x + sx * w, p0.y + sy * h), sr * h, rgb(255, 255, 255, 110), 0, 2.0f * g_scale);
@@ -1173,8 +1175,10 @@ void page_video() {
               w);
     });
     row("video.framerate", PER_DEVICE("video.framerate.desc"), [&](float w) {
-        // No choice yet: 30, as config.cpp applies.
-        choice("video.frame_rate", config_get("video.frame_rate", "30"),
+        // No choice yet: 60 with SpeedFix on, else 30, as config_apply applies.
+        const std::string speedfix = config_get("mods.speedfix", "0");
+        const bool speedfix_on = speedfix == "1" || speedfix == "on" || speedfix == "true";
+        choice("video.frame_rate", config_get("video.frame_rate", speedfix_on ? "60" : "30"),
                {{"30", console("video.framerate.30")}, {"60", tr("video.framerate.60")}}, w, [&](const std::string& v) {
                    store("video.frame_rate", v);
                    if (v == "60") store("mods.speedfix", "1");
@@ -1397,17 +1401,18 @@ void page_controls() {
     row("controls.deadzone", nullptr, [&](float w) { slider("input.deadzone", 5, 50, 24, "%d%%", w); });
 #if NX_TOUCH_SETTINGS
     // Phones and tablets: the on-screen controls (on iPhone and iPad beside the keyboard's keys, for a keyboard on an iPad).
-#if defined(__ANDROID__)
-    // A controller whose X and Y arrive swapped (platform_android_input.cpp: swap_xy).
-    row("controls.swap_xy", "controls.swap_xy.desc", [&](float w) { toggle("input.swap_xy", false, w); });
-#endif
     row("controls.touch", "controls.touch.desc", [&](float w) { toggle("input.touch_controls", true, w); });
     row("controls.touch_opacity", nullptr, [&](float w) { slider("input.touch_opacity", 10, 100, 60, "%d%%", w); });
     row("controls.touch_size", nullptr, [&](float w) { slider("input.touch_size", 50, 150, 100, "%d%%", w); });
     row("controls.touch_run", "controls.touch_run.desc", [&](float w) { toggle("input.touch_run", true, w); });
+#if defined(__ANDROID__)
+    // Android's own (platform_android_input_wrapper.cpp); the iPhone and iPad controls (touch_input.cpp) have none of
+    // these, as before the upstream sync (#509).
     row("controls.touch_stick_hide", "controls.touch_stick_hide.desc",
         [&](float w) { toggle("input.touch_stick_hide", false, w); });
+#endif
     if (plat::touch_group(0)) {
+#if defined(__ANDROID__)
         row("controls.touch_rstick", "controls.touch_rstick.desc", [&](float w) {
             const ImVec2 d = ImGui::GetIO().DisplaySize;
             toggle("input.touch_rstick", plat::touch_right_stick_default(d.y > 0 ? d.x / d.y : 16.0f / 9.0f), w);
@@ -1416,6 +1421,7 @@ void page_controls() {
         if (plat::touch_screen_enabled())
             row("controls.touch_stick_small", "controls.touch_stick_small.desc",
                 [&](float w) { toggle("input.touch_stick_small", false, w); });
+#endif
         row("controls.touch_layout", "controls.touch_layout.desc", [&](float w) {
             if (button(tr(g_touch_edit ? "controls.touch_layout.done" : "controls.touch_layout.edit"), w))
                 g_touch_edit = !g_touch_edit;
@@ -1509,8 +1515,8 @@ void do_import(const std::string& from) {
 double g_backups_listed = -100;  // when the Saves page last read the backups (-100: at once)
 
 // When the island synced, as the player reads it: the time today, the date and time before.
-std::string sync_time(int64_t unix) {
-    const std::tm at = local_tm_from_unix(unix), today = local_tm_from_unix(int64_t(std::time(nullptr)));
+std::string sync_time(int64_t when) {
+    const std::tm at = local_tm_from_unix(when), today = local_tm_from_unix(int64_t(std::time(nullptr)));
     char text[32] = {};
     const bool same_day = at.tm_year == today.tm_year && at.tm_yday == today.tm_yday;
     std::strftime(text, sizeof text, same_day ? "%H:%M" : "%Y-%m-%d %H:%M", &at);
@@ -1754,19 +1760,18 @@ void page_discord() {
 }
 
 void page_about() {
-    // The emblem, the name in the title font and the tagline under it.
+    // The emblem and the name in the title font (no tagline: players see "ACNH Universal" alone, #401).
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImFont* f = g_title_font ? g_title_font : ImGui::GetFont();
         const float fs = g_title_font ? f->FontSize * ImGui::GetIO().FontGlobalScale : ImGui::GetFontSize() * 1.5f;
         const float logo = 64 * g_scale;
-        const ImVec2 ns = f->CalcTextSizeA(fs, FLT_MAX, 0, NX_PRODUCT_NAME), ts = ImGui::CalcTextSize(NX_PRODUCT_TAGLINE);
-        const float text_h = ns.y + ts.y, x = p.x + logo + 14 * g_scale;
+        const ImVec2 ns = f->CalcTextSizeA(fs, FLT_MAX, 0, NX_PRODUCT_NAME);
+        const float text_h = ns.y, x = p.x + logo + 14 * g_scale;
         const float y = p.y + std::max(0.0f, (logo - text_h) * 0.5f);
         theme_emblem(dl, ImVec2(p.x + logo * 0.5f, p.y + logo * 0.5f), logo);
         dl->AddText(f, fs, ImVec2(x, y), kThemeInk, NX_PRODUCT_NAME);
-        dl->AddText(ImVec2(x, y + ns.y), kThemeInkSoft, NX_PRODUCT_TAGLINE);
         ImGui::Dummy(ImVec2(ImGui::GetContentRegionAvail().x, std::max(logo, text_h)));
         ImGui::Dummy(ImVec2(0, 8 * g_scale));
     }

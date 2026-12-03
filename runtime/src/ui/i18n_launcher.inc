@@ -1306,7 +1306,7 @@ const Entry kLauncherDe[] = {
     {"launcher.err.unreadable", "Diese Datei kann nicht gelesen werden"},
     {"launcher.err.zip", "Das ist keine ZIP-Datei"},
     {"launcher.err.drop", "{} ist keine Datei, die die Einrichtung verwendet"},
-    {"launcher.err.no_repo", "tools/setup_acnh.py wurde nicht gefunden: starte den Launcher aus seinem Project-Dodo-Ordner"},
+    {"launcher.err.no_repo", "tools/setup_acnh.py wurde nicht gefunden: starte den Launcher aus seinem ACNH Universal-Ordner"},
     {"launcher.install.title", "Installationsort"},
     {"launcher.install.free", "{} frei"},
     {"launcher.checks.title", "Dieser Computer"},

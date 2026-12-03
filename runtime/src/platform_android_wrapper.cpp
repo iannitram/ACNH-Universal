@@ -1769,6 +1769,12 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_Home_nativeLoadGa
     return env->NewStringUTF(nx::plat::load_game(str(folder), str(files)).c_str());
 }
 
+// The in-app download (android/java/.../GameDownload.java) refuses a game whose file list names another NX_GAME_ABI
+// before fetching it (#367): the same check load_game makes on the game library.
+extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_GameDownload_nativeGameAbi(JNIEnv* env, jclass) {
+    return env->NewStringUTF(NX_GAME_ABI);
+}
+
 // Back to the home screen with why the game cannot start (its game library did not load).
 static void open_home(android_app* app, const std::string& why) {
     JNIEnv* env = nullptr;

@@ -47,6 +47,13 @@ for ext in nsp xci nsz xcz nca nso npdm keys tik cert spv bin bfsha bntx szs zs 
 done
 pass "every game file type is refused (text content, so only the name can catch it)"
 
+accepted assets/fonts/Menu-700.ttf
+for p in assets/fonts/sub/a.ttf x/assets/fonts/a.ttf assets/fonts/a.otf assets/fonts/A.TTF Assets/Fonts/a.ttf \
+         assets/fonts/romfs/a.ttf assets/a.ttf; do
+  refused "$p"
+done
+pass "only a .ttf directly in assets/fonts passes (the menus' fonts)"
+
 for dir in gen exefs romfs aoc private refs; do
   refused "$dir/listing.txt"
   refused "sub/$dir/listing.txt"

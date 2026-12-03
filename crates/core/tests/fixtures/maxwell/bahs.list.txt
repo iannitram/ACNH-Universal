@@ -1,0 +1,8 @@
+BAHS bahs.fixture @ 0x0 (0x1320 bytes)
+  version 9, 2 stage records, 2 distinct control sections, code area 0x100 (0x400 bytes), 1 programs
+    DemoProg: vertex+pixel, records 0..1, 1 variations (no macros)
+  2 distinct code blocks, back to back, inside the code area
+  1 variations, 1 with code, stages: 1 vertex, 1 pixel; code 0x400 bytes, 2 distinct code blocks, 2 distinct by content
+  layout check: all stages OK
+bahs.fixture/DemoProg/v000/vertex	vertex	code 0x100+0x200	ctrl 0x500+0x710	5414784da261f0d1
+bahs.fixture/DemoProg/v000/pixel	pixel	code 0x300+0x200	ctrl 0xc10+0x710	426b52c69c0e6c23

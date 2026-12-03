@@ -237,3 +237,60 @@ pub extern "C" fn acnh_files_format_load_error(
     let msg = format_load_game_error(&w);
     emit_string(cb, ctx, &msg);
 }
+
+// ---- FFI exports: the enabled mods' romfs folders (nookkit.cpp) ----------------------------------------------------
+
+/// The enabled mods' romfs folders, the first listed (the one that wins) first: one call of `cb` each, with the
+/// folder as UTF-8 (`nookkit.h`'s `romfs_mod_roots`, upstream's `hle_fs.cpp`).
+#[no_mangle]
+pub extern "C" fn acnh_files_romfs_mod_roots(
+    cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
+    ctx: *mut c_void,
+) {
+    for root in mod_roots() {
+        emit_string(cb, ctx, &root.to_string_lossy());
+    }
+}
+
+#[cfg(test)]
+mod mod_roots_tests {
+    use super::*;
+
+    extern "C" fn collect(data: *const c_char, len: usize, ctx: *mut c_void) {
+        // SAFETY: test-only: ctx is the Vec below and data holds len bytes for the call.
+        unsafe {
+            let out = &mut *ctx.cast::<Vec<String>>();
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len);
+            out.push(String::from_utf8_lossy(bytes).into_owned());
+        }
+    }
+
+    #[test]
+    fn no_mods_listed_gives_no_roots() {
+        if std::env::var_os("NX_MODS").is_some() {
+            return; // the environment chose mods: not this test's case
+        }
+        let mut out: Vec<String> = Vec::new();
+        acnh_files_romfs_mod_roots(Some(collect), (&mut out as *mut Vec<String>).cast());
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn roots_are_the_installed_mods_in_order() {
+        let tmp = std::env::temp_dir().join(format!("acnh-mod-roots-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        for name in ["zeta", "alpha"] {
+            fs::create_dir_all(tmp.join("mods").join(name).join("romfs")).unwrap();
+        }
+        fs::create_dir_all(tmp.join("mods").join("noromfs")).unwrap();
+        let roots = mod_roots_from("zeta, missing,../alpha,noromfs,,alpha", &tmp);
+        assert_eq!(
+            roots,
+            vec![
+                tmp.join("mods").join("zeta").join("romfs"),
+                tmp.join("mods").join("alpha").join("romfs"),
+            ]
+        );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

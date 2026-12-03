@@ -188,7 +188,13 @@ pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-pub(crate) fn import_locked(data_root: &str, from: &Path, err: &mut String) -> bool {
+/// `changed`: see `swap_in`.
+pub(crate) fn import_locked(
+    data_root: &str,
+    from: &Path,
+    err: &mut String,
+    changed: &mut bool,
+) -> bool {
     recover(data_root);
     let staging = PathBuf::from(format!("{}.new", path_utf8(&device_dir(data_root))));
     let _ = fs::create_dir_all(user_dir(data_root));
@@ -229,7 +235,7 @@ pub(crate) fn import_locked(data_root: &str, from: &Path, err: &mut String) -> b
             return false;
         }
     }
-    if !swap_in(data_root, &staging, err) {
+    if !swap_in(data_root, &staging, err, changed) {
         let _ = fs::remove_dir_all(&staging);
         return false;
     }

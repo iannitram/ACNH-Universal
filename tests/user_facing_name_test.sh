@@ -29,11 +29,12 @@ runtime/src/mod_manager.cpp prepare/prepare.cpp prepare/prepare_cli.cpp prepare/
 prepare/gamelib/gamelib.cpp recomplauncher.json"
 for f in $dodo_files; do
     # The same: code comments, credits and upstream URLs may name upstream's project.
-    hits=$(grep -n "Project Dodo" "$f" \
+    # "Project-Dodo" too: the German texts hyphenate it (Project-Dodo-Ordner).
+    hits=$(grep -nE "Project[ -]Dodo" "$f" \
         | grep -v -E '^[0-9]+:[[:space:]]*(//|\*|<!--)' \
         | grep -v "launcher.credits" \
         | sed -e 's#Nycolazs/Project Dodo##g' \
-        | grep "Project Dodo" || true)
+        | grep -E "Project[ -]Dodo" || true)
     if [ -n "$hits" ]; then
         echo "FAIL: $f still names the product Project Dodo:" >&2
         echo "$hits" | cut -c1-140 >&2

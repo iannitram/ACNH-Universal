@@ -289,6 +289,7 @@ pub(crate) unsafe fn write_i8(ptr: *mut u8, off: usize, val: i8) {
     ptr.add(off).cast::<i8>().write_unaligned(val);
 }
 
+mod finger;
 mod pad;
 #[allow(unused_imports)]
 pub use pad::*;
@@ -444,7 +445,7 @@ mod tests {
         let mut count = 0usize;
         // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
         let ptr = unsafe { acnh_input_touch_buttons(&mut count, 16.0 / 9.0) };
-        assert_eq!(count, K_ACNH_COUNT);
+        assert!(count == K_ACNH_COUNT || count == K_ACNH_RIGHT_STICK);
         assert!(!ptr.is_null());
 
         // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
@@ -462,6 +463,369 @@ mod tests {
             .to_str()
             .unwrap();
         assert_eq!(label, "A");
+    }
+
+    // ---- The right stick and the game's touch screen (upstream's tests/touch_layout_test.cpp, ported) ----
+
+    fn set(key: &str, value: &str) {
+        crate::config::config_set(key, value);
+    }
+    fn unset(key: &str) {
+        crate::config::config_remove(key);
+    }
+    fn buttons(aspect: f32) -> Vec<AcnhTouchButton> {
+        let mut n = 0usize;
+        // SAFETY: test-only: `n` is a live local; the table holds `n` buttons.
+        unsafe {
+            let p = acnh_input_touch_buttons(&mut n, aspect);
+            std::slice::from_raw_parts(p, n).to_vec()
+        }
+    }
+    fn right_stick(b: &[AcnhTouchButton]) -> Option<AcnhTouchButton> {
+        b.iter().copied().find(|b| b.button == K_TOUCH_RIGHT_STICK)
+    }
+    /// What the buttons alone answer at (x, y): touch_hit as it was before the right stick.
+    fn button_hit(x: f32, y: f32, aspect: f32) -> u64 {
+        let b = buttons(aspect);
+        let mut best = 0;
+        let mut best_d = 1e9f32;
+        for b in b.iter().take(15) {
+            let d = ((x - b.x) * aspect).hypot(y - b.y) / b.r;
+            if d < 1.35 && d < best_d {
+                best = b.button;
+                best_d = d;
+            }
+        }
+        best
+    }
+    /// Every point that hit a button, or (the left half) the stick, still does; the right stick takes only the rest.
+    fn check_hits(aspect: f32, left_half: bool) {
+        let (mut stolen, mut half) = (0, 0);
+        let mut y = 0.005f32;
+        while y < 1.0 {
+            let mut x = 0.0025f32;
+            while x < 1.0 {
+                let was = button_hit(x, y, aspect);
+                let is = acnh_input_touch_hit(x, y, aspect);
+                if if was != 0 {
+                    is != was
+                } else {
+                    is != 0 && is != K_TOUCH_RIGHT_STICK
+                } {
+                    stolen += 1;
+                }
+                if was == 0 && is != 0 && x < 0.5 {
+                    half += 1;
+                }
+                x += 0.02;
+            }
+            y += 0.02;
+        }
+        assert_eq!(stolen, 0, "aspect {aspect}");
+        if left_half {
+            assert_eq!(half, 0, "aspect {aspect}");
+        }
+    }
+    fn count(aspect: f32) -> usize {
+        buttons(aspect).len()
+    }
+    fn mv(group: &str, dx: f32, dy: f32, aspect: f32) {
+        let g = std::ffi::CString::new(group).unwrap();
+        // SAFETY: test-only: a live C string.
+        unsafe { acnh_input_touch_layout_move(g.as_ptr(), dx, dy, aspect) };
+    }
+    fn get(key: &str, fallback: &str) -> String {
+        crate::config::config_get(key, fallback)
+    }
+
+    #[test]
+    fn right_stick_and_touch_screen() {
+        let _g = TEST_LOCK.lock_or_recover();
+        let _c = crate::test_lock::lock();
+        install_test_host();
+        let _ = get("", ""); // the settings loaded (empty) before any is set
+        for key in [
+            "input.touch_size",
+            "input.touch_rstick",
+            "input.touch_layout",
+            "input.touch_rstick_kept",
+            "input.touch_rstick_half",
+            "input.touch_screen",
+            "input.touch_stick_small",
+            "input.touch_stick_hide",
+        ] {
+            unset(key);
+        }
+        let a = 16.0f32 / 9.0;
+        let aspects = [
+            1.1f32,
+            4.0 / 3.0,
+            16.0 / 10.0,
+            a,
+            2.0,
+            20.0 / 9.0,
+            21.0 / 9.0,
+        ];
+
+        // Not set: the right stick is there exactly where it fits, and then it takes nothing from a button or the stick.
+        for size in ["50", "100", "150"] {
+            for &aspect in &aspects {
+                set("input.touch_size", size);
+                let b = buttons(aspect);
+                let fits = acnh_input_touch_right_stick_fits(aspect);
+                assert_eq!(b.len(), if fits { 16 } else { 15 });
+                let rs = right_stick(&b);
+                assert_eq!(rs.is_some(), fits);
+                check_hits(aspect, true);
+                let Some(rs) = rs else { continue };
+                assert_eq!(
+                    acnh_input_touch_hit(rs.x, rs.y, aspect),
+                    K_TOUCH_RIGHT_STICK
+                );
+                assert!((1.0 - rs.x) * aspect >= rs.r && rs.y - rs.r >= 0.0 && rs.y + rs.r <= 1.0);
+                for o in b.iter().filter(|o| o.button != K_TOUCH_RIGHT_STICK) {
+                    assert!(((o.x - rs.x) * aspect).hypot(o.y - rs.y) >= o.r + rs.r);
+                    assert_eq!(acnh_input_touch_hit(o.x, o.y, aspect), o.button);
+                }
+            }
+        }
+        unset("input.touch_size");
+        for &aspect in &aspects {
+            assert_eq!(
+                acnh_input_touch_right_stick_fits(aspect),
+                aspect > 1.3,
+                "aspect {aspect}"
+            );
+        }
+        set("input.touch_size", "150");
+        assert!(!acnh_input_touch_right_stick_fits(a));
+        unset("input.touch_size");
+
+        // The setting decides over that; off, the layout ends before the right stick and nothing answers there.
+        let at = right_stick(&buttons(a)).unwrap();
+        set("input.touch_rstick", "0");
+        assert_eq!(count(a), 15);
+        assert_eq!(acnh_input_touch_hit(at.x, at.y, a), 0);
+        unset("input.touch_rstick");
+
+        // A layout saved before the right stick, its face buttons where the right stick goes: no right stick, unless
+        // it is turned on: then a button it overlaps comes first.
+        set("input.touch_layout", "FACE:-0.3000,0.0000;L:0.1000,0.2000");
+        let b = buttons(a);
+        assert_eq!(b.len(), 15);
+        assert!(((b[0].x - 0.915) * a + 0.3).abs() < 1e-3 && (b[0].y - 0.700).abs() < 1e-4);
+        assert!((b[6].y - 0.290).abs() < 1e-4);
+        check_hits(a, true);
+        set("input.touch_rstick", "1");
+        assert_eq!(count(a), 16);
+        check_hits(a, false);
+        unset("input.touch_rstick");
+        unset("input.touch_layout");
+
+        // Every group in the layout editor, the right stick its own.
+        for k in 0..count(a) {
+            assert!(!acnh_input_touch_group(k).is_null());
+        }
+        mv("RSTICK", -0.1, -0.1, a);
+        let b = buttons(a);
+        let moved = right_stick(&b).unwrap();
+        assert!(((moved.x - at.x) * a + 0.1).abs() < 1e-3 && (moved.y - at.y + 0.1).abs() < 1e-3);
+        assert!((b[0].x - 0.915).abs() < 1e-4); // A stays
+        mv("FACE", -0.3, 0.0, a); // dragged over it, the face buttons do not make it vanish
+        assert_eq!(count(a), 16);
+        mv("RSTICK", 5.0, 0.9, a); // not off the screen
+        let moved = right_stick(&buttons(a)).unwrap();
+        assert!((1.0 - moved.x) * a - moved.r >= -1e-4 && moved.y + moved.r <= 1.0 + 1e-4);
+        acnh_input_touch_layout_reset();
+
+        // Its edits never write the player's setting; reset takes away what they kept.
+        assert_eq!(get("input.touch_rstick", "unset"), "unset");
+        assert!(
+            !acnh_input_touch_right_stick_default(1.1) && acnh_input_touch_right_stick_default(a)
+        );
+        for group in ["L", "FACE", "RSTICK"] {
+            mv(group, -0.3, 0.0, a);
+            assert_eq!(count(a), 16, "{group}: in view while it is arranged");
+            acnh_input_touch_layout_reset();
+            set("input.touch_size", "150");
+            assert_eq!(count(a), 15);
+            check_hits(a, true);
+            unset("input.touch_size");
+            assert_eq!(count(a), 16);
+        }
+        mv("FACE", -0.3, 0.0, a); // over it and back
+        assert!(acnh_input_touch_right_stick_default(a) && !acnh_input_touch_right_stick_fits(a));
+        mv("FACE", 0.3, 0.0, a);
+        assert!(get("input.touch_rstick_kept", "").is_empty());
+        acnh_input_touch_layout_reset();
+        mv("FACE", -0.3, 0.0, a);
+        assert!(get("input.touch_rstick_kept", "") == "1" && count(a) == 16);
+        set("input.touch_size", "150");
+        assert!(count(a) == 15 && !acnh_input_touch_right_stick_default(a));
+        unset("input.touch_size");
+        acnh_input_touch_layout_reset();
+        mv("RSTICK", -0.4, -0.1, a); // onto the left half: there, at any size
+        assert!(acnh_input_touch_right_stick_default(a) && !acnh_input_touch_right_stick_fits(a));
+        assert_eq!(count(a), 16);
+        set("input.touch_size", "150");
+        assert_eq!(count(a), 16);
+        unset("input.touch_size");
+        mv("RSTICK", 0.4, 0.1, a); // and back: not any more
+        assert!(acnh_input_touch_right_stick_fits(a) && count(a) == 16);
+        set("input.touch_size", "150");
+        assert_eq!(count(a), 15);
+        unset("input.touch_size");
+        acnh_input_touch_layout_reset();
+
+        // Saved layouts without the note: with an RSTICK offset, its place at 100 % tells a move onto that half.
+        for (layout, at_100, at_150) in [
+            ("", 16, 15),
+            ("L:0.1000,0.2000;DPAD:0.0500,-0.0500", 16, 15),
+            ("RSTICK:-0.0100,0.0000", 16, 15),
+            ("RSTICK:-0.4000,-0.1000", 16, 16),
+        ] {
+            set("input.touch_layout", layout);
+            assert!(get("input.touch_rstick_half", "").is_empty());
+            assert_eq!(count(a), at_100, "{layout}");
+            set("input.touch_size", "150");
+            assert_eq!(count(a), at_150, "{layout}");
+            unset("input.touch_size");
+        }
+        acnh_input_touch_layout_reset();
+        for chosen in ["0", "1"] {
+            set("input.touch_rstick", chosen);
+            mv("FACE", -0.3, 0.0, a);
+            acnh_input_touch_layout_reset();
+            assert_eq!(get("input.touch_rstick", ""), chosen);
+            set("input.touch_size", "150");
+            assert_eq!(count(a), if chosen == "1" { 16 } else { 15 });
+            unset("input.touch_size");
+        }
+        unset("input.touch_rstick");
+        assert_eq!(count(a), 16);
+
+        // A touch on no control: the stick's half is all of it; beyond it the game's screen, but nothing just beside a
+        // button, the middle of the diamond included. Touch the game's screen off: nothing there.
+        for on in ["1", "0"] {
+            for &aspect in &aspects {
+                set("input.touch_screen", on);
+                assert_eq!(acnh_input_touch_screen_enabled(), on == "1");
+                assert_eq!(acnh_input_touch_stick_zone(aspect), 0.5);
+                let mut y = 0.01f32;
+                while y < 1.0 {
+                    let mut x = 0.005f32;
+                    while x < 0.5 {
+                        assert_eq!(acnh_input_touch_zone(x, y, aspect), 1);
+                        x += 0.04;
+                    }
+                    let mut x = 0.505f32;
+                    while x < 1.0 {
+                        let z = acnh_input_touch_zone(x, y, aspect);
+                        assert_eq!(
+                            z,
+                            if acnh_input_touch_screen_at(x, y, aspect) {
+                                2
+                            } else {
+                                0
+                            }
+                        );
+                        if on == "0" || acnh_input_touch_hit(x, y, aspect) != 0 {
+                            assert_eq!(z, 0);
+                        }
+                        x += 0.04;
+                    }
+                    y += 0.04;
+                }
+                let b = buttons(aspect);
+                assert!(!acnh_input_touch_screen_at(
+                    (b[0].x + b[3].x) / 2.0,
+                    b[0].y,
+                    aspect
+                ));
+                assert!(!acnh_input_touch_screen_at(
+                    (b[13].x + b[14].x) / 2.0,
+                    b[13].y,
+                    aspect
+                ));
+            }
+        }
+        set("input.touch_screen", "1");
+        assert_eq!(acnh_input_touch_zone(0.6, 0.4, a), 2);
+        assert!(acnh_input_touch_screen_at(0.4, 0.5, a));
+        // Smaller stick area: its ring still in it, at least a third of the screen; only with the touch screen on.
+        set("input.touch_stick_small", "1");
+        for &aspect in &aspects {
+            let zone = acnh_input_touch_stick_zone(aspect);
+            let (mut sx, mut sy, mut sr) = (0.0f32, 0.0f32, 0.0f32);
+            // SAFETY: test-only: live locals.
+            unsafe { acnh_input_touch_stick_rest(aspect, false, &mut sx, &mut sy, &mut sr) };
+            assert!(zone > 0.333 && zone <= 0.5);
+            assert!(sx + sr / aspect <= zone);
+            assert_eq!(acnh_input_touch_zone(zone - 0.01, 0.5, aspect), 1);
+        }
+        assert!(acnh_input_touch_stick_zone(a) < 0.48 && acnh_input_touch_zone(0.48, 0.5, a) == 2);
+        set("input.touch_screen", "0");
+        assert_eq!(acnh_input_touch_stick_zone(a), 0.5);
+        unset("input.touch_screen");
+        unset("input.touch_stick_small");
+        assert!(acnh_input_touch_screen_enabled());
+
+        // Hide the stick at rest: off unless set.
+        assert!(!acnh_input_touch_stick_hidden());
+        set("input.touch_stick_hide", "1");
+        assert!(acnh_input_touch_stick_hidden());
+        unset("input.touch_stick_hide");
+    }
+
+    #[test]
+    fn fingers_reach_the_touch_screen_in_order() {
+        let _g = TEST_LOCK.lock_or_recover();
+        install_test_host();
+        acnh_input_set_picture_box(0.0, 0.0, 1.0, 1.0);
+        acnh_input_fingers_clear();
+        let mut frame = 1000u64;
+        let mut sample = || {
+            frame += 1;
+            TEST_FRAME.store(frame, Ordering::Relaxed);
+            let (mut x, mut y) = (0i32, 0i32);
+            // SAFETY: test-only: live locals.
+            let held = unsafe { acnh_input_touch_held(&mut x, &mut y) };
+            (held, x, y)
+        };
+        assert!(!sample().0);
+        assert!(
+            !acnh_input_finger_down(1.5, 0.5),
+            "beside the picture: no touch"
+        );
+        assert!(acnh_input_finger_down(0.5, 0.5));
+        acnh_input_finger_up(); // a whole tap between two samples still reaches the game
+        assert_eq!(sample(), (true, 640, 360)); // its start
+        assert!(!sample().0); // its end: listed, but not held
+        let (mut tx, mut ty, mut tf) = (0, 0, 0);
+        // SAFETY: test-only: live locals.
+        assert!(unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) });
+        assert_eq!((tx, ty), (640, 360));
+        assert!(!sample().0);
+
+        // A drag ends with no tap; the finger's moves follow it along the picture's edge.
+        assert!(acnh_input_finger_down(0.25, 0.25));
+        assert_eq!(sample(), (true, 320, 180));
+        acnh_input_finger_move(2.0, 0.25, true);
+        assert_eq!(sample(), (true, 1279, 180));
+        acnh_input_finger_up();
+        assert!(!sample().0);
+        // SAFETY: test-only: live locals.
+        assert!(!unsafe { acnh_input_touch_take_tap(&mut tx, &mut ty, &mut tf) });
+
+        // Cancelled: the game drops it.
+        assert!(acnh_input_finger_down(0.5, 0.5));
+        assert!(sample().0);
+        acnh_input_finger_cancel();
+        assert!(!sample().0);
+        acnh_input_finger_tap(0.75, 0.5);
+        assert_eq!(sample(), (true, 960, 360));
+        assert!(!sample().0);
+        acnh_input_fingers_clear();
     }
 
     #[test]

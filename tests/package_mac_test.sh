@@ -29,6 +29,16 @@ pass() { echo "ok: $*"; }
 . "$root/tests/race_rm.sh"
 # shellcheck source=tools/package_common.sh
 . "$root/tools/package_common.sh"
+# pkg_realpath resolves a symlink the way os.path.realpath did, and a path that does not exist yet keeps its existing
+# part resolved (the out folder may not exist when it is resolved).
+rp_real=$work/realpath/actual
+mkdir -p "$rp_real/sub"
+ln -s "$rp_real" "$work/realpath/link"
+[ "$(pkg_realpath "$work/realpath/link/sub")" = "$(pkg_realpath "$rp_real")/sub" ] \
+  || fail "pkg_realpath did not resolve a symlink: $(pkg_realpath "$work/realpath/link/sub")"
+[ "$(pkg_realpath "$work/realpath/link/new/file")" = "$(pkg_realpath "$rp_real")/new/file" ] \
+  || fail "pkg_realpath did not resolve the existing part of a path that does not exist yet: $(pkg_realpath "$work/realpath/link/new/file")"
+pass "pkg_realpath resolves a symlink and the existing part of a path that does not exist yet"
 # The package is staged outside the out folder (#362); the tests give it a root of their own.
 export ACNH_STAGE_ROOT=$work/stage-root
 mkdir -p "$ACNH_STAGE_ROOT"

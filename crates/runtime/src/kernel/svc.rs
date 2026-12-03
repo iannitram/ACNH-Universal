@@ -422,10 +422,7 @@ pub(crate) fn new_thread(entry: u64, arg: u64, sp: u64, prio: i32, core: i32) ->
 
 pub(crate) fn alloc_handle() -> u32 {
     let _kl = KERNEL_LOCK.lock();
-    let mut ks = kstate().lock_or_recover();
-    let h = ks.next_handle;
-    ks.next_handle = ks.next_handle.wrapping_add(1);
-    h
+    kstate().lock_or_recover().alloc_handle_locked()
 }
 
 pub(crate) fn notify_all_locked() {
@@ -817,10 +814,16 @@ pub(crate) fn svc_impl(c: &mut AcnhCpu, imm: u32, pc: u64) {
 }
 
 pub(crate) fn close_handle(h: u32) {
-    {
+    let released = {
         let _kl = KERNEL_LOCK.lock();
-        kstate().lock_or_recover().threads.remove(&h);
-    }
+        let mut ks = kstate().lock_or_recover();
+        ks.threads.remove(&h);
+        ks.take_host_object_locked(h)
+    };
     ipc_close_session(h);
-    (host().on_handle_close)(h);
+    if let Some(obj) = released {
+        // SAFETY: the pointer is the box C++ allocated for this handle and `release` is the C++
+        // deleter for that box; taking it out of the table first means this runs exactly once.
+        unsafe { (obj.release)(obj.ptr as *mut c_void) };
+    }
 }

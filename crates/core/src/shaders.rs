@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::prepare::{find_on_path, has_dotnet_10, repo_root};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -356,8 +357,6 @@ impl Runner for ProcessRunner {
         let logs = out.join("logs");
         fs::create_dir_all(&logs)?;
         let log_path = logs.join("spirv.log");
-        let log = fs::File::create(&log_path)?;
-        let stderr = log.try_clone()?;
         let (program, args) = args
             .split_first()
             .ok_or_else(|| Error::Build("the shader translator command is missing".into()))?;
@@ -367,14 +366,33 @@ impl Runner for ProcessRunner {
         // fully optimized, and neither path runs. W^X off as well: with it on, the runtime then
         // segfaulted in the garbage collector's allocation wait (2026-11-23, the SpeedFix prepare);
         // with both off the batch ran to the end.
-        let status = Command::new(program)
-            .args(args)
-            .env("DOTNET_TieredCompilation", "0")
-            .env("DOTNET_EnableWriteXorExecute", "0")
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(stderr))
-            .status()
-            .map_err(|error| Error::Io(format!("cannot run the shader translator: {error}")))?;
+        // One retry only: that crash is a fork/unwind race in the runtime, not a bad shader, and
+        // the same batch passed when run again straight after (#537).
+        let mut tries = 0;
+        let mut previous: Option<std::process::ExitStatus> = None;
+        let status = loop {
+            tries += 1;
+            let mut log = fs::File::create(&log_path)?;
+            if let Some(previous) = previous {
+                writeln!(
+                    log,
+                    "retrying after {previous} (one retry for a crash of the .NET runtime, #537)"
+                )?;
+            }
+            let stderr = log.try_clone()?;
+            let status = Command::new(program)
+                .args(args)
+                .env("DOTNET_TieredCompilation", "0")
+                .env("DOTNET_EnableWriteXorExecute", "0")
+                .stdout(Stdio::from(log))
+                .stderr(Stdio::from(stderr))
+                .status()
+                .map_err(|error| Error::Io(format!("cannot run the shader translator: {error}")))?;
+            if !retry_after(&status, tries) {
+                break status;
+            }
+            previous = Some(status);
+        };
         if !status.success() {
             return Err(Error::Build(format!(
                 "the shader translator failed ({status}; log: {})",
@@ -382,6 +400,20 @@ impl Runner for ProcessRunner {
             )));
         }
         Ok(())
+    }
+}
+
+/// Whether to run the shader translator again: once, and only when it died on a signal.
+fn retry_after(status: &std::process::ExitStatus, tries_so_far: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        tries_so_far == 1 && status.signal().is_some()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (status, tries_so_far);
+        false
     }
 }
 
@@ -612,4 +644,31 @@ fn stem(path: &Path) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(all(test, unix))]
+mod retry_tests {
+    use super::retry_after;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    #[test]
+    fn signal_on_the_first_try_retries() {
+        assert!(retry_after(&ExitStatus::from_raw(11), 1));
+    }
+
+    #[test]
+    fn signal_on_the_second_try_does_not_retry() {
+        assert!(!retry_after(&ExitStatus::from_raw(11), 2));
+    }
+
+    #[test]
+    fn normal_failure_on_the_first_try_does_not_retry() {
+        assert!(!retry_after(&ExitStatus::from_raw(1 << 8), 1));
+    }
+
+    #[test]
+    fn success_does_not_retry() {
+        assert!(!retry_after(&ExitStatus::from_raw(0), 1));
+    }
 }

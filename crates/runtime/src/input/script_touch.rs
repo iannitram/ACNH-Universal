@@ -120,7 +120,19 @@ pub(crate) fn record_input(runner: &mut InputScriptRunner, p: &AcnhPadState, t: 
 // ---- Touch layout (touch_layout.cpp) ----
 
 pub(crate) const K_ACNH_ASPECT: f32 = 16.0 / 9.0;
-pub(crate) const K_ACNH_COUNT: usize = 15;
+pub(crate) const K_ACNH_COUNT: usize = 16;
+/// Not a pad button: the right stick's place in a drawn layout (`touch_layout.h`'s `kTouchRightStick`). A finger that
+/// lands on it drives the right stick from where it went down, `r` being how far a full push goes.
+pub const K_TOUCH_RIGHT_STICK: u64 = 1 << 62;
+pub(crate) const K_ACNH_DPAD_RIGHT: usize = 14;
+/// The right stick is the last of the ACNH layout: `touch_buttons` leaves it out when it is off.
+pub(crate) const K_ACNH_RIGHT_STICK: usize = K_ACNH_COUNT - 1;
+/// Whether this host's touch controls have the right stick: Android's (platform_android_input_wrapper.cpp). The iPhone
+/// and iPad controls (touch_input.cpp) have none, as before the upstream sync (#509): their layout ends before it.
+pub(crate) const RIGHT_STICK_HOST: bool = !cfg!(target_os = "ios");
+/// How far from its centre a button, and the right stick, answers (radii): a little past the drawn edge.
+pub(crate) const K_BUTTON_REACH: f32 = 1.35;
+pub(crate) const K_STICK_REACH: f32 = 1.2;
 
 pub(crate) const K_WONDER: [AcnhTouchButton; 9] = [
     AcnhTouchButton {
@@ -272,11 +284,19 @@ pub(crate) const K_ACNH: [AcnhTouchButton; K_ACNH_COUNT] = [
         r: 0.040,
         button: K_RIGHT,
     },
+    // The right stick (the camera: up looks at the sky, for shooting stars), down and left of the face buttons as on
+    // a Switch Lite, clear of Y and B (touch_right_stick_fits).
+    AcnhTouchButton {
+        x: 0.6935,
+        y: 0.865,
+        r: 0.095,
+        button: K_TOUCH_RIGHT_STICK,
+    },
 ];
 
 pub(crate) const K_ACNH_GROUPS: [&str; K_ACNH_COUNT] = [
     "FACE", "FACE", "FACE", "FACE", "R", "ZR", "L", "ZL", "PLUS", "MINUS", "GEAR", "DPAD", "DPAD",
-    "DPAD", "DPAD",
+    "DPAD", "DPAD", "RSTICK",
 ];
 
 pub(crate) const K_ACNH_GROUP_CSTRS: [*const c_char; K_ACNH_COUNT] = [
@@ -295,6 +315,7 @@ pub(crate) const K_ACNH_GROUP_CSTRS: [*const c_char; K_ACNH_COUNT] = [
     c"DPAD".as_ptr(),
     c"DPAD".as_ptr(),
     c"DPAD".as_ptr(),
+    c"RSTICK".as_ptr(),
 ];
 
 pub(crate) const K_ACNH_LABEL_CSTRS: [*const c_char; K_ACNH_COUNT] = [
@@ -308,6 +329,7 @@ pub(crate) const K_ACNH_LABEL_CSTRS: [*const c_char; K_ACNH_COUNT] = [
     c"ZL".as_ptr(),
     c"+".as_ptr(),
     c"-".as_ptr(),
+    c"".as_ptr(),
     c"".as_ptr(),
     c"".as_ptr(),
     c"".as_ptr(),
@@ -331,7 +353,8 @@ pub(crate) fn fit_acnh(b: AcnhTouchButton, aspect: f32, s: f32) -> AcnhTouchButt
     if b.x < 0.3 {
         let dx = b.x * K_ACNH_ASPECT * s;
         o.x = dx / aspect;
-    } else if b.x > 0.7 {
+    } else if b.x > 0.65 {
+        // the right stick too: it stays beside the face buttons
         let dx = (1.0 - b.x) * K_ACNH_ASPECT * s;
         o.x = 1.0 - dx / aspect;
     } else {
@@ -409,6 +432,21 @@ pub(crate) fn clamp_offset(group: &str, aspect: f32, s: f32, dx: &mut f32, dy: &
 
 pub(crate) static G_FACE_SWAPPED: AtomicBool = AtomicBool::new(false);
 
+// The right stick in the layout made last: clear of the buttons; clear of the left stick's half; on that half at 100 %
+// because it was moved there (right_stick_put_on_half).
+pub(crate) static G_RSTICK_OFF_BUTTONS: AtomicBool = AtomicBool::new(false);
+pub(crate) static G_RSTICK_OFF_HALF: AtomicBool = AtomicBool::new(false);
+pub(crate) static G_RSTICK_MOVED_ON_HALF: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn off_left_stick_half(rs: &AcnhTouchButton, aspect: f32) -> bool {
+    let inner = rs.r * K_STICK_REACH / aspect;
+    if acnh_input_touch_mirrored() {
+        rs.x + inner <= 0.5
+    } else {
+        rs.x - inner >= 0.5
+    }
+}
+
 pub(crate) struct AcnhButtonsCache {
     pub(crate) buf: [[AcnhTouchButton; K_ACNH_COUNT]; 2],
     pub(crate) cur: usize,
@@ -470,6 +508,32 @@ pub(crate) fn acnh_buttons(mut aspect: f32) -> *const AcnhTouchButton {
         }
         cache.buf[next][k] = b;
     }
+    let rs = cache.buf[next][K_ACNH_RIGHT_STICK];
+    let unmoved = fit_acnh(K_ACNH[K_ACNH_RIGHT_STICK], aspect, 1.0);
+    let mut moved = unmoved;
+    for o in &offsets {
+        if o.group == K_ACNH_GROUPS[K_ACNH_RIGHT_STICK] {
+            let mut dx = o.dx;
+            let mut dy = o.dy;
+            clamp_offset(
+                K_ACNH_GROUPS[K_ACNH_RIGHT_STICK],
+                aspect,
+                1.0,
+                &mut dx,
+                &mut dy,
+            );
+            moved.x += dx / aspect;
+        }
+    }
+    let off_buttons = cache.buf[next][..K_ACNH_RIGHT_STICK]
+        .iter()
+        .all(|b| ((b.x - rs.x) * aspect).hypot(b.y - rs.y) >= b.r + rs.r);
+    G_RSTICK_OFF_BUTTONS.store(off_buttons, Ordering::Relaxed);
+    G_RSTICK_OFF_HALF.store(off_left_stick_half(&rs, aspect), Ordering::Relaxed);
+    G_RSTICK_MOVED_ON_HALF.store(
+        off_left_stick_half(&unmoved, aspect) && !off_left_stick_half(&moved, aspect),
+        Ordering::Relaxed,
+    );
     cache.made_aspect = aspect;
     cache.made_scale = s;
     cache.made_layout = layout;

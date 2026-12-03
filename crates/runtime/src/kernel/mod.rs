@@ -42,13 +42,13 @@ pub const SFCO: u32 = 0x4F43_4653;
 
 // ---- C-ABI structs -----------------------------------------------------------------------------
 
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AcnhV128 {
     pub u64: [u64; 2],
 }
 
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Debug)]
 pub struct AcnhCpu {
     pub x: [u64; 32],
@@ -85,6 +85,26 @@ impl Default for AcnhCpu {
         }
     }
 }
+
+const _: () = {
+    assert!(std::mem::align_of::<AcnhCpu>() == 16);
+    assert!(std::mem::size_of::<AcnhCpu>() == 832);
+    assert!(std::mem::offset_of!(AcnhCpu, x) == 0);
+    assert!(std::mem::offset_of!(AcnhCpu, v) == 256);
+    assert!(std::mem::offset_of!(AcnhCpu, nf) == 768);
+    assert!(std::mem::offset_of!(AcnhCpu, zf) == 769);
+    assert!(std::mem::offset_of!(AcnhCpu, cf) == 770);
+    assert!(std::mem::offset_of!(AcnhCpu, vf) == 771);
+    assert!(std::mem::offset_of!(AcnhCpu, fpcr) == 776);
+    assert!(std::mem::offset_of!(AcnhCpu, fpsr) == 784);
+    assert!(std::mem::offset_of!(AcnhCpu, tpidr) == 792);
+    assert!(std::mem::offset_of!(AcnhCpu, tpidrro) == 800);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_addr) == 808);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_val) == 816);
+    assert!(std::mem::offset_of!(AcnhCpu, excl_val_hi) == 824);
+    assert!(std::mem::align_of::<AcnhV128>() == 16);
+    assert!(std::mem::size_of::<AcnhV128>() == 16);
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -200,7 +220,7 @@ pub struct AcnhKernelHost {
     pub on_thread_exited: extern "C" fn(handle: u32),
     pub on_event_created: extern "C" fn(w_handle: u32, r_handle: u32),
     pub on_transfer_memory_created: extern "C" fn(handle: u32, addr: u64, size: u64),
-    pub on_handle_close: extern "C" fn(handle: u32),
+    pub host_object_release: unsafe extern "C" fn(ptr: *mut c_void),
     pub service_make: extern "C" fn(name: *const c_char) -> u64,
     pub service_name: extern "C" fn(service: u64, buf: *mut c_char, cap: usize) -> usize,
     pub service_dispatch: extern "C" fn(dispatch: *mut AcnhIpcDispatch) -> u32,
@@ -370,6 +390,36 @@ pub use diag::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn host_handle_table_add_lookup_close() {
+        unsafe extern "C" fn count_release(ptr: *mut c_void) {
+            // SAFETY: the test passes a live AtomicUsize as the opaque host object.
+            let counter = unsafe { &*(ptr as *const AtomicUsize) };
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let counter = Box::new(AtomicUsize::new(0));
+        let ptr = Box::into_raw(counter) as *mut c_void;
+        let handle = add_host_object_with(ptr, count_release);
+        assert_eq!(host_object(handle), ptr);
+
+        close_handle(handle);
+        assert_eq!(release_calls(ptr), 1);
+        assert!(host_object(handle).is_null());
+
+        close_handle(handle);
+        assert_eq!(release_calls(ptr), 1);
+
+        // SAFETY: a box allocated by Box::into_raw above is reclaimed once, here.
+        drop(unsafe { Box::from_raw(ptr as *mut AtomicUsize) });
+    }
+
+    fn release_calls(ptr: *mut c_void) -> usize {
+        // SAFETY: count_release never frees the counter, so the pointer is still valid here.
+        unsafe { (*(ptr as *const AtomicUsize)).load(Ordering::SeqCst) }
+    }
 
     #[test]
     fn ipc_reply_end_math() {
@@ -540,5 +590,31 @@ mod tests {
         let t = KThread::new(0x1235, 2, 0, 0, 0, 0, 0, 0, 0);
         let _guard = KERNEL_LOCK.lock();
         assert!(!block_thread(&t, 10_000_000));
+    }
+
+    #[test]
+    fn guest_thread_context_is_16_byte_aligned() {
+        let t = KThread::new(0x1236, 3, 0, 0, 0, 0, 0, 0, 0);
+        let addr = {
+            let d = t.data.lock().unwrap();
+            &d.ctx as *const AcnhCpu as usize
+        };
+        assert_eq!(
+            addr % 16,
+            0,
+            "guest thread context at {addr:#x} is not 16-byte aligned"
+        );
+    }
+
+    #[test]
+    fn fallback_cpu_is_16_byte_aligned() {
+        // The address alone can land aligned by chance, so check the type too: it fails without the fix.
+        assert_eq!(std::mem::align_of::<AcnhCpu>(), 16);
+        let ptr = acnh_kernel_current_cpu();
+        assert_eq!(
+            ptr as usize % 16,
+            0,
+            "fallback CPU at {ptr:p} is not 16-byte aligned"
+        );
     }
 }

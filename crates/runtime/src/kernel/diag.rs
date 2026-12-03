@@ -331,6 +331,25 @@ pub extern "C" fn acnh_kernel_alloc_handle() -> u32 {
     alloc_handle()
 }
 
+/// # Safety
+/// `ptr` must be null or a box C++ allocated for `host_object_release`.
+#[no_mangle]
+pub unsafe extern "C" fn acnh_kernel_add_host_object(ptr: *mut c_void) -> u32 {
+    add_host_object(ptr)
+}
+
+/// # Safety
+/// `ptr` must be null or a box C++ allocated for `host_object_release`.
+#[no_mangle]
+pub unsafe extern "C" fn acnh_kernel_set_host_object(handle: u32, ptr: *mut c_void) {
+    set_host_object(handle, ptr);
+}
+
+#[no_mangle]
+pub extern "C" fn acnh_kernel_host_object(handle: u32) -> *mut c_void {
+    host_object(handle)
+}
+
 #[no_mangle]
 pub extern "C" fn acnh_kernel_handle_close(h: u32) {
     close_handle(h);
@@ -409,12 +428,14 @@ pub extern "C" fn acnh_kernel_current_cpu() -> *mut AcnhCpu {
     thread_local! {
         static FALLBACK: std::cell::UnsafeCell<AcnhCpu> = std::cell::UnsafeCell::new(AcnhCpu::default());
     }
-    if let Some(t) = current_thread() {
+    let ptr = if let Some(t) = current_thread() {
         let mut d = t.data.lock_or_recover();
         &mut d.ctx as *mut AcnhCpu
     } else {
         FALLBACK.with(|f| f.get())
-    }
+    };
+    debug_assert!((ptr as usize).is_multiple_of(16));
+    ptr
 }
 
 /// # Safety

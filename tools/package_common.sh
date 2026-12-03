@@ -4,7 +4,66 @@
 # Each pkg_* function that can refuse prints the reason on stdout and returns 1; the caller turns that into its own
 # die/fail, so both scripts refuse with the same words and neither writes anything before every refusal has passed.
 
-pkg_realpath() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+# pkg_realpath <path>: the same as Python's os.path.realpath for the callers here. Every component that exists is
+# resolved (symlinks followed, . and .. applied), and a path that does not exist yet keeps its existing part resolved
+# and has the rest appended, as os.path.realpath does (the out folder may not exist when it is resolved). No host
+# Python, perl, jq or greadlink: realpath(1) is not used, because macOS before 13 has none and it fails on a missing path.
+pkg_realpath() {
+    local path=$1 resolved= comp rest link depth=0
+    case "$path" in
+        /*) ;;
+        *) path=$(pwd -P)/$path ;;
+    esac
+    rest=${path#/}
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            */*) comp=${rest%%/*}; rest=${rest#*/} ;;
+            *) comp=$rest; rest= ;;
+        esac
+        case "$comp" in
+            ''|.) continue ;;
+            ..)
+                case "$resolved" in
+                    */*) resolved=${resolved%/*} ;;
+                    *) resolved= ;;
+                esac
+                continue
+                ;;
+        esac
+        if [ -n "$resolved" ]; then link=$resolved/$comp; else link=/$comp; fi
+        if [ -L "$link" ]; then
+            depth=$((depth + 1))
+            if [ "$depth" -gt 40 ]; then
+                printf '%s%s\n' "$link" "${rest:+/$rest}"
+                return 0
+            fi
+            link=$(readlink "$link")
+            case "$link" in
+                /*) resolved=; rest=${link#/}${rest:+/$rest} ;;
+                *) rest=$link${rest:+/$rest} ;;
+            esac
+            continue
+        fi
+        resolved=$link
+    done
+    printf '%s\n' "${resolved:-/}"
+}
+
+# pkg_manifest_count <manifest.json>: the number of files and the sum of their sizes, as "<count> <bytes>". The manifest
+# is the compact JSON acnh_core::appgame::Manifest writes ({"version":...,"files":[{"path":...,"size":N,"sha256":...}]});
+# quotes inside a path are escaped, so a "size":N only ever starts a real size field.
+pkg_manifest_count() {
+    awk 'BEGIN { n = 0; s = 0 }
+        {
+            line = $0
+            while (match(line, /"size":[0-9]+/)) {
+                s += substr(line, RSTART + 7, RLENGTH - 7)
+                n++
+                line = substr(line, RSTART + RLENGTH)
+            }
+        }
+        END { printf "%d %d\n", n, s }' "$1"
+}
 
 # pkg_existing_parent <path>: the nearest folder that exists at or above <path>.
 pkg_existing_parent() {

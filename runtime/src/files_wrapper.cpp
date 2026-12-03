@@ -1,6 +1,7 @@
 // Thin C++ wrapper forwarding nn::fs / nn::aoc HLE, mods_fetch, and game_folder
 // helpers to the Rust implementation in crates/runtime/src/files.rs.
 #include "config.h"
+#include "nookkit.h"
 #include "platform.h"
 
 #include <algorithm>
@@ -428,6 +429,17 @@ std::string read_game_file(const std::string& relative_to_romfs) {
 void mods_fetch() {
     ensure_host();
     acnh_files_mods_fetch();
+}
+
+// The enabled mods' romfs folders, the first listed (the one that wins) first (nookkit.cpp; Rust's mod_roots).
+std::vector<std::string> romfs_mod_roots() {
+    std::vector<std::string> out;
+    acnh_files_romfs_mod_roots(
+        [](const char* data, size_t len, void* ctx) {
+            static_cast<std::vector<std::string>*>(ctx)->emplace_back(data ? std::string(data, len) : std::string());
+        },
+        &out);
+    return out;
 }
 
 }  // namespace nx

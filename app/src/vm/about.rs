@@ -105,6 +105,26 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
         role: "Compression library the players link on desktop",
     },
     ProjectCredit {
+        name: "tmouh/acnh-60fps",
+        licence: "CC BY-NC 4.0",
+        role: "60 FPS SpeedFix patch (off by default)",
+    },
+    ProjectCredit {
+        name: "Mesa Turnip",
+        licence: "MIT",
+        role: "Vulkan driver for Adreno on Android",
+    },
+    ProjectCredit {
+        name: "zig",
+        licence: "MIT",
+        role: "Toolchain the Android app carries for the on-phone Prepare",
+    },
+    ProjectCredit {
+        name: "Ryujinx/Ryubing",
+        licence: "MIT",
+        role: "Shader translator behind the APK's shader tool",
+    },
+    ProjectCredit {
         name: "Rust crates",
         licence: "see licences/rust-crates.txt",
         role: "Libraries linked into the launcher and command line",

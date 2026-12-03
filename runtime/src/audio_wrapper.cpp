@@ -31,12 +31,12 @@ void host_log(const char* msg) {
     if (msg) log("%s", msg);
 }
 void host_signal_out_event() {
-    g_out_event->signaled = true;
+    g_out_event->signaled.store(true);
     notify_all();
 }
-void host_clear_out_event() { g_out_event->signaled = false; }
+void host_clear_out_event() { g_out_event->signaled.store(false); }
 void host_signal_frame_event() {
-    g_audio_frame->signaled = true;
+    g_audio_frame->signaled.store(true);
     notify_all();
 }
 
