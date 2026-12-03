@@ -130,6 +130,50 @@ pub(super) fn stage_err(stage: Stage, message: impl std::fmt::Display) -> Error 
     Error::Build(format!("stage {}: {message}", stage.key()))
 }
 
+/// What to do after the parallel shader translator build (`dotnet build -m:4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranslatorStep {
+    /// The parallel build succeeded and produced the dll.
+    Done,
+    /// The parallel build failed or left no dll: build again, serially.
+    RetrySerial,
+}
+
+/// The next step after the parallel build: retry serially unless it succeeded and left the dll.
+fn translator_next_step(parallel_ok: bool, harness_exists: bool) -> TranslatorStep {
+    if parallel_ok && harness_exists {
+        TranslatorStep::Done
+    } else {
+        TranslatorStep::RetrySerial
+    }
+}
+
+/// Whether the serial retry counts: it must succeed and leave the dll.
+fn translator_serial_ok(serial_ok: bool, alt_exists: bool) -> bool {
+    serial_ok && alt_exists
+}
+
+/// The error when neither the parallel nor the serial build produced the dll.
+fn translator_failure(stage: Stage, parallel_ok: bool, serial_ok: bool, hlog: &Path) -> Error {
+    let parallel = if parallel_ok {
+        "the parallel build left no spirv_harness.dll"
+    } else {
+        "the parallel build failed"
+    };
+    let serial = if serial_ok {
+        "the serial build left no spirv_harness.dll"
+    } else {
+        "the serial build failed"
+    };
+    stage_err(
+        stage,
+        format!(
+            "the shader translator failed: {parallel} and {serial} (log: {})",
+            hlog.display()
+        ),
+    )
+}
+
 pub(super) fn run_logged(
     stage: Stage,
     program: &Path,
@@ -138,6 +182,48 @@ pub(super) fn run_logged(
     env: &[(String, String)],
     remove_env: &[&str],
     log_path: Option<&Path>,
+) -> Result<()> {
+    run_logged_inner(
+        stage,
+        program,
+        args,
+        cwd,
+        env,
+        remove_env,
+        log_path.map(|p| (p, false)),
+    )
+}
+
+/// Like `run_logged`, but appends the output to `log_path` instead of replacing the file.
+pub(super) fn run_logged_append(
+    stage: Stage,
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    remove_env: &[&str],
+    log_path: &Path,
+) -> Result<()> {
+    run_logged_inner(
+        stage,
+        program,
+        args,
+        cwd,
+        env,
+        remove_env,
+        Some((log_path, true)),
+    )
+}
+
+/// The log is `(path, append)`: a plain run replaces the file, an appending run adds to it.
+fn run_logged_inner(
+    stage: Stage,
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    env: &[(String, String)],
+    remove_env: &[&str],
+    log: Option<(&Path, bool)>,
 ) -> Result<()> {
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(cwd).stdin(Stdio::null());
@@ -158,17 +244,28 @@ pub(super) fn run_logged(
         }
         combined.push_str(&stderr);
     }
-    if let Some(path) = log_path {
+    if let Some((path, append)) = log {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(path, &combined);
+        if append {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = file.write_all(combined.as_bytes());
+            }
+        } else {
+            let _ = std::fs::write(path, &combined);
+        }
     }
     if !output.status.success() {
         let lines: Vec<&str> = combined.lines().collect();
         let tail = lines[lines.len().saturating_sub(20)..].join("\n");
-        let log_note = log_path
-            .map(|p| format!(" (log: {})", p.display()))
+        let log_note = log
+            .map(|(p, _)| format!(" (log: {})", p.display()))
             .unwrap_or_default();
         return Err(stage_err(
             stage,
@@ -298,7 +395,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
     if !vkh.is_dir() {
         fetch_archive(
             stage,
-            &format!("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"),
+            &format!(
+                "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"
+            ),
             &vkh,
             true,
         )?;
@@ -349,7 +448,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
                 })?;
                 fetch_archive(
                     stage,
-                    &format!("https://builds.dotnet.microsoft.com/dotnet/Sdk/{DOTNET}/dotnet-sdk-{DOTNET}-{rid}.{ext}"),
+                    &format!(
+                        "https://builds.dotnet.microsoft.com/dotnet/Sdk/{DOTNET}/dotnet-sdk-{DOTNET}-{rid}.{ext}"
+                    ),
                     &dn,
                     false,
                 )?;
@@ -373,7 +474,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
     if !harness.exists() && !alt.exists() {
         let proj = "tools/maxwell/spirv_harness/SpirvHarness.csproj";
         let hlog = logs.join("harness.log");
-        run_logged(
+        // Both attempts append to this one log, so a failed parallel build's output survives the retry.
+        let _ = std::fs::remove_file(&hlog);
+        let parallel = run_logged_append(
             stage,
             &dotnet,
             &[
@@ -386,10 +489,11 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
             root,
             &dotnet_env,
             &["Platform", "PLATFORM"],
-            Some(&hlog),
-        )?;
-        if !harness.exists() {
-            run_logged(
+            &hlog,
+        );
+        let parallel_ok = parallel.is_ok();
+        if translator_next_step(parallel_ok, harness.exists()) == TranslatorStep::RetrySerial {
+            let serial = run_logged_append(
                 stage,
                 &dotnet,
                 &[
@@ -398,21 +502,21 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
                     "-c".to_owned(),
                     "Release".to_owned(),
                     "-m:1".to_owned(),
+                    "-nodeReuse:false".to_owned(),
                     "-o".to_owned(),
                     alt_dir.display().to_string(),
                 ],
                 root,
                 &dotnet_env,
                 &["Platform", "PLATFORM"],
-                Some(&hlog),
-            )?;
-            if !alt.exists() {
-                return Err(stage_err(
+                &hlog,
+            );
+            if !translator_serial_ok(serial.is_ok(), alt.exists()) {
+                return Err(translator_failure(
                     stage,
-                    format!(
-                        "the shader translator was built but spirv_harness.dll is missing (log: {})",
-                        hlog.display()
-                    ),
+                    parallel_ok,
+                    serial.is_ok(),
+                    &hlog,
                 ));
             }
         }
@@ -429,7 +533,9 @@ pub fn rust_tools(req: &Request, root: &Path) -> Result<()> {
 
 pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &Path) -> Result<()> {
     let stage = Stage::Tools;
-    let base = format!("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX");
+    let base = format!(
+        "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX"
+    );
     let nv = format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{DLSS}");
     let mut files = Vec::new();
     for h in [
@@ -491,7 +597,9 @@ pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &P
     if !llvm.join("bin/clang-cl.exe").exists() {
         fetch_archive(
             stage,
-            &format!("https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"),
+            &format!(
+                "https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"
+            ),
             &llvm,
             true,
         )?;
@@ -500,7 +608,9 @@ pub(super) fn rust_tools_windows(_req: &Request, root: &Path, t: &Path, logs: &P
     if !sdl.join("cmake").is_dir() {
         fetch_archive(
             stage,
-            &format!("https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"),
+            &format!(
+                "https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"
+            ),
             &sdl,
             true,
         )?;
@@ -784,6 +894,54 @@ pub(crate) fn tools_current(root: &Path) -> bool {
 }
 
 #[cfg(test)]
+mod translator_retry_tests {
+    use super::*;
+
+    #[test]
+    fn a_parallel_build_that_leaves_the_dll_is_done() {
+        assert_eq!(translator_next_step(true, true), TranslatorStep::Done);
+    }
+
+    #[test]
+    fn a_parallel_build_without_the_dll_retries_serially() {
+        assert_eq!(
+            translator_next_step(true, false),
+            TranslatorStep::RetrySerial
+        );
+    }
+
+    #[test]
+    fn a_failed_parallel_build_retries_serially() {
+        assert_eq!(
+            translator_next_step(false, true),
+            TranslatorStep::RetrySerial
+        );
+        assert_eq!(
+            translator_next_step(false, false),
+            TranslatorStep::RetrySerial
+        );
+    }
+
+    #[test]
+    fn a_failed_serial_build_or_a_missing_dll_is_an_error_naming_the_translator_and_log() {
+        assert!(!translator_serial_ok(false, true));
+        assert!(!translator_serial_ok(false, false));
+        assert!(!translator_serial_ok(true, false));
+        assert!(translator_serial_ok(true, true));
+
+        let log = Path::new("/tmp/logs/harness.log");
+        for (parallel_ok, serial_ok) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let message = translator_failure(Stage::Tools, parallel_ok, serial_ok, log).to_string();
+            assert!(message.contains("the shader translator"), "{message}");
+            assert!(message.contains("harness.log"), "{message}");
+            assert!(message.contains("parallel"), "{message}");
+            assert!(message.contains("serial"), "{message}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tools_cache_tests {
     use super::*;
 
@@ -896,12 +1054,20 @@ mod download_pin_tests {
     #[test]
     fn every_download_prepare_builds_has_a_recorded_checksum() {
         let mut urls = vec![
-            format!("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"),
+            format!(
+                "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v{VK_HEADERS}.tar.gz"
+            ),
             format!("https://github.com/ocornut/imgui/archive/refs/tags/v{IMGUI}.tar.gz"),
             format!("https://codeberg.org/Software_arch/Ryubing/archive/{RYUBING}.tar.gz"),
-            format!("https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"),
-            format!("https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"),
-            format!("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX/api/include/ffx_api.h"),
+            format!(
+                "https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM}/clang+llvm-{LLVM}-x86_64-pc-windows-msvc.tar.zst"
+            ),
+            format!(
+                "https://github.com/libsdl-org/SDL/releases/download/release-{SDL3}/SDL3-devel-{SDL3}-VC.zip"
+            ),
+            format!(
+                "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/{FFX}/Kits/FidelityFX/api/include/ffx_api.h"
+            ),
             format!("https://raw.githubusercontent.com/NVIDIA/DLSS/{DLSS}/LICENSE.txt"),
         ];
         for (rid, ext) in [
