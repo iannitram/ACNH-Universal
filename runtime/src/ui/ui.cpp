@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <string>
@@ -38,6 +39,10 @@
 #include "ui/settings.h"
 #include "ui/theme.h"
 #include "ui/ui_internal.h"
+
+#include "Fredoka-600.inc"  // CMakeLists.txt: assets/fonts compiled in
+#include "Nunito-700.inc"
+#include "Lucide-launcher.inc"
 
 namespace nx::nvn {
 std::mutex& vk_queue_mutex();  // nvn_vk.cpp: held around every use of the game's queue
@@ -71,6 +76,7 @@ std::atomic<bool> g_hdr_panel{false};  // F2: the HDR settings over the game (se
 std::mutex g_notice_lock;
 std::string g_notice;
 std::atomic<int64_t> g_notice_ns{0};
+std::atomic<float> g_notice_seconds{2.5f};
 int64_t now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -85,6 +91,21 @@ void push(const Input& in) {
 }
 
 #if !defined(__ANDROID__)
+// The keys' names in the player's keyboard layout, by scancode, for the Controls page (ui_key_label). The bindings are
+// key positions named as on a US keyboard: a German keyboard's Y is the "Z" key, an AZERTY's A the "Q" key. SDL's
+// keymap is the main thread's, so the names are read there (ui_event) and the pages take them under the lock.
+std::mutex g_key_names_lock;
+std::vector<std::string> g_key_names;  // "" where SDL has no name
+
+void read_key_names() {
+    std::vector<std::string> names(SDL_SCANCODE_COUNT);
+    for (int sc = 1; sc < SDL_SCANCODE_COUNT; sc++)
+        if (const char* n = SDL_GetKeyName(SDL_GetKeyFromScancode(SDL_Scancode(sc), SDL_KMOD_NONE, false)); n)
+            names[sc] = n;
+    std::lock_guard lk(g_key_names_lock);
+    g_key_names = std::move(names);
+}
+
 Input mouse_at(SDL_WindowID id, float x, float y) {
     int w = 0, h = 0;
     SDL_Window* win = SDL_GetWindowFromID(id);
@@ -316,7 +337,15 @@ ImFont* g_font_body = nullptr;
 ImFont* g_font_title = nullptr;
 
 void build_fonts(float scale) {
-    ThemeFonts f = theme_build_fonts(scale, plat::data_root() + "/fonts/ui.ttf");  // a font of the player's choice
+    // The Importer's fonts and Lucide's icons, compiled in; a font of the player's choice (fonts/ui.ttf) still takes
+    // the text's place.
+    const std::string user_font = plat::data_root() + "/fonts/ui.ttf";
+    std::error_code ec;
+    const bool own = std::filesystem::is_regular_file(std::filesystem::u8path(user_font), ec);
+    theme_set_embedded_fonts(own ? nullptr : kNunito_700, own ? 0 : int(sizeof kNunito_700), kFredoka_600,
+                             int(sizeof kFredoka_600));
+    theme_set_embedded_icons(kLucide_launcher, int(sizeof kLucide_launcher));
+    ThemeFonts f = theme_build_fonts(scale, user_font);
     g_font_body = f.body, g_font_title = f.title;
     g_font_scale = scale, g_font_lang = ui_language();
     unsigned char* px = nullptr;
@@ -553,7 +582,7 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
     if (opened) opened_at = clock::now();
     was_visible = visible;
     const float notice_t = g_notice_ns ? float(now_ns - g_notice_ns) / 1e9f : -1.0f;
-    const bool notice = notice_t >= 0 && notice_t < 2.5f;
+    const bool notice = notice_t >= 0 && notice_t < g_notice_seconds;
     if ((!visible && !hint && !show_fps && !g_hdr_panel && !notice) || !extent.width || !extent.height) return;
     if (!init_imgui(format)) return;
     ImGuiIO& io = ImGui::GetIO();
@@ -588,13 +617,14 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
             std::lock_guard lk(g_notice_lock);
             text = g_notice;
         }
-        const float a = std::clamp((2.5f - notice_t) / 0.5f, 0.0f, 1.0f);
+        const float a = std::clamp((g_notice_seconds - notice_t) / 0.5f, 0.0f, 1.0f);
         ImDrawList* dl = ImGui::GetForegroundDrawList();
         const ImVec2 ts = ImGui::CalcTextSize(text.c_str());
         const float pad = 14.0f * scale, h = ts.y + 16.0f * scale, w = ts.x + pad * 2;
         const ImVec2 p(std::floor((io.DisplaySize.x - w) * 0.5f), 24.0f * scale);
-        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 249, 232, int(235 * a)), h * 0.5f);
-        dl->AddText(ImVec2(p.x + pad, p.y + (h - ts.y) * 0.5f), IM_COL32(107, 79, 54, int(255 * a)), text.c_str());
+        dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 252, 240, int(240 * a)), h * 0.5f);  // the Importer's paper
+        dl->AddRect(p, ImVec2(p.x + w, p.y + h), IM_COL32(241, 230, 194, int(255 * a)), h * 0.5f, 0, 1.5f * scale);
+        dl->AddText(ImVec2(p.x + pad, p.y + (h - ts.y) * 0.5f), IM_COL32(107, 84, 68, int(255 * a)), text.c_str());
     }
     if (show_fps) {
         draw_fps_overlay(scale);
@@ -671,7 +701,36 @@ void ui_shutdown() {
 // ---- main thread ----------------------------------------------------------------------------------------------
 
 #if !defined(__ANDROID__)
+// A key ImGui acts on, set to a button that does something else in the settings screen: only that button outside the
+// text fields. With both, ImGui could move the focus first and A then activated another item, and Enter set to B
+// activated an item and went back.
+static bool key_is_other_button(SDL_Scancode key) {
+    bool activates = false;  // else it moves the focus or cancels
+    switch (key) {
+        case SDL_SCANCODE_SPACE:
+        case SDL_SCANCODE_RETURN:
+        case SDL_SCANCODE_KP_ENTER: activates = true; break;
+        case SDL_SCANCODE_ESCAPE:
+        case SDL_SCANCODE_TAB:
+        case SDL_SCANCODE_HOME:
+        case SDL_SCANCODE_END:
+        case SDL_SCANCODE_PAGEUP:
+        case SDL_SCANCODE_PAGEDOWN: break;
+        default: return false;
+    }
+    // While the game types, the platforms give these keys no such button (their fixed list): ImGui keeps them then.
+    if (g_text_field || plat::keyboard_typing()) return false;
+    auto set_to = [key](const char* name) { return SDL_GetScancodeFromName(config_get(name, "").c_str()) == key; };
+    if (activates) return set_to("input.key.b") || set_to("input.key2.b");
+    return set_to("input.key.a") || set_to("input.key2.a") || set_to("input.key.x") || set_to("input.key2.x");
+}
+
 void ui_event(const SDL_Event& e) {
+    static bool key_names_read = false;  // and again when the player switches layouts
+    if (!key_names_read || e.type == SDL_EVENT_KEYMAP_CHANGED) {
+        key_names_read = true;
+        read_key_names();
+    }
     switch (e.type) {
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP: {
@@ -711,7 +770,8 @@ void ui_event(const SDL_Event& e) {
                 return;
             }
             if (!g_visible) return;
-            if (ImGuiKey k = imgui_key(e.key.scancode); k != ImGuiKey_None) push({Input::Key, k, down});
+            if (ImGuiKey k = imgui_key(e.key.scancode); k != ImGuiKey_None && !(down && key_is_other_button(e.key.scancode)))
+                push({Input::Key, k, down});
             Input mod{Input::Key, ImGuiMod_Ctrl, (e.key.mod & SDL_KMOD_CTRL) != 0};
             push(mod);
             Input sh{Input::Key, ImGuiMod_Shift, (e.key.mod & SDL_KMOD_SHIFT) != 0};
@@ -751,6 +811,26 @@ void ui_event(const SDL_Event& e) {
 void ui_event(const SDL_Event&) {}
 #endif
 
+uint64_t ui_key_buttons(int scancode) {
+#if !defined(__ANDROID__)
+    // ui_pad's NpadButton bits. ImGui activates the item with A and with X (GamepadFaceUp, its "input" button).
+    constexpr uint64_t a = 1ull << 0, b = 1ull << 1, x = 1ull << 2, l = 1ull << 6, r = 1ull << 7, zl = 1ull << 8,
+                       zr = 1ull << 9;
+    switch (imgui_key(SDL_Scancode(scancode))) {
+        case ImGuiKey_Space:
+        case ImGuiKey_Enter:
+        case ImGuiKey_KeypadEnter: return a | x;
+        case ImGuiKey_Escape: return b;
+        case ImGuiKey_PageUp: return l | zl;  // settings.cpp's pages
+        case ImGuiKey_PageDown: return r | zr;
+        default: return 0;
+    }
+#else
+    (void)scancode;
+    return 0;
+#endif
+}
+
 bool ui_touch(float x, float y, bool down) {
     static bool held = false;
     if (!g_visible && !held) return false;
@@ -783,7 +863,7 @@ void ui_text_key(TextKey key) {
     push({Input::Key, k, false});
 }
 
-bool ui_pad(uint64_t buttons, int32_t lx, int32_t ly) {
+bool ui_pad(uint64_t buttons, int32_t lx, int32_t ly, uint64_t own_keys) {
     // NpadButton bits (platform.h): A 0, B 1, X 2, Y 3, L 6, R 7, ZL 8, ZR 9, Plus 10, Minus 11, D-pad 12..15.
     static uint64_t prev = 0;
     uint64_t pressed = buttons & ~prev, released = prev & ~buttons;
@@ -796,6 +876,7 @@ bool ui_pad(uint64_t buttons, int32_t lx, int32_t ly) {
     auto axis = [](int32_t value, int state) {
         return value > 16000 ? 1 : value < -16000 ? -1 : std::abs(value) < 9000 ? 0 : state;
     };
+    buttons &= ~own_keys;
     sx = g_visible ? axis(lx, sx) : 0;
     sy = g_visible ? axis(ly, sy) : 0;
     if (sx < 0) buttons |= 1ull << 12;
@@ -885,10 +966,22 @@ void ui_cancel_key_capture() {
 
 int ui_take_captured_key() { return g_captured.exchange(0); }
 
-void ui_notice(const std::string& text) {
+#if !defined(__ANDROID__)
+std::string ui_key_label(const std::string& name) {
+    SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
+    std::lock_guard lk(g_key_names_lock);
+    if (sc > SDL_SCANCODE_UNKNOWN && size_t(sc) < g_key_names.size() && !g_key_names[sc].empty()) return g_key_names[sc];
+    return name;
+}
+#endif
+
+bool ui_quit_pending() { return settings_swapping() || settings_quit_pending(); }
+
+void ui_notice(const std::string& text, float seconds) {
     {
         std::lock_guard lk(g_notice_lock);
         g_notice = text;
+        g_notice_seconds = seconds;
     }
     g_notice_ns = now_ns();
 }

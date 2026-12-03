@@ -22,9 +22,11 @@
 #include <thread>
 #include <vector>
 
+#include <nx/guest.h>
 #include <nx/runtime.h>
 
 #include "vk_bridge.h"  // Vulkan headers without prototypes; the dispatch table is vk_gen.h
+#include "types/nvn.h"
 
 namespace nx::nvn {
 
@@ -261,6 +263,9 @@ struct Texture : Object {
     // What of the memory the CPU wrote, as bytes from `memory` ([lo, hi); UINT64_MAX / 0: nothing known yet). Merged by
     // mark_dirty, taken with `dirty`; a pitch-linear texture then uploads only the rows it touches (glyph cache).
     std::atomic<uint64_t> dirty_lo{UINT64_MAX}, dirty_hi{0};
+    // Something outside the GPU wrote it after the GPU did (textures_written: a JPEG decoded into a target the game
+    // cleared first): the replay takes it as no longer rendered, so the dirty bytes are uploaded.
+    std::atomic<bool> written_behind{false};
     void mark_dirty(uint64_t lo, uint64_t hi) {  // [lo, hi) of the texture's bytes; (0, UINT64_MAX): all of it
         for (uint64_t c = dirty_lo; lo < c && !dirty_lo.compare_exchange_weak(c, lo);) {}
         for (uint64_t c = dirty_hi; hi > c && !dirty_hi.compare_exchange_weak(c, hi);) {}
@@ -455,7 +460,9 @@ uint64_t worker_last();
 void worker_finish();
 // guest NVNtexture* of a window texture; crop: the part shown (x, y, w, h; w 0: all), scaled to the window.
 void gpu_present(uint64_t texture, const int32_t* crop = nullptr, int interval = 0);
-bool present_vsync_paced();  // nvn_vk.cpp: frames paced by the display's vsync (pace_present then does nothing)
+bool present_vsync_paced();  // nvn_vk.cpp: frames paced by the display's vsync (pace_present then only caps them)
+// The time a game frame paced by vsync may go on at: `now`, unless vsync lets frames come too fast (nvn_frame_cap.h).
+uint64_t vsync_frame_cap(uint64_t now, uint64_t asked);
 // With NX_ASYNC_GPU submits run while the game goes on (nvn_frames.cpp): the serial of the last one, and a wait until
 // it completed with its results in guest memory (true if it had to wait). Synchronous: 0, and nothing to wait for.
 uint64_t gpu_serial();

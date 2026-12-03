@@ -402,6 +402,13 @@ pub fn unlink_dir(path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// The same path with every `/` turned into `\`, for the Windows `cmd` builtin, which reads a
+/// `/` at the start of a component as a switch.
+#[cfg(windows)]
+fn backslashed(path: &std::path::Path) -> std::ffi::OsString {
+    path.as_os_str().to_string_lossy().replace('/', "\\").into()
+}
+
 /// Links `link` to `target` (a symbolic link on Unix, a directory junction on Windows).
 pub fn link_dir(target: &std::path::Path, link: &std::path::Path) -> Result<()> {
     if is_dir_link(link) {
@@ -421,10 +428,19 @@ pub fn link_dir(target: &std::path::Path, link: &std::path::Path) -> Result<()> 
     }
     #[cfg(windows)]
     {
+        // `mklink /J` happily makes a junction to a missing target; a missing target is an
+        // error and makes no link.
+        if !target.exists() {
+            return Err(Error::Io(format!(
+                "cannot create directory junction {} -> {}",
+                link.display(),
+                target.display()
+            )));
+        }
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .arg(backslashed(link))
+            .arg(backslashed(target))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

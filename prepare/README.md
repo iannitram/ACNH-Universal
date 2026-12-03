@@ -1,6 +1,6 @@
 # prepare/
 
-The game folder's preparation, inside ACNHRecomp: from the player's extracted ExeFS and RomFS, ACNHRecomp recompiles
+The game folder's preparation, inside Project Dodo: from the player's extracted ExeFS and RomFS, Project Dodo recompiles
 the modules, converts the shaders, compiles the game's library with a bundled zig and writes the game folder, with no
 ACNHRecomp-Importer and never keys, NSP or XCI (nothing here decrypts; a package lying beside the extracted files is
 said and left alone).
@@ -8,6 +8,7 @@ said and left alone).
 ```
 acnh_prepare --exefs DIR --romfs DIR [--dlc DIR[:index]]... --out DIR [--platforms this|all|linux-x64,windows-x64,macos-arm64,android-arm64]
              [--no-60fps] [--in-place] [--zig PATH] [--zig-lib DIR] [--shader-tool PATH] [--cache DIR] [--jobs N]
+             [--x86-level v2|v3]
 acnh_prepare GAME --out DIR ...      GAME: one folder holding exefs/ and romfs/ (or an emulator's dump folder)
 ```
 
@@ -39,8 +40,11 @@ ACNHRecomp-Importer v1.0.7 (`src/nxcore_api.cpp`): its stages after the extracti
 
 `--in-place` (taken on its own when the RomFS already is the game folder's `romfs/`): the RomFS stays loose where it
 is, as the game folder's `romfs/` or `extract/romfs/`; `--out` defaults to the folder holding it. An add-on whose
-index its folder's name does not give (`01006F8002327xxx`, `aoc/<n>`) is add-on 1, Happy Home Paradise, with a note;
-`--dlc DIR:index` chooses. `NX_PREPARE_SKIP_RECOMP=1` (tests): no recompile; the compile builds `gen/` as it is when
+index its folder's name does not give (`01006F8002327xxx`, `aoc/<n>`) is add-on 1000, Happy Home Paradise, with a note
+(add-on 1 is read as 1000: 0.11 and 0.12.0 wrote it there, and `aoc/1` is renamed; a folder in `aoc/` that a new copy
+replaces is kept as `aoc/<n>.old`);
+`--dlc DIR:index` chooses. `--out DIR` alone, on a folder prepared before, prepares it again from what it holds.
+`--progress` writes `progress 0.42 <stage>` lines: that is how RecompLauncher runs it (`recomplauncher.json`). `NX_PREPARE_SKIP_RECOMP=1` (tests): no recompile; the compile builds `gen/` as it is when
 there is one (`tools/make_fake_gen.py`'s stand-in).
 
 The stages overwrite and delete `gen/` and `spirv/`, so a game folder (in place or not) whose `gen/` or `spirv/` the
@@ -60,7 +64,14 @@ the biggest files first, as many jobs as the memory holds, funcs.h precompiled p
 link, Android's `DT_NEEDED` stubs (`libacnh.so`, `libc++_shared.so`, ...), `cpu_model.c` on x86-64. It is compiled
 against this checkout's `runtime/include/nx/*.h` and `runtime/src/game_abi.cpp` (built in) with the top
 `CMakeLists.txt`'s `NX_GAME_ABI`, so a library and the player of the same checkout always agree; `abi.txt`,
-`build.txt` and `rev.txt` beside it say what it was built from, and one of another runtime is built again. Hot lists
+`build.txt` and `rev.txt` beside it say what it was built from, and one of another runtime is built again. The x86-64
+ones are built for the CPU they are prepared on: x86-64-v3, or x86-64-v2 where it lacks AVX2, FMA, ... (`--x86-level`
+gives another): v2 only when `cpu.txt` (`x86-64-v2`) and `rev.txt` (`<revision> x86-64-v2`) both say it
+(`runtime/src/library_level.h`). A v2 library runs on both; the launcher and the player refuse one above the CPU's
+level. At v2, the guest's fused multiply-adds are `soft_fma.c`'s (`soft_fma.h` sends `std::fma` there): the results of
+the FMA instructions, unlike the software ones of zig's compiler-rt and glibc, except that a NaN's sign and payload can
+differ from v3's when the guest negates a NaN operand, adds a NaN to infinity times zero, or has several NaN operands
+(`soft_fma.c` says how). Hot lists
 (`gamelib/hot/<build id>.txt`, none yet) build the functions the game spends its time in at -O2 and the rest faster.
 From the Importer's `src/gamelib/` (its runtime copies were identical to `runtime/`), without its package repair:
 `check_toolchain()` compares the zig folder with the `sizes.txt` `tools/fetch_zig.py` writes.
@@ -117,6 +128,8 @@ the test prints, goes into `SOURCE`.
 
 `-DNX_TESTS=ON`, `ctest -R "prepare|recomp"`, synthetic inputs only (no game data):
 
+- `recomp_test`: the analysis on made-up modules (`tests/jump_tables.txt`, which `python -m tests.jump_tables` checks
+  the Python recompiler with).
 - `prepare_io_test`: the probe, the NSOs, the packs (byte for byte with `tools/pack_*.py`).
 - `prepare_e2e`: the stages and `acnh_prepare` end to end on a synthetic ExeFS (`io/test_inputs.h`), RomFS, add-on
   and a package beside them, the recompile skipped and `fake_shader_tool` for the shaders; the folder checked as the

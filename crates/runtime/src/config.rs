@@ -783,6 +783,16 @@ pub fn config_set(key: &str, value: &str) {
     }
 }
 
+/// The key is no longer set: readers get their fallback (tests/touch_layout_test.cpp's settings).
+pub fn config_remove(key: &str) {
+    let mut st = state().lock().unwrap_or_else(|e| e.into_inner());
+    let before = st.entries.len();
+    st.entries.retain(|(k, _)| k != key);
+    if st.entries.len() != before {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 pub fn config_all() -> Vec<(String, String)> {
     state()
         .lock()
@@ -1133,6 +1143,11 @@ pub extern "C" fn acnh_config_set(key: *const c_char, value: *const c_char) {
 }
 
 #[no_mangle]
+pub extern "C" fn acnh_config_remove(key: *const c_char) {
+    config_remove(cstr_opt(key).unwrap_or(""));
+}
+
+#[no_mangle]
 pub extern "C" fn acnh_config_all(cb: AcnhConfigEntryCb, ctx: *mut c_void) {
     for (k, v) in config_all() {
         cb(
@@ -1187,7 +1202,7 @@ pub extern "C" fn acnh_config_needs_restart(key: *const c_char) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sync::LockExt;
     use std::sync::atomic::AtomicUsize;

@@ -84,6 +84,7 @@ public:
         for (size_t i = 0; i < n; i++)
             if (mn_[i]) fn(t0 + 4 * i, names_[mn_[i]], ops_[op_[i]]);
     }
+    void merge(const Insns& part);  // adds part's instructions, a range of this one's
     void done() { op_ids_.clear(), op_ids_.rehash(0), mn_ids_.clear(); }
 
 private:
@@ -115,12 +116,21 @@ struct Analysis {
     std::map<uint64_t, std::string> got_imports;   // got slot -> import name
     std::map<uint64_t, std::string> got_local;
     std::map<uint64_t, std::vector<uint64_t>> jump_tables;  // br -> sorted targets
+    // br -> sorted targets it may have besides: every one its instructions can compute, for a table whose address is
+    // not known (jumptables.h). Only those in the function being emitted count; none becomes an entry.
+    std::map<uint64_t, std::vector<uint64_t>> jump_windows;
     std::map<uint64_t, std::string> names;         // addr -> symbol name
     std::vector<uint64_t> unresolved_br;
+    // br -> what is not known of its jump table, for the report; it may go elsewhere than its targets
+    std::map<uint64_t, std::string> jump_notes;
+
+    // The addresses f's br at a is known to go to, sorted: its table's, and its window's that f holds
+    std::vector<uint64_t> br_targets(const Function& f, uint64_t a) const;
+    const Function* function_at(uint64_t a) const;
 };
 
-// analysis.analyze(m, log, patched)
+// analysis.analyze(m, log, patched); jobs: the disassembly's threads (0: one per processor), same result with any
 void analyze(const Module& m, Analysis& an, const std::function<void(const std::string&)>& log,
-             const std::vector<uint64_t>& patched = {});
+             const std::vector<uint64_t>& patched = {}, unsigned jobs = 0);
 
 }  // namespace rc

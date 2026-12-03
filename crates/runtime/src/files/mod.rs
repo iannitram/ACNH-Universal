@@ -186,6 +186,11 @@ pub(crate) static PAK_CACHE: OnceLock<Mutex<Option<CachedPak>>> = OnceLock::new(
 pub(crate) static INDEX_CACHE: OnceLock<Mutex<Option<CachedIndex>>> = OnceLock::new();
 pub(crate) static MONO_START: OnceLock<Instant> = OnceLock::new();
 pub(crate) static AOC_LOGGED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static REFUSED_PATHS_LOGGED: AtomicU64 = AtomicU64::new(0);
+
+/// Happy Home Paradise's add-on index (`01006F80023273E8`): the game mounts it as `DLC01:`
+/// from this index only. 0.11 and 0.12.0 prepared it as `aoc/1`, so 1 is read as this one.
+pub(crate) const HAPPY_HOME_INDEX: i32 = 1000;
 
 pub(crate) fn host_lock() -> &'static Mutex<AcnhFilesHost> {
     HOST.get_or_init(|| Mutex::new(AcnhFilesHost::default()))
@@ -403,6 +408,51 @@ pub(crate) fn lexical_normalize_slashes(raw: &str) -> String {
     }
 }
 
+/// `rest` is what follows `"mount:/"`. `None` when it would leave the mount's folder: more
+/// `..` than folders, or what Windows would take as another place (a drive or a stream: `':'`,
+/// and names of only dots and spaces, which it can cut to `..`). A `..` that stays inside is
+/// worked out here; other paths are not changed.
+pub(crate) fn contain_guest_path(rest: &str) -> Option<String> {
+    if rest.contains(':') || rest.contains('\0') {
+        return None;
+    }
+    if !rest.contains("..") {
+        return Some(rest.to_string());
+    }
+    let bytes = rest.as_bytes();
+    let mut parts: Vec<&str> = Vec::new();
+    let mut up = false;
+    let mut at = 0usize;
+    loop {
+        let end = bytes[at..]
+            .iter()
+            .position(|&b| b == b'/' || b == b'\\')
+            .map_or(bytes.len(), |p| at + p);
+        let part = &rest[at..end];
+        at = end + 1;
+        if part == ".." {
+            if parts.is_empty() {
+                return None;
+            }
+            parts.pop();
+            up = true;
+        } else if !part.is_empty() && part != "." {
+            if part.bytes().all(|b| b == b'.' || b == b' ') {
+                return None;
+            }
+            parts.push(part);
+        }
+        if end == bytes.len() {
+            break;
+        }
+    }
+    if up {
+        Some(parts.join("/"))
+    } else {
+        Some(rest.to_string())
+    }
+}
+
 pub(crate) fn virtual_key(path_str: &str) -> String {
     lexical_normalize_slashes(path_str).to_ascii_lowercase()
 }
@@ -560,7 +610,11 @@ pub(crate) fn mod_roots() -> Vec<PathBuf> {
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
-    let dr = data_root();
+    mod_roots_from(&list, &data_root())
+}
+
+/// The mods of `list` (NX_MODS: comma-separated names) installed under `dr`/mods/<name>/romfs, in order.
+pub(crate) fn mod_roots_from(list: &str, dr: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for raw in list.split(',') {
         let name = raw.trim();
@@ -591,14 +645,21 @@ pub(crate) fn mod_roots() -> Vec<PathBuf> {
 pub(crate) fn resolve(st: &FsState, guest: &str) -> Option<PathBuf> {
     let (mount_name, rest_raw) = guest.split_once(':')?;
     let mount_path = st.mounts.get(mount_name)?;
-    let rest = rest_raw.trim_start_matches(['/', '\\']);
+    let Some(rest) = contain_guest_path(rest_raw.trim_start_matches(['/', '\\'])) else {
+        if REFUSED_PATHS_LOGGED.fetch_add(1, Ordering::Relaxed) < 10 {
+            host_log(&format!(
+                "fs: refused a path that leaves its folder: {guest}"
+            ));
+        }
+        return None;
+    };
     let romfs = romfs_root();
     if mount_path == &romfs && !rest.is_empty() {
-        if let Some(glyph) = host_glyph_override(rest) {
+        if let Some(glyph) = host_glyph_override(rest.as_str()) {
             return Some(glyph);
         }
         for root in mod_roots() {
-            let candidate = root.join(rest);
+            let candidate = root.join(rest.as_str());
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -607,7 +668,7 @@ pub(crate) fn resolve(st: &FsState, guest: &str) -> Option<PathBuf> {
     if rest.is_empty() {
         Some(mount_path.clone())
     } else {
-        Some(mount_path.join(rest))
+        Some(mount_path.join(rest.as_str()))
     }
 }
 
@@ -718,10 +779,32 @@ pub(crate) fn read_at_file(file: &File, offset: u64, buf: &mut [u8]) -> std::io:
     }
 }
 
+/// True when `dir/Model` is a folder with something in it: an add-on's RomFS holds its
+/// `Model` folder directly (a RomFS deeper in it would make the game take it for owned and
+/// not find its files).
+pub(crate) fn has_model(dir: &Path) -> bool {
+    fs::read_dir(dir.join("Model"))
+        .map(|mut it| it.next().is_some())
+        .unwrap_or(false)
+}
+
+/// The folder `aoc/<index>` reads from: `aoc/1` when it holds `Model/` directly and
+/// `aoc/1000` does not, so a folder prepared by 0.11 or 0.12.0 works without being prepared
+/// again.
+pub(crate) fn aoc_dir(index: i32) -> PathBuf {
+    let aoc = game_root().join("aoc");
+    let p = aoc.join(index.to_string());
+    if index == HAPPY_HOME_INDEX && !has_model(&p) && has_model(&aoc.join("1")) {
+        aoc.join("1")
+    } else {
+        p
+    }
+}
+
 pub(crate) fn aoc_indexes_vec() -> Vec<i32> {
     let mut out = Vec::new();
-    let aoc_dir = game_root().join("aoc");
-    let Ok(rd) = fs::read_dir(&aoc_dir) else {
+    let aoc_root = game_root().join("aoc");
+    let Ok(rd) = fs::read_dir(&aoc_root) else {
         return out;
     };
     for entry in rd.flatten() {
@@ -735,7 +818,15 @@ pub(crate) fn aoc_indexes_vec() -> Vec<i32> {
             }
         }
     }
+    if aoc_dir(HAPPY_HOME_INDEX).is_dir() {
+        for idx in &mut out {
+            if *idx == 1 {
+                *idx = HAPPY_HOME_INDEX;
+            }
+        }
+    }
     out.sort_unstable();
+    out.dedup();
     out
 }
 
@@ -1114,6 +1205,99 @@ mod tests {
             acnh_files_mount_aoc(aoc_m.as_ptr(), 99),
             FS_TARGET_NOT_FOUND
         );
+    }
+
+    #[test]
+    fn aoc_one_is_happy_home_1000() {
+        let _g = test_guard();
+        reset_state_for_test();
+        let tmp = TempDir::new("aoc1000");
+        set_test_root(&tmp.path);
+
+        fs::create_dir_all(tmp.path.join("aoc/1/Model")).unwrap();
+        fs::write(tmp.path.join("aoc/1/Model/a.txt"), b"a").unwrap();
+        assert_eq!(aoc_indexes_vec(), [1000]);
+        assert_eq!(acnh_files_count_aoc(), 1);
+
+        let name = CString::new("aoc").unwrap();
+        assert_eq!(acnh_files_mount_aoc(name.as_ptr(), 1000), FS_OK);
+        assert_eq!(
+            fs_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .mounts
+                .get("aoc"),
+            Some(&tmp.path.join("aoc/1"))
+        );
+
+        // aoc/1000 wins when both hold Model/.
+        fs::create_dir_all(tmp.path.join("aoc/1000/Model")).unwrap();
+        fs::write(tmp.path.join("aoc/1000/Model/b.txt"), b"b").unwrap();
+        assert_eq!(aoc_indexes_vec(), [1000]);
+        assert_eq!(acnh_files_mount_aoc(name.as_ptr(), 1000), FS_OK);
+        assert_eq!(
+            fs_lock()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .mounts
+                .get("aoc"),
+            Some(&tmp.path.join("aoc/1000"))
+        );
+
+        // The kept aoc/<n>.old folders are not add-ons.
+        fs::create_dir_all(tmp.path.join("aoc/1.old/Model")).unwrap();
+        let mut list = [0i32; 2];
+        // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
+        assert_eq!(unsafe { acnh_files_list_aoc(list.as_mut_ptr(), 0, 2) }, 1);
+        assert_eq!(list[0], 1000);
+    }
+
+    static REFUSE_LOG_LINES: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn count_refuse_log(_: *const c_char) {
+        REFUSE_LOG_LINES.fetch_add(1, AtomicOrdering::Relaxed);
+    }
+
+    #[test]
+    fn guest_paths_stay_inside_their_mount() {
+        let _g = test_guard();
+        reset_state_for_test();
+        let tmp = TempDir::new("guest_path");
+        fs::create_dir_all(tmp.path.join("romfs/a")).unwrap();
+        fs::write(tmp.path.join("romfs/b"), b"b").unwrap();
+        set_test_root(&tmp.path);
+
+        let host = AcnhFilesHost {
+            data_root: Some(test_root_cb),
+            game_root: Some(test_root_cb),
+            log: Some(count_refuse_log),
+            ..Default::default()
+        };
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_files_set_host(&host) };
+
+        let mut st = FsState::default();
+        mount(&mut st, "rom", tmp.path.join("romfs"));
+        REFUSED_PATHS_LOGGED.store(0, AtomicOrdering::Relaxed);
+        REFUSE_LOG_LINES.store(0, AtomicOrdering::Relaxed);
+        assert_eq!(resolve(&st, "rom:/a/../b"), Some(tmp.path.join("romfs/b")));
+        assert_eq!(resolve(&st, "rom:/a/.."), Some(tmp.path.join("romfs")));
+        assert_eq!(
+            resolve(&st, "rom:/a\\..\\b"),
+            Some(tmp.path.join("romfs/b"))
+        );
+        assert_eq!(resolve(&st, "rom:/../x"), None);
+        assert_eq!(resolve(&st, "rom:/a/../../x"), None);
+        assert_eq!(resolve(&st, "rom:/C:/x"), None);
+        assert_eq!(resolve(&st, "rom:/..."), None);
+        assert_eq!(resolve(&st, "rom:/a/.. /x"), None);
+
+        for _ in 0..12 {
+            assert_eq!(resolve(&st, "rom:/../x"), None);
+        }
+        assert_eq!(REFUSE_LOG_LINES.load(AtomicOrdering::Relaxed), 10);
+        // SAFETY: test-only: restores the no-op log for the tests that follow.
+        unsafe { acnh_files_set_host(&AcnhFilesHost::default()) };
     }
 
     #[test]

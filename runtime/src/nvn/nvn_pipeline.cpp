@@ -469,13 +469,14 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
             vb.stageFlags |= stage_bit(s->stage);
         }
     ProgramLayout pl;
-    // On by default on Android and macOS (NX_DYNAMIC_UBO=0/1 overrides). On the Mac every frame once came out black
+    // On by default on Android, macOS and Windows (NX_DYNAMIC_UBO=0/1 overrides; RTX 4060 Ti, island: the replay
+    // 15.5 -> 13.0 ms a frame, the sets per submit 4,560 -> 295). On the Mac every frame once came out black
     // and the GPU hung a few thousand frames in (2026-10-01), with MoltenVK's Metal argument buffers on; with them off
     // (platform_mac.cpp) the island, menus, day and night drew right over ~40,000 frames (2026-10-26), and the sets
     // made per submit fell from ~27,000 to ~1,100 in a heavy island scene (replay -1 ms a frame).
     static const uint32_t max_dynamic = [] {
         const char* e = std::getenv("NX_DYNAMIC_UBO");
-#if defined(__ANDROID__) || defined(__APPLE__)
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
         if (e && e[0] == '0') return 0u;
 #else
         if (!e || e[0] != '1') return 0u;
@@ -1347,7 +1348,8 @@ bool sampled_ready(uint64_t texture) {
     Texture* t = get<Texture>(texture);
     if (!t || !t->image) return (*g_not_ready)[0]++, false;  // no image yet (missing textures are the caller's)
     check_linear_content(*t);
-    if (t->dirty && !t->image->rendered) return (*g_not_ready)[1]++, false;
+    // Written behind the GPU (textures_written): even a rendered image is uploaded, outside the pass.
+    if (t->dirty && (!t->image->rendered || t->written_behind)) return (*g_not_ready)[1]++, false;
     if (t->has_writes.load(std::memory_order_acquire)) return (*g_not_ready)[2]++, false;  // no lock (nvn.h)
     const GpuImage& img = *t->image;
     bool ok = img.rendered ? img.layout == VK_IMAGE_LAYOUT_GENERAL
@@ -1385,8 +1387,24 @@ VkImageView attachment_view(GpuImage& img, uint32_t level, uint32_t layer, VkFor
     return v;
 }
 
+void keep_game_size(Texture& t) {
+    if (!t.uw) return;
+    t.uw = false;
+    t.width = t.base_w;
+    t.height = t.base_h;
+    if (t.image && t.image->uw) {
+        retire_image(std::move(t.image));
+        t.image.reset();
+    }
+}
+
 GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
     Texture* t = get<Texture>(texture);
+    // A screen target written behind the GPU (textures_written: Happy Home Paradise decodes each photo's JPEG into a
+    // 960x540 one) holds the game's size in guest memory: widened, it was cleared instead of uploaded (blank photos).
+    if (t && t->uw && !(*t_parallel_worker) && t->dirty.load(std::memory_order_acquire) &&
+        t->written_behind.load(std::memory_order_acquire))
+        keep_game_size(*t);
     GpuImage* img = t ? image_of(texture) : nullptr;
     if (!img) return nullptr;
     // A parallel replay worker (docs/PARALLEL_REPLAY.md) only samples what needs nothing done: an upload, texel
@@ -1396,6 +1414,10 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
                      (img->rendered || img->uploaded) && img->layout != VK_IMAGE_LAYOUT_UNDEFINED;
         if (!clean) worker_bail("texture contents");
         return img;
+    }
+    if (t->dirty.load(std::memory_order_acquire) && t->written_behind.exchange(false)) {
+        img->rendered = false;  // the CPU's bytes replace what the GPU drew (textures_written)
+        img->texels = false;
     }
     bool dirty = t->dirty.exchange(false);
     uint64_t dirty_lo = t->dirty_lo.exchange(UINT64_MAX), dirty_hi = t->dirty_hi.exchange(0);

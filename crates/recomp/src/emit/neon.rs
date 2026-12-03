@@ -535,3 +535,41 @@ impl Emitter<'_> {
         Ok(Some(stmt))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Emitter;
+    use crate::analyse::{Analysis, Function};
+    use crate::Module;
+
+    fn emit(word: u32) -> String {
+        let module = Module::default();
+        let analysis = Analysis::default();
+        let emitter = Emitter::new(&module, &analysis, "t").expect("emitter");
+        let function = Function {
+            start: 0,
+            end: 4,
+            fde: false,
+            name: String::new(),
+        };
+        emitter
+            .instruction(&function, 0, word)
+            .expect("instruction emits")
+    }
+
+    #[test]
+    fn fp16_whole_vector_fneg_takes_uint16_lanes() {
+        // fneg v0.8h, v1.8h
+        let code = emit(0x6EF8_F820);
+        assert!(code.contains("uint16_t"), "{code}");
+        assert!(code.contains(".f16[k]"), "{code}");
+    }
+
+    #[test]
+    fn fp16_whole_vector_fadd_takes_uint16_lanes() {
+        // fadd v0.8h, v1.8h, v2.8h
+        let code = emit(0x4E42_1420);
+        assert!(code.contains("uint16_t"), "{code}");
+        assert!(code.contains(".f16[k]"), "{code}");
+    }
+}

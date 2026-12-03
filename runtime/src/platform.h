@@ -100,11 +100,15 @@ void* create_window();       // native window handle for the Vulkan surface (HWN
 // Blocks until the next vertical blank of the display that shows the window (Windows: DXGI), and returns its time
 // (monotonic_ns); 0 when there is none to wait on, at once.
 uint64_t wait_vblank();
+// Changes when the window is on another display, or its display's mode or refresh rate is another (where wait_vblank
+// has vblanks to wait on; else always the same).
+uint64_t display_generation();
 void release_window(void* w);  // done with a handle from create_window
 // The game's first frame with something on it was presented. A window held back until then (made hidden when the
 // launcher passes NX_WINDOW_RECT, so the boot's black frames never replace the launcher's screen) is shown.
 void picture_shown();
 uint64_t window_generation();  // changes when the OS replaced the window (Android: app back from the background)
+uint64_t window_shown_count();  // one more when the window is shown again, gets the focus or is on another display
 bool window_minimized();     // no surface to draw to (minimized / app in background)
 void window_size(uint32_t& w, uint32_t& h);  // client size in pixels
 void screen_size(uint32_t& w, uint32_t& h);  // the display's own size, landscape (Android; the window on PC)
@@ -197,6 +201,20 @@ void rumble(float low_freq, float high_freq, uint32_t duration_ms);
 // The picture's place in the window comes from the present step (set_picture_box: x, y, w, h in 0..1), so a click
 // on the bars touches nothing.
 void set_mouse_touch(bool down, float u, float v);
+// A finger on it (Android), one at a time; it hovers nothing. Touches reach the game in order, also several between two
+// of its samples (finger_queue.h): each its start, the last of its moves each frame, and its end. Not all do: one that
+// ended over half a second before the game could see it does not, all but one that ended in a stall do not, nor do
+// those that wait when too many do. One the game saw start is then cancelled, never left held; one still down stays.
+bool finger_down(float u, float v);  // false beside the picture: no touch. Cancels one still down.
+// It may leave the picture and come back, along its edge meanwhile. `drag`: from now on it is one, whose end clicks
+// nothing (touch_take_tap); the caller says what is (how far it has been from its start), not how long it is down.
+void finger_move(float u, float v, bool drag);
+void finger_up();      // where it is
+void finger_cancel();  // it was no touch (the system took the gesture): the game drops what it held
+// Another finger's whole tap. While one is down that is no drag: before it, which is cancelled and begins again where it
+// is. During a drag: nothing.
+void finger_tap(float u, float v);
+void fingers_clear();  // the touch down is cancelled, and what the game has not seen yet is dropped
 void set_picture_box(float x, float y, float w, float h);
 // The PC keyboard as the console's USB keyboard (hle_hid.cpp): the held keys as USB HID usage ids (SDL's scancodes
 // are the same numbers) and KeyboardModifier bits. The game's text entry reads them; keyboard_typing() says it is
@@ -216,7 +234,6 @@ struct OverlayShape {
     uint32_t label = 0;  // its letters for present.frag: (first + 1) | (second + 1) << 8 into "ABXYRLZ+-"; 0: none
 };
 size_t touch_overlay(OverlayShape* out, size_t max);
-void set_gamepad_connected(bool connected);  // Android: a controller connected hides the touch controls
 // Performance hints (perf_hint.cpp; Android ADPF, nothing elsewhere): the calling thread takes part in making frames;
 // a frame's work took `ns`.
 void perf_hint_thread();
@@ -276,7 +293,7 @@ inline bool debug_files() {
     static const bool on = std::getenv("NX_DEBUG_FILES") && std::getenv("NX_DEBUG_FILES")[0] == '1';
     return on;
 }
-// Ends the process when its memory footprint passes NX_MEM_LIMIT_GB (default 8); logs it every 30 s (macOS).
+// Ends the process when its memory footprint passes NX_MEM_LIMIT_GB (default: each system's own); logs it every 30 s (macOS).
 void start_memory_guard();
 // How much of [from, to) (monotonic ns) the memory guard spent reading (memguard_android.cpp; 0 elsewhere).
 uint64_t memguard_overlap_ns(uint64_t from, uint64_t to);
@@ -295,14 +312,15 @@ void set_master_volume(float v);               // 0..1, live (scales the device 
 std::string controller_name();                 // the connected controller ("" = none)
 std::string controller_kind();                 // "switch", "xbox", "playstation", "generic" or "" (none)
 void open_path(const std::string& path);       // shows a folder in the file manager
-// Asks the player for a folder (or a .zip when `zip`): the answer arrives later; poll with pick_result.
-void pick_path(bool zip, const std::string& title);
-void pick_file(const std::string& title, const char* extension);  // a single file (e.g. Amiibo .bin)
-bool pick_result(std::string& path);           // true once, when an answer came ("" = cancelled)
+// Asks the player for a folder (or a .zip when `zip`): the answer arrives later; poll with pick_result and the request's
+// id (never 0), so that no screen takes another's answer.
+uint32_t pick_path(bool zip, const std::string& title);
+uint32_t pick_file(const std::string& title, const char* extension);  // a single file (e.g. Amiibo .bin)
+bool pick_result(uint32_t id, std::string& path);  // true when it is over ("" = cancelled, or replaced by a later one)
 #if defined(__ANDROID__)
 // Settings > Video > GPU driver: a driver file picked and copied into <game folder>/drivers/; answer via pick_result
 // ("ok:<file>", "error:<why>", "" = cancelled).
-void import_gpu_driver();
+uint32_t import_gpu_driver();
 // Local Play (hle_ldn.cpp): Wi-Fi's multicast lock held while a session is open, so the phone gets the searches'
 // broadcasts (many drop them otherwise), and released after.
 void wifi_multicast(bool on);

@@ -12,6 +12,10 @@
 
 #include "platform.h"
 
+#if defined(__ANDROID__)
+#include "platform_android.h"
+#endif
+
 #if defined(_WIN32)
 #include <windows.h>
 #include <psapi.h>
@@ -141,6 +145,12 @@ void host_memguard_stderr(const char* msg) {
     std::fflush(nullptr);
 }
 
+void host_memguard_driver_trial_left() {
+#if defined(__ANDROID__)
+    nx::plat::driver_trial_left();  // the memory limit ended this start, not the GPU driver (upstream 04ad48b)
+#endif
+}
+
 void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -160,6 +170,7 @@ void ensure_host() {
         host.memguard_ios_available_bytes = host_memguard_ios_available_bytes;
         host.memguard_terminate = host_memguard_terminate;
         host.memguard_stderr = host_memguard_stderr;
+        host.memguard_driver_trial_left = host_memguard_driver_trial_left;
         acnh_memory_set_host(&host);
     });
 }
