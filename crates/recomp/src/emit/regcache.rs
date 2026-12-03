@@ -40,6 +40,8 @@ pattern!(DIRECT, r"^[A-Za-z_][\w:]*_([0-9A-Fa-f]{8,})$");
 const RESTORE: &str = "js_[jr_].restore(c);";
 const FLAGS: u32 = 32;
 const VECTOR_BASE: u32 = 33;
+/// Where vn sits in a clobbers mask (bit 32 + n), unlike the dirty set, where bit 32 is the flags.
+const CLOBBER_V: u32 = 32;
 
 const PURE: &[&str] = &[
     "nx::subs32",
@@ -384,7 +386,7 @@ impl Locals {
             }
         }
         for n in &self.vectors {
-            if kept.is_none_or(|mask| mask & (1 << (VECTOR_BASE + n)) == 0) {
+            if kept.is_none_or(|mask| mask & (1 << (CLOBBER_V + n)) == 0) {
                 out.push_str(&format!(" vr{n} = c.v[{n}];"));
             }
         }
@@ -588,5 +590,39 @@ mod tests {
             kept.contains("x0 = c.x[0];"),
             "the caller-saved x0 is still reloaded: {kept}"
         );
+    }
+
+    #[test]
+    fn vector_registers_use_their_own_bits_of_the_mask() {
+        let mut clobbers = BTreeMap::new();
+        clobbers.insert(0x18, 1u64 << 40); // changes v8
+        clobbers.insert(0x20, 1u64 << 41); // changes only v9
+        let lines: Vec<String> = [
+            "void t(nx::CPU& c) {",
+            "    c.v[8] = c.v[7];",
+            "    t_00000018(c);",
+            "    t_00000020(c);",
+            "    return;",
+            "}",
+        ]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect();
+        let out =
+            apply_with(&lines, &CacheOptions::default(), Some(&clobbers)).expect("cache apply");
+        let after = |name: &str| {
+            let call = out
+                .iter()
+                .find(|line| line.contains(name))
+                .expect("the call line");
+            call.split_once(&format!("{name}(c);"))
+                .expect("the call")
+                .1
+                .to_owned()
+        };
+        assert!(after("t_00000018").contains("vr8 = c.v[8];"));
+        let kept = after("t_00000020");
+        assert!(!kept.contains("vr8 = c.v[8];"), "v8 is kept: {kept}");
+        assert!(kept.contains("vr7 = c.v[7];"), "v7 is reloaded: {kept}");
     }
 }
