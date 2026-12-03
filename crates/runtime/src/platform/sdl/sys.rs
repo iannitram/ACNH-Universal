@@ -338,8 +338,13 @@ extern "C" {
         props: u32,
     );
 
-    // Gamepads (`SDL_gamepad.h`, `SDL_guid.h`).
+    // Gamepads (`SDL_gamepad.h`, `SDL_joystick.h`, `SDL_guid.h`).
     pub fn SDL_GetGamepads(count: *mut i32) -> *mut i32;
+    pub fn SDL_GetJoysticks(count: *mut i32) -> *mut i32;
+    pub fn SDL_IsGamepad(instance_id: i32) -> bool;
+    pub fn SDL_GetJoystickNameForID(instance_id: i32) -> *const c_char;
+    pub fn SDL_GetJoystickVendorForID(instance_id: i32) -> u16;
+    pub fn SDL_GetJoystickProductForID(instance_id: i32) -> u16;
     pub fn SDL_OpenGamepad(instance_id: i32) -> *mut SdlGamepad;
     pub fn SDL_CloseGamepad(gamepad: *mut SdlGamepad);
     pub fn SDL_GamepadConnected(gamepad: *mut SdlGamepad) -> bool;
@@ -528,6 +533,21 @@ mod stubs {
 
     pub unsafe fn SDL_GetGamepads(_count: *mut i32) -> *mut i32 {
         std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_GetJoysticks(_count: *mut i32) -> *mut i32 {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_IsGamepad(_instance_id: i32) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetJoystickNameForID(_instance_id: i32) -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetJoystickVendorForID(_instance_id: i32) -> u16 {
+        0
+    }
+    pub unsafe fn SDL_GetJoystickProductForID(_instance_id: i32) -> u16 {
+        0
     }
     pub unsafe fn SDL_OpenGamepad(_instance_id: i32) -> *mut SdlGamepad {
         std::ptr::null_mut()

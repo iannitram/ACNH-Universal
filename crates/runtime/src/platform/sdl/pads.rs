@@ -1,10 +1,11 @@
-//! The SDL host's input loop for Linux and Apple: the gamepads joining as on the console, the
-//! keyboard through the pure tables in [`super::input`], the mouse and the pad-info cache.
+//! The SDL host's input loop: the gamepads joining as on the console on Linux and Apple and
+//! `PadChoice` picking player 1 on Windows, the keyboard through the pure tables in
+//! [`super::input`], the mouse and the pad-info cache.
 //!
 //! Ported from `sample_gamepads`, `sample_input`, `controller_name`/`controller_kind`, `rumble`,
-//! `read_pad` and `read_player_pad` in `platform_mac_wrapper.cpp` and
-//! `platform_linux_wrapper.cpp`. The settings screen's and the iPad's tail of the sample stays in
-//! C++ (`acnh_platform_host_input_tail`), as does Windows' own input.
+//! `read_pad` and `read_player_pad` in `platform_mac_wrapper.cpp`,
+//! `platform_linux_wrapper.cpp` and `platform_sdl_wrapper.cpp` (Windows). The settings screen's
+//! and the iPad's tail of the sample stays in C++ (`acnh_platform_host_input_tail`).
 
 use std::ffi::{c_char, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,6 +14,8 @@ use std::sync::Mutex;
 use super::input::{
     self, Game, GamepadAxis, GamepadButton, KeyboardPad, PadKeys, KEY_NAMES, PAD_KEYS,
 };
+#[cfg(target_os = "windows")]
+use super::pad_choice::{Pad as ChoicePad, PadChoice};
 use super::sys::*;
 use crate::config::{config_generation, config_get, config_get_bool, config_get_int};
 use crate::ffi::{cstr_lossy, host_log};
@@ -31,6 +34,7 @@ const ZERO_PAD: AcnhPadState = AcnhPadState {
 #[derive(Clone)]
 struct InputOptions {
     xbox_layout: bool,
+    #[cfg(not(target_os = "windows"))]
     layout_auto: bool,
     deadzone: i32,
     #[allow(dead_code)]
@@ -74,6 +78,7 @@ fn input_options() -> InputOptions {
         keys2[k] = scancode_from_name(&second);
     }
     let options = InputOptions {
+        #[cfg(not(target_os = "windows"))]
         layout_auto: layout != "xbox" && layout != "console",
         xbox_layout: layout == "xbox",
         deadzone: input::deadzone_from_percent(config_get_int("input.deadzone", 24)),
@@ -85,6 +90,7 @@ fn input_options() -> InputOptions {
     options
 }
 
+#[cfg(not(target_os = "windows"))]
 fn nintendo_pad(pad: *mut SdlGamepad) -> bool {
     if pad.is_null() {
         return false;
@@ -103,6 +109,11 @@ fn read_gamepad(pad: *mut SdlGamepad, opt: &InputOptions, p: &mut AcnhPadState, 
     let left = unsafe { SDL_GetGamepadAxis(pad, GamepadAxis::LeftTrigger as i32) } as i32;
     // SAFETY: the same live `pad`.
     let right = unsafe { SDL_GetGamepadAxis(pad, GamepadAxis::RightTrigger as i32) } as i32;
+    // Windows' host only ever read the explicit layout (its `layout_auto` was not resolved there);
+    // Linux and Apple resolve "auto" from the pad in hand.
+    #[cfg(target_os = "windows")]
+    let bottom_confirm = opt.xbox_layout;
+    #[cfg(not(target_os = "windows"))]
     let bottom_confirm = input::bottom_confirm(opt.layout_auto, opt.xbox_layout, nintendo_pad(pad));
     // The Guide/Home button is player 1's settings chord, and only on Apple's host.
     let guide_opens_settings = player1 && cfg!(any(target_os = "macos", target_os = "ios"));
@@ -121,6 +132,7 @@ fn read_gamepad(pad: *mut SdlGamepad, opt: &InputOptions, p: &mut AcnhPadState, 
 /// Controllers join as on the console: one that connects waits, the first to press a button
 /// becomes player 1, the next player 2, and so on, and each keeps its player while it stays
 /// connected. The press that joins is kept from the game until it is released.
+#[cfg(not(target_os = "windows"))]
 struct Gamepads {
     pads: [usize; K_MAX_PLAYERS],
     waiting: Vec<usize>,
@@ -128,6 +140,7 @@ struct Gamepads {
     next_scan: u64,
 }
 
+#[cfg(not(target_os = "windows"))]
 static GAMEPADS: Mutex<Gamepads> = Mutex::new(Gamepads {
     pads: [0; K_MAX_PLAYERS],
     waiting: Vec::new(),
@@ -142,6 +155,7 @@ fn pad_ptr(addr: usize) -> *mut SdlGamepad {
     addr as *mut SdlGamepad
 }
 
+#[cfg(not(target_os = "windows"))]
 fn name_of(pad: *mut SdlGamepad) -> String {
     // SAFETY: `pad` is an open gamepad (non-null, not closed); SDL returns a NUL-terminated name or null.
     let name = cstr_lossy(unsafe { SDL_GetGamepadName(pad) });
@@ -184,6 +198,7 @@ fn cache_pad_info(pad: *mut SdlGamepad) {
     info.set = true;
 }
 
+#[cfg(not(target_os = "windows"))]
 fn sample_gamepads(
     opt: &InputOptions,
     players: &mut [AcnhPadState; K_MAX_PLAYERS],
@@ -323,6 +338,231 @@ fn sample_gamepads(
         gamepads.waiting.first().copied().unwrap_or(0)
     };
     cache_pad_info(pad_ptr(info));
+    on
+}
+
+// ---- Windows: every controller is open, `PadChoice` picks player 1 ------------------------------
+
+#[cfg(target_os = "windows")]
+struct Refused {
+    /// When it is tried again, and the time after that.
+    next: u64,
+    wait: u64,
+}
+
+#[cfg(target_os = "windows")]
+struct RefusedId {
+    id: i32,
+    refused: Refused,
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsGamepads {
+    /// The open pads, in SDL's order.
+    open: Vec<usize>,
+    refused: Vec<RefusedId>,
+    /// Joysticks logged as no controller SDL has a layout for.
+    unknown: Vec<i32>,
+    choice: PadChoice,
+    next_scan: u64,
+}
+
+#[cfg(target_os = "windows")]
+static WINDOWS_GAMEPADS: Mutex<WindowsGamepads> = Mutex::new(WindowsGamepads {
+    open: Vec::new(),
+    refused: Vec::new(),
+    unknown: Vec::new(),
+    choice: PadChoice::new(),
+    next_scan: 0,
+});
+
+/// A controller's or joystick's name as the Windows host logged it: `?` when SDL has none.
+#[cfg(target_os = "windows")]
+fn win_name(name: *const c_char) -> String {
+    if name.is_null() {
+        "?".to_string()
+    } else {
+        cstr_lossy(name)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sample_gamepads(
+    opt: &InputOptions,
+    players: &mut [AcnhPadState; K_MAX_PLAYERS],
+) -> [bool; K_MAX_PLAYERS] {
+    let mut gamepads = WINDOWS_GAMEPADS.lock_or_recover();
+
+    // Disconnects close the pad.
+    let mut kept = Vec::with_capacity(gamepads.open.len());
+    for &addr in &gamepads.open {
+        let pad = pad_ptr(addr);
+        // SAFETY: a non-null open pad; only this function closes it, on the main thread.
+        if unsafe { SDL_GamepadConnected(pad) } {
+            kept.push(addr);
+            continue;
+        }
+        // SAFETY: the same open pad; SDL returns a NUL-terminated name or null.
+        let name = win_name(unsafe { SDL_GetGamepadName(pad) });
+        host_log(&format!("input: controller {name} disconnected"));
+        // SAFETY: the same open `pad`; it leaves the list here, so it is closed once.
+        unsafe { SDL_CloseGamepad(pad) };
+    }
+    gamepads.open = kept;
+
+    // New controllers: looked for 4 times a second, not on every loop.
+    let now = crate::input::host_monotonic_ns();
+    if now >= gamepads.next_scan {
+        gamepads.next_scan = now + 250_000_000;
+        let mut n = 0i32;
+        // SAFETY: SDL writes the count; the list (or null) is freed with `SDL_free` below.
+        let ids = unsafe { SDL_GetJoysticks(&mut n) };
+        let count = if ids.is_null() { 0 } else { n.max(0) as usize };
+        let mut listed: Vec<i32> = Vec::with_capacity(count);
+        for i in 0..count {
+            // SAFETY: `ids` is non-null and holds `count` ids, and `i < count`.
+            listed.push(unsafe { *ids.add(i) });
+        }
+        let mut found: Vec<usize> = Vec::new();
+        for &id in &listed {
+            let known = gamepads.open.iter().find(|&&addr| {
+                // SAFETY: an open pad is non-null.
+                let pad_id = unsafe { SDL_GetGamepadID(pad_ptr(addr)) };
+                pad_id == id
+            });
+            if let Some(&addr) = known {
+                found.push(addr);
+                continue;
+            }
+            // SAFETY: `id` came from the list just now.
+            let (vendor, product) = unsafe {
+                (
+                    SDL_GetJoystickVendorForID(id),
+                    SDL_GetJoystickProductForID(id),
+                )
+            };
+            // SAFETY: `id` is a listed joystick id.
+            if !unsafe { SDL_IsGamepad(id) } {
+                if !gamepads.unknown.contains(&id) {
+                    gamepads.unknown.push(id);
+                    // SAFETY: `id` is a listed joystick id; SDL returns a name or null.
+                    let name = win_name(unsafe { SDL_GetJoystickNameForID(id) });
+                    host_log(&format!(
+                        "input: {name} ({vendor:04x}:{product:04x}) is no controller SDL has a layout for"
+                    ));
+                }
+                continue;
+            }
+            let refused = match gamepads.refused.iter().position(|r| r.id == id) {
+                Some(ri) => {
+                    if now < gamepads.refused[ri].refused.next {
+                        continue;
+                    }
+                    ri
+                }
+                None => {
+                    gamepads.refused.push(RefusedId {
+                        id,
+                        refused: Refused {
+                            next: 0,
+                            wait: 250_000_000,
+                        },
+                    });
+                    gamepads.refused.len() - 1
+                }
+            };
+            // SAFETY: `id` is a listed gamepad id; SDL returns null on failure.
+            let pad = unsafe { SDL_OpenGamepad(id) };
+            if !pad.is_null() {
+                gamepads.refused.remove(refused);
+                // SAFETY: `pad` was just opened and is non-null; SDL returns a name or null.
+                let name = win_name(unsafe { SDL_GetGamepadName(pad) });
+                host_log(&format!(
+                    "input: controller {name} ({vendor:04x}:{product:04x})"
+                ));
+                found.push(pad as usize);
+                continue;
+            }
+            if gamepads.refused[refused].refused.next == 0 {
+                // SAFETY: `id` is a listed joystick id; SDL returns a name or null.
+                let name = win_name(unsafe { SDL_GetJoystickNameForID(id) });
+                host_log(&format!(
+                    "input: {name} ({vendor:04x}:{product:04x}) cannot be opened: {}",
+                    sdl_error()
+                ));
+            }
+            gamepads.refused[refused].refused.wait =
+                (gamepads.refused[refused].refused.wait * 2).min(30_000_000_000); // 0.5 s, 1 s, ... 30 s
+            gamepads.refused[refused].refused.next = now + gamepads.refused[refused].refused.wait;
+        }
+        // Forget the refused ids no longer listed.
+        gamepads
+            .refused
+            .retain(|r| ids.is_null() || listed.contains(&r.id));
+        // Open pads are re-added when the scan skipped them; those no longer listed are closed.
+        for &addr in &gamepads.open {
+            if !found.contains(&addr) {
+                found.push(addr);
+            }
+        }
+        gamepads.open = found;
+        // SAFETY: `ids` is null or the list `SDL_GetJoysticks` returned, freed once here.
+        unsafe { SDL_free(ids.cast()) };
+    }
+
+    // Player 1 is the one pad `PadChoice` picks among the open ones; Windows has no players 2..4.
+    let mut pads: Vec<ChoicePad> = Vec::with_capacity(gamepads.open.len());
+    let mut states: Vec<AcnhPadState> = Vec::with_capacity(gamepads.open.len());
+    for &addr in &gamepads.open {
+        let pad = pad_ptr(addr);
+        let mut state = ZERO_PAD;
+        read_gamepad(pad, opt, &mut state, false);
+        // SAFETY: `pad` is an open gamepad; SDL reads its id.
+        let id = unsafe { SDL_GetGamepadID(pad) } as u32;
+        // SAFETY: the same live `pad`.
+        let (left, right) = unsafe {
+            (
+                SDL_GetGamepadAxis(pad, GamepadAxis::LeftTrigger as i32) as i32,
+                SDL_GetGamepadAxis(pad, GamepadAxis::RightTrigger as i32) as i32,
+            )
+        };
+        pads.push(ChoicePad {
+            id,
+            buttons: state.buttons & !(crate::input::K_ZL | crate::input::K_ZR),
+            left_trigger: left,
+            right_trigger: right,
+        });
+        states.push(state);
+    }
+    // SAFETY: `SDL_GetTicks` takes no arguments and reads a clock.
+    let used = gamepads.choice.choose(&pads, unsafe { SDL_GetTicks() });
+    let mut chosen = None;
+    for (i, pad) in pads.iter().enumerate() {
+        if pad.id == used {
+            chosen = Some(i);
+            break;
+        }
+    }
+
+    let mut on = [false; K_MAX_PLAYERS];
+    for slot in players.iter_mut() {
+        *slot = ZERO_PAD;
+    }
+    let previous = GAMEPAD.load(Ordering::Relaxed);
+    let mut current = 0;
+    if let Some(i) = chosen {
+        players[0] = states[i];
+        on[0] = true;
+        current = gamepads.open[i];
+        if current != previous && gamepads.open.len() > 1 {
+            let pad = pad_ptr(current);
+            // SAFETY: `pad` is an open gamepad; SDL returns a NUL-terminated name or null.
+            let name = win_name(unsafe { SDL_GetGamepadName(pad) });
+            host_log(&format!("input: player 1: {name}"));
+        }
+    }
+    GAMEPAD.store(current, Ordering::Relaxed);
+    cache_pad_info(pad_ptr(current));
     on
 }
 

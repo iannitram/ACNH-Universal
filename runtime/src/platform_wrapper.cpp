@@ -482,8 +482,7 @@ extern "C" void acnh_platform_host_set_app_metadata() {
 
 extern "C" [[noreturn]] void acnh_platform_host_exit_process(int code) { exit_process(code); }
 
-#if !defined(_WIN32)
-// Linux and macOS/iOS input (crates/runtime/src/platform/sdl/pads.rs). Windows keeps its own in platform_sdl_wrapper.cpp.
+// Input on every SDL host (crates/runtime/src/platform/sdl/pads.rs).
 void read_pad(PadState& p) { acnh_platform_read_pad(reinterpret_cast<AcnhPadState*>(&p)); }
 
 bool read_player_pad(int index, PadState& p) {
@@ -513,7 +512,6 @@ std::string controller_kind() {
     out.resize(n);
     return out;
 }
-#endif
 #endif
 
 int thermal_mode() {
