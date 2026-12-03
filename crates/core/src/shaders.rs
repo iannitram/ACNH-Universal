@@ -1,15 +1,14 @@
-//! Shader extraction (issue 1.29): the Rust replacement of the driver in
-//! `tools/extract_shaders.py`. It finds one group per shader container in the game's RomFS,
-//! extracts each container into its own folder, drops the groups that held no shader, and
-//! adds the blocks embedded in `main` (`exefs`) and the variations only models carry
-//! (`model`), so the SPIR-V harness sees the same tree and writes the same `summary.txt`.
+//! Shader extraction (issue 1.29): the Rust replacement of upstream's shader driver. It finds
+//! one group per shader container in the game's RomFS, extracts each container into its own
+//! folder, drops the groups that held no shader, and adds the blocks embedded in `main`
+//! (`exefs`) and the variations only models carry (`model`), so the SPIR-V harness sees the
+//! same tree and writes the same `summary.txt`.
 //!
 //! The Maxwell formats themselves (BNSH, FSHA, VFXB, BAHS, the sample pair) are read by the Rust
 //! port in [`crate::maxwell::containers`], and the blocks embedded in `main` (`exefs`) and the
 //! variations only models carry (`model`) by [`crate::maxwell::exefs`] and
-//! [`crate::maxwell::model`]. This module is the stage driver, as upstream's script was, and
-//! keeps the same logs. Its per-container work is behind [`Tools`], so the grouping and the
-//! cleanup can be tested without a game folder.
+//! [`crate::maxwell::model`]. This module is the stage driver and keeps the same logs; the
+//! grouping and the cleanup can be tested without a game folder.
 
 use crate::error::{Error, Result};
 use crate::maxwell::{containers, exefs, model};
@@ -41,25 +40,6 @@ pub struct Summary {
     /// What the run has to say, one line each; also written to `extract-summary.log` in the
     /// output, where a window with no console can read it.
     pub notes: Vec<String>,
-}
-
-/// Where the shader tools live: the repository root, which is also the output guard's repository.
-#[derive(Debug, Clone)]
-pub struct Tools {
-    pub root: PathBuf,
-}
-
-impl Default for Tools {
-    fn default() -> Tools {
-        Tools { root: repo_root() }
-    }
-}
-
-impl Tools {
-    /// Tools rooted at `root`.
-    pub fn new(root: PathBuf) -> Tools {
-        Tools { root }
-    }
 }
 
 /// The groups of `romfs` in upstream's order: `Shader/`, `Effect/`, everything under
@@ -125,12 +105,12 @@ pub fn plan(romfs: &Path, full: bool) -> Result<Vec<Group>> {
 /// Extract every group of `romfs` into `out` (the `shaders_extracted` folder), then the
 /// blocks in `main` (`exefs`) and the variations only models carry (`model`).
 pub fn extract(romfs: &Path, main: &Path, out: &Path, jobs: u32, full: bool) -> Result<Summary> {
-    extract_with(&Tools::default(), romfs, main, out, jobs, full)
+    extract_with(&repo_root(), romfs, main, out, jobs, full)
 }
 
-/// [`extract`] with the tools rooted at the given repository `root`.
+/// [`extract`] with the output guard's repository rooted at `root`.
 pub fn extract_with(
-    tools: &Tools,
+    root: &Path,
     romfs: &Path,
     main: &Path,
     out: &Path,
@@ -157,7 +137,7 @@ pub fn extract_with(
                 let Some(group) = groups.get(index) else {
                     break;
                 };
-                let result = run_container(tools, group, out);
+                let result = run_container(root, group, out);
                 collected
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -195,7 +175,7 @@ pub fn extract_with(
 
     let exefs_log = out.join("exefs.log");
     let exefs_dir = out.join("exefs");
-    match exefs::extract_in(&tools.root, main, &exefs_dir) {
+    match exefs::extract_in(root, main, &exefs_dir) {
         Ok(outcome) => write_notes(&exefs_log, &outcome.notes)?,
         Err(error) => {
             let _ = fs::write(&exefs_log, format!("{error}\n"));
@@ -205,7 +185,7 @@ pub fn extract_with(
 
     let model_log = out.join("model.log");
     match model::extract_in(
-        &tools.root,
+        root,
         &romfs.join("Model"),
         out,
         workers(jobs, usize::MAX / 2),
@@ -302,8 +282,7 @@ impl Runner for ProcessRunner {
         out: &Path,
         jobs: u32,
     ) -> Result<()> {
-        let tools = Tools::new(root.to_owned());
-        let summary = extract_with(&tools, romfs, main, out, jobs, false)?;
+        let summary = extract_with(root, romfs, main, out, jobs, false)?;
         // A run with failures must not stand as the current result: the error keeps the
         // stage's record unwritten, so the next run extracts again.
         if summary.failed > 0 {
@@ -467,7 +446,7 @@ pub fn stage_with(
     Err(Error::Build(message.into()))
 }
 
-fn run_container(tools: &Tools, group: &Group, out: &Path) -> Result<bool> {
+fn run_container(root: &Path, group: &Group, out: &Path) -> Result<bool> {
     let log_path = out.join(format!("{}.log", group.name));
     let mut log = fs::File::create(&log_path)?;
     let name = group
@@ -477,7 +456,7 @@ fn run_container(tools: &Tools, group: &Group, out: &Path) -> Result<bool> {
         .unwrap_or_default();
     let outdir = out.join(&group.name);
     let result = crate::sarc::read(&group.path)
-        .and_then(|data| containers::extract_in(&tools.root, &data, name, &outdir, true));
+        .and_then(|data| containers::extract_in(root, &data, name, &outdir, true));
     match result {
         Ok(files) => {
             writeln!(log, "extracted {files} files to {}", outdir.display())?;
@@ -490,8 +469,7 @@ fn run_container(tools: &Tools, group: &Group, out: &Path) -> Result<bool> {
     }
 }
 
-/// Write the lines a Rust extraction reports to its stage log, as the Python helper's stdout
-/// and stderr used to be.
+/// Write the lines a Rust extraction reports to its stage log.
 fn write_notes(log_path: &Path, notes: &[String]) -> Result<()> {
     let mut text = notes.join("\n");
     if !text.is_empty() {

@@ -84,11 +84,3 @@ fn a_missing_zstd_or_tar_is_named_with_a_steamos_hint() {
     assert!(!tar.warning, "{tar:?}");
     assert!(find(&missing, "patchelf").is_some(), "{missing:?}");
 }
-
-#[test]
-fn windows_names_a_missing_python() {
-    let base = toolchain_dir("windows-no-python");
-    let missing = toolchain_with(Os::Windows, base.join("empty"), &[]);
-    let python = find(&missing, "python").expect("python is named");
-    assert!(!python.warning, "{python:?}");
-}

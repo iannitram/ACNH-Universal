@@ -45,14 +45,16 @@
     <MakeDir Directories="@(ShaderPatch->'$(PatchedDir)%(File)'->'%(RootDir)%(Directory)')" />
     <Exec Condition="'$(OS)' != 'Windows_NT'"
           Command="patch --quiet --forward -o &quot;$(PatchedDir)%(ShaderPatch.File)&quot; &quot;$(ShaderSrc)%(ShaderPatch.File)&quot; &quot;%(ShaderPatch.FullPath)&quot;" />
-    <!-- Windows has no `patch`: tools/maxwell/apply_patch.py does the same (unified diff, exact hunks, -o).
-         Python: the repo's venv if present, else `python` on PATH (override with -p:PatchPython=...). -->
-    <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And '$(PatchPython)' == ''">
-      <PatchPython Condition="Exists('$(MSBuildThisFileDirectory)../../../../private/venv/Scripts/python.exe')">$(MSBuildThisFileDirectory)../../../../private/venv/Scripts/python.exe</PatchPython>
-      <PatchPython Condition="'$(PatchPython)' == ''">python</PatchPython>
+    <!-- Windows: Git for Windows ships GNU patch; use it with the same arguments as the other branch.
+         Override the location with -p:PatchExe=... . -->
+    <PropertyGroup Condition="'$(OS)' == 'Windows_NT' And '$(PatchExe)' == ''">
+      <PatchExe Condition="Exists('$(ProgramFiles)\Git\usr\bin\patch.exe')">$(ProgramFiles)\Git\usr\bin\patch.exe</PatchExe>
+      <PatchExe Condition="'$(PatchExe)' == ''">C:\Program Files\Git\usr\bin\patch.exe</PatchExe>
     </PropertyGroup>
+    <Error Condition="'$(OS)' == 'Windows_NT' And !Exists('$(PatchExe)')"
+           Text="patch.exe was not found at $(PatchExe). Install Git for Windows (it ships GNU patch) or pass -p:PatchExe=... ." />
     <Exec Condition="'$(OS)' == 'Windows_NT'"
-          Command="&quot;$(PatchPython)&quot; &quot;$(MSBuildThisFileDirectory)../../apply_patch.py&quot; --quiet --forward -o &quot;$(PatchedDir)%(ShaderPatch.File)&quot; &quot;$(ShaderSrc)%(ShaderPatch.File)&quot; &quot;%(ShaderPatch.FullPath)&quot;" />
+          Command="&quot;$(PatchExe)&quot; --quiet --forward -o &quot;$(PatchedDir)%(ShaderPatch.File)&quot; &quot;$(ShaderSrc)%(ShaderPatch.File)&quot; &quot;%(ShaderPatch.FullPath)&quot;" />
   </Target>
 
 </Project>

@@ -61,10 +61,9 @@ function) and takes every target it can have; what it cannot know is in the reco
 ## RomFS (3.0.2 applied)
 
 103,400 files, 242 folders, 10.5 GB. Compression is **zstd** (`.zs`, 61k files) and **Yaz0** (`.szs`):
-`tools/maxwell/yaz0.py` (with a small C decoder built on first use) handles Yaz0, including Yaz0 members nested in
-SARC archives.
+the Rust `maxwell::yaz0` module handles Yaz0, including Yaz0 members nested in SARC archives.
 
-## Shaders (`tools/extract_shaders.py`, `tools/maxwell/containers.py`)
+## Shaders (Rust: `crates/core/src/maxwell/`)
 
 | Where | Container chain | Notes |
 |---|---|---|
@@ -75,7 +74,7 @@ SARC archives.
 | `System/GSys/gsys_resource.Nin_NX_NVN.release.szs` | Yaz0 → SARC → BAHS | |
 | `Swkbd/shader/*_Nx.arc.szs` | Yaz0 → SARC → BNSH | the game's own software keyboard |
 | `Layout/*.Nin_NX_NVN.zs` | zstd → SARC → BNSH (`bgsh`) | 934 of 960 layouts |
-| `main` | raw blocks (`tools/maxwell/exefs_shaders.py`) | 35 |
+| `main` | raw blocks (`maxwell::exefs`) | 35 |
 
 **SDK 20 compute shaders have no NVN header**: the code block starts straight with Maxwell code (the control
 section's program start, +0x708, is 0), where SDK 16 had the `0x12345679` header and a start of 0x100. The

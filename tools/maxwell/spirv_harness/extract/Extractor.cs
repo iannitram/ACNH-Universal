@@ -1,8 +1,8 @@
-// spirv_harness --extract: tools/extract_shaders.py in C# (with exefs_shaders.py and model_shaders.py), so one native
-// binary extracts and translates the game's shaders. The output tree is the one the Python writes, byte for byte:
+// spirv_harness --extract: the shader driver in C#, so one native binary extracts and translates the game's shaders.
+// The output tree is the one the prepare stage writes, byte for byte:
 // one group per container (<group>/code_<hash>.bin, ctrl_<hash>.bin, manifest.tsv, <group>.log), then `exefs` (the
 // blocks embedded in main) and `model` (the blocks only models carry). The one difference: model/manifest.tsv lists
-// its rows in model-file order, where the Python's (multiprocessing imap_unordered) order changes from run to run.
+// its rows in model-file order, where a thread-pool order would change from run to run.
 
 using System;
 using System.Collections.Concurrent;
@@ -138,12 +138,12 @@ namespace SpirvHarness.Extract
         {
             string real = Path.GetFullPath(path);
             for (string d = Path.GetDirectoryName(real); d != null; d = Path.GetDirectoryName(d))
-                if (File.Exists(Path.Combine(d, "tools", "maxwell", "containers.py")))
+                if (File.Exists(Path.Combine(d, "tools", "maxwell", "spirv_harness", "SpirvHarness.csproj")))
                     return real.StartsWith(Path.Combine(d, "private") + Path.DirectorySeparatorChar, StringComparison.Ordinal);
             return true;
         }
 
-        // containers.py <path> --extract <outdir> --unique: 0, or 1 with the reason in the log.
+        // Extract one container: 0, or 1 with the reason in the log.
         static int ExtractContainer(string path, string outdir, StringBuilder log)
         {
             try
@@ -180,7 +180,7 @@ namespace SpirvHarness.Extract
             }
         }
 
-        // ---- exefs_shaders.py ----------------------------------------------------------------------------------
+        // ---- exefs -----------------------------------------------------------------------------------------------
 
         static uint U32(byte[] d, long o) => Py.U32(d, o);
         static long Up(long x) => (x + 0xff) & ~0xffL;
@@ -288,12 +288,12 @@ namespace SpirvHarness.Extract
                          $"{Py.H(U32(d, c + 0x6f8))}\t{Py.H(U32(d, c + 0x700))}\t{Py.H(U32(d, c + 0x6fc))}\t{h}\tcode_{h}.bin\t{cf}\n");
             }
             File.WriteAllText(Path.Combine(out_, "manifest.tsv"), m.ToString(), Utf8);
-            log.Append(errs);   // stderr first: the Python's stdout is buffered to the end
+            log.Append(errs);   // stderr first: stdout is buffered to the end
             log.Append($"{seen.Count} code blocks extracted to {out_}\n");
             return 0;
         }
 
-        // ---- model_shaders.py ----------------------------------------------------------------------------------
+        // ---- model -----------------------------------------------------------------------------------------------
 
         sealed record ModelStage(Stage S, byte[] Code, byte[] Ctrl);
 
