@@ -14,7 +14,7 @@ Newest first. One line per change of stage, release or decision that the next se
     - The recompiler keeps registers across calls and writes shorter vector code (#589).
     - Fixed: an x86-64 boot crash (the guest CPU context is 16-byte aligned, #560), and the Linux player builds again (#534).
     - Upstream ports: Happy Home Paradise photos decoded on the CPU (#569); config.ini never loses settings, and the frame pacing follows the display (#581); keyboard and mouse fixes and the Android right stick (#582); Android touches reach the game in order (#583).
-    - Villagers' eyes no longer come out black (#593). Happy Home Paradise's add-on files are found where upstream puts them (as add-on 1000), and the game can't reach files outside its own folders (#573).
+    - Villagers' eyes should no longer come out black (#593; not yet checked on the owner's devices). Happy Home Paradise's add-on files are found where upstream puts them (as add-on 1000), and the game can't reach files outside its own folders (#573).
   - **Saves and sync:**
     - The player recovers, backs up, imports and restores saves safely (#580). An island backup is copied to a staging folder and checked before it is published (#478).
     - Android's final push when the app closes has a time limit, and its sound can come back after an output change (#424; not yet checked on a device).
@@ -31,7 +31,7 @@ Newest first. One line per change of stage, release or decision that the next se
     - The Mac app signs with the ACNH Universal Signing certificate when present (ad hoc otherwise), with a first-open note (#550).
   - **Android:**
     - The download refuses another ABI first, removes dropped files and restarts cleanly (#513).
-    - The build keeps one signing key outside the checkout and builds libvpx, with a preflight (#514). It builds libadrenotools (the Adreno graphics-driver loader) with two fixes so it no longer patches the system on every launch (#475).
+    - The build keeps one signing key outside the checkout and builds libvpx, with a preflight (#514). It builds libadrenotools (the Adreno graphics-driver loader) with two fixes: its linker hack no longer runs at every app launch, where it could crash Android 17 internal builds (#475; no device run yet).
     - On Mali GPUs the memory-sharing shortcut (zero copy) is off by default, because the memory can't be mapped back (#480). Prepare delivers `acnh.apk` (#588).
   - **Windows, Linux and SteamOS:**
     - Windows unpacks `.exe` and `.dll` hard links as copies, so a ReFS drive can't run the wrong tool (#604).
