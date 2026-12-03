@@ -91,7 +91,7 @@ pub(super) fn fast_lookup(m: &FastModule, off: u64) -> Option<HleFn> {
     }
 }
 
-pub(super) fn module_at_internal(addr: u64) -> Option<AcnhLoadedModule> {
+pub(crate) fn module_at_internal(addr: u64) -> Option<AcnhLoadedModule> {
     let mods = modules().lock_or_recover();
     mods.iter()
         .find(|m| addr.wrapping_sub(m.base) < m.size)
