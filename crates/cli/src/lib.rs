@@ -60,8 +60,12 @@ use self::play::{parse_play, play, PlayOptions};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::sync::SyncEnv;
 
+pub(crate) use self::play::open_relay;
+// What only `sync.rs` (not built for Android or iOS) reaches through the crate root.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use self::options::Options;
-pub(crate) use self::play::{open_relay, print_card, report_sync, Guard, Stop};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) use self::play::{print_card, report_sync, Guard, Stop};
 
 pub(crate) const USAGE: &str = "usage: acnh-universal check|build|play|sync|steam-add|hub|fleet|cloud-upload|manifest\n\
 play [--profile <id>] [--keep relay|here] [--anyway]\n\
