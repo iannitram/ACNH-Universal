@@ -170,9 +170,35 @@ pub(super) fn probe_system_media() -> MediaProbe {
         }
     }
     MediaProbe {
-        vpx: has_library(&dirs, "libvpx"),
-        vorbis: has_library(&dirs, "libvorbis") && has_library(&dirs, "libogg"),
+        vpx: system_has(&dirs, "libvpx", "vpx/vpx_decoder.h"),
+        vorbis: system_has(&dirs, "libvorbis", "vorbis/codec.h")
+            && system_has(&dirs, "libogg", "ogg/ogg.h"),
     }
+}
+
+/// Whether the system has a library CMake can use: its package file or shared library, and its
+/// header under the same prefix. A runtime `libvpx.so` without `vpx/vpx_decoder.h` is not enough:
+/// CMake then finds no include and builds with `NX_NO_VPX` (#532).
+pub(super) fn system_has(dirs: &[PathBuf], package: &str, header: &str) -> bool {
+    has_library(dirs, package)
+        && dirs
+            .iter()
+            .any(|dir| prefix_of(dir).join("include").join(header).is_file())
+}
+
+/// Append what Prepare decided for one library to `logs/media.log`: system, reused or built.
+fn record_decision(logs: &Path, name: &str, action: MediaAction) -> Result<()> {
+    let verdict = match action {
+        MediaAction::System => "system",
+        MediaAction::Reuse => "reused",
+        MediaAction::Build => "built",
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join("media.log"))?;
+    std::io::Write::write_all(&mut file, format!("{name}: {verdict}\n").as_bytes())?;
+    Ok(())
 }
 
 /// For a Linux build: the directories of the static media libraries CMake should use. A
@@ -191,12 +217,14 @@ pub(super) fn ensure_linux_media(root: &Path, logs: &Path) -> Result<LinuxMedia>
         &vpx_version,
         &["lib/libvpx.a", "include/vpx/vpx_decoder.h"],
     );
+    let action = media_action(probe.vpx, current);
     if ensure_library("libvpx", probe.vpx, current, || {
         build_libvpx(root, logs, &third)?;
         write_stamp(&vpx, &vpx_version).map_err(|error| error.to_string())
     })? {
         media.vpx = Some(vpx);
     }
+    record_decision(logs, "libvpx", action)?;
 
     let vorbis = vorbis_dir(root);
     let vorbis_version = stamp(format!("libogg {LIBOGG} libvorbis {LIBVORBIS}"));
@@ -210,12 +238,14 @@ pub(super) fn ensure_linux_media(root: &Path, logs: &Path) -> Result<LinuxMedia>
             "include/vorbis/codec.h",
         ],
     );
+    let action = media_action(probe.vorbis, current);
     if ensure_library("libvorbis", probe.vorbis, current, || {
         build_libvorbis(root, logs, &third)?;
         write_stamp(&vorbis, &vorbis_version).map_err(|error| error.to_string())
     })? {
         media.vorbis = Some(vorbis);
     }
+    record_decision(logs, "libvorbis", action)?;
     Ok(media)
 }
 
@@ -270,6 +300,18 @@ mod tests {
             "libvpx v1",
             &["lib/libvpx.a", "lib/none.a"]
         ));
+    }
+
+    #[test]
+    fn a_library_without_its_header_is_not_the_systems() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("lib")).unwrap();
+        std::fs::write(dir.path().join("lib/libvpx.so"), "").unwrap();
+        let dirs = vec![dir.path().join("bin")];
+        assert!(!system_has(&dirs, "libvpx", "vpx/vpx_decoder.h"));
+        std::fs::create_dir_all(dir.path().join("include/vpx")).unwrap();
+        std::fs::write(dir.path().join("include/vpx/vpx_decoder.h"), "").unwrap();
+        assert!(system_has(&dirs, "libvpx", "vpx/vpx_decoder.h"));
     }
 
     #[test]
