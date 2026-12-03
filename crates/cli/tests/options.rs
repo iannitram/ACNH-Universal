@@ -23,7 +23,7 @@ fn each_command_rejects_another_commands_flag() {
     let cases: &[(&[&str], &str)] = &[
         (&["check", "--target", "linux"], "--target"),
         (&["build", "--anyway"], "--anyway"),
-        (&["play", "--game", "game"], "--game"),
+        (&["play", "--target", "linux"], "--target"),
         (&["sync", "--pair"], "--pair"),
         (&["steam-add", "--game", "game"], "--game"),
         (&["hub", "--game", "game"], "--game"),
@@ -35,7 +35,11 @@ fn each_command_rejects_another_commands_flag() {
     for (args, flag) in cases {
         let (code, text) = run(args);
         assert_eq!(code, Some(2), "{args:?}: {text}");
-        assert!(text.contains(args[0]), "{args:?}: {text}");
-        assert!(text.contains(flag), "{args:?}: {text}");
+        let line = format!(
+            "{} does not take {flag}
+",
+            args[0]
+        );
+        assert!(text.starts_with(&line), "{args:?}: {text}");
     }
 }

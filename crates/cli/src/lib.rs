@@ -330,6 +330,12 @@ fn scan(command: &str, args: &[String], accepts: Accepts<'_>) -> std::result::Re
                     value
                 }
             };
+            if flag == "--keep" && !matches!(value.as_str(), "relay" | "here") {
+                return Err(format!(
+                    "--keep takes relay or here
+{USAGE}"
+                ));
+            }
             raw.values.push((flag.to_owned(), value));
             continue;
         }
@@ -1833,9 +1839,94 @@ mod tests {
             let error = parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
                 .err()
                 .unwrap_or_else(|| panic!("{args:?} was accepted"));
-            assert!(error.contains(command), "{error}");
-            assert!(error.contains(flag), "{error}");
+            assert!(
+                error.starts_with(&format!(
+                    "{command} does not take {flag}
+"
+                )),
+                "{error}"
+            );
         }
+    }
+
+    fn line_error(args: &[&str]) -> String {
+        parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+            .err()
+            .unwrap_or_else(|| panic!("{args:?} was accepted"))
+    }
+
+    #[test]
+    fn inline_values_last_value_and_help_parse_as_before() {
+        match parse_line(&["build", "--game=a", "--game", "b", "--target=linux"]).options {
+            Command::Build(options) => {
+                assert_eq!(options.game, Some(PathBuf::from("b")));
+                assert_eq!(options.target.as_deref(), Some("linux"));
+            }
+            _ => panic!("build"),
+        }
+        match parse_line(&["play", "--keep=relay", "--keep", "here"]).options {
+            Command::Play(options) => assert_eq!(options.keep, Some(Keep::Local)),
+            _ => panic!("play"),
+        }
+        match parse_line(&["play", "--keep", "relay"]).options {
+            Command::Play(options) => assert_eq!(options.keep, Some(Keep::Server)),
+            _ => panic!("play"),
+        }
+        match parse_line(&["sync", "push", "--keep=here", "--json"]).options {
+            Command::Sync(options) => {
+                assert_eq!(options.hub_action.as_deref(), Some("push"));
+                assert_eq!(options.keep, Some(Keep::Local));
+                assert!(options.json);
+            }
+            _ => panic!("sync"),
+        }
+        match parse_line(&[
+            "dev",
+            "rust-licenses",
+            "out",
+            "--package=a",
+            "--package",
+            "b",
+        ])
+        .options
+        {
+            Command::Dev(options) => assert_eq!(options.packages, ["a", "b"]),
+            _ => panic!("dev"),
+        }
+        for args in [
+            &["--help"][..],
+            &["-h"],
+            &["check", "--help"],
+            &["--help", "build"],
+            &["fleet", "-h"],
+        ] {
+            assert!(parse_line(args).options.help(), "{args:?}");
+        }
+        assert!(!parse_line(&["check", "--game", "g"]).options.help());
+        assert_eq!(line_error(&[]), USAGE);
+        assert!(line_error(&["--json"]).starts_with("usage:"));
+        assert!(line_error(&["--bogus"]).starts_with(
+            "unknown option --bogus
+"
+        ));
+        assert!(line_error(&["check", "--json=1"]).starts_with(
+            "unknown option --json=1
+"
+        ));
+        assert!(line_error(&["check", "x"]).starts_with(
+            "unknown option x
+"
+        ));
+    }
+
+    #[test]
+    fn keep_is_checked_where_it_is_scanned() {
+        let text = "--keep takes relay or here
+";
+        assert!(line_error(&["play", "--keep", "bad", "--bogus"]).starts_with(text));
+        assert!(line_error(&["play", "--keep=bad", "--game"]).starts_with(text));
+        assert!(line_error(&["help", "--keep", "bad"]).starts_with(text));
+        assert!(line_error(&["bogus", "--keep=bad"]).starts_with(text));
     }
 
     #[test]
