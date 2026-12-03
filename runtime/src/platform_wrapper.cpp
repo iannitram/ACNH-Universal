@@ -468,8 +468,8 @@ uint32_t audio_queued() { return acnh_platform_audio_queued(); }
 
 void audio_pause(bool paused) { acnh_platform_audio_pause(paused); }
 
-// ---- memory, threads, time and files, moved to crates/runtime/src/platform/unix.rs ----
-// The Linux and macOS hosts keep their Windows counterparts; iOS keeps game_root.
+// ---- memory, threads, time and files, moved to crates/runtime/src/platform/{unix,windows}.rs ----
+// iOS keeps game_root.
 
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
 bool reserve(uint64_t addr, uint64_t size) { return acnh_platform_reserve(addr, size); }
@@ -501,6 +501,64 @@ void set_thread_name(const char* name) { acnh_platform_set_thread_name(name); }
 int64_t current_thread_id() { return acnh_platform_current_thread_id(); }
 
 uint64_t monotonic_ns() { return acnh_platform_monotonic_ns(); }
+
+uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
+    return acnh_platform_read_at(f, off, buf, size);
+}
+
+std::string data_root() {
+    std::array<char, 512> buf{};
+    size_t n = acnh_platform_data_root(nx::game::kInfo.pc_data_root, buf.data(), buf.size());
+    if (n < buf.size()) return std::string(buf.data(), n);
+    std::string out(n + 1, '\0');
+    acnh_platform_data_root(nx::game::kInfo.pc_data_root, out.data(), out.size());
+    out.resize(n);
+    return out;
+}
+#endif
+
+#if defined(_WIN32)
+bool reserve(uint64_t addr, uint64_t size) { return acnh_platform_reserve(addr, size); }
+
+bool commit(uint64_t addr, uint64_t size) { return acnh_platform_commit(addr, size); }
+
+void decommit(uint64_t addr, uint64_t size) { acnh_platform_decommit(addr, size); }
+
+void start_thread(ThreadFn fn, void* arg, size_t stack_size) {
+    acnh_platform_start_thread(fn, arg, stack_size);
+}
+
+[[noreturn]] void exit_thread() {
+    acnh_platform_exit_thread();
+    std::abort();  // not reached
+}
+
+[[noreturn]] void exit_process(int code) {
+    acnh_platform_exit_process(code);
+    std::abort();  // not reached
+}
+
+void sleep_ns(int64_t ns) { acnh_platform_sleep_ns(ns); }
+
+void yield() { acnh_platform_yield(); }
+
+void set_thread_name(const char* name) { acnh_platform_set_thread_name(name); }
+
+int64_t current_thread_id() { return acnh_platform_current_thread_id(); }
+
+uint64_t monotonic_ns() { return acnh_platform_monotonic_ns(); }
+
+uint64_t wait_vblank() { return acnh_platform_wait_vblank(); }
+
+void tune_process() { acnh_platform_tune_process(); }
+
+FILE* fopen_utf8(const std::string& path, const char* mode) {
+    return static_cast<FILE*>(acnh_platform_fopen_utf8(path.c_str(), mode));
+}
+
+int64_t ftell64(FILE* f) { return acnh_platform_ftell64(f); }
+
+int fseek64(FILE* f, int64_t off, int origin) { return acnh_platform_fseek64(f, off, origin); }
 
 uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size) {
     return acnh_platform_read_at(f, off, buf, size);
