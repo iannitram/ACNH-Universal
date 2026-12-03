@@ -135,7 +135,8 @@ bool zip_folder(const fs::path& dir, const fs::path& zip) {
 }  // namespace
 
 bool previous_session_failed() {
-    std::string prev = log_file_path() + ".prev";
+    std::string prev = prev_log_file_path();
+    if (prev.empty()) return false;
     std::ifstream f(fs::u8path(prev));
     std::string line;
     while (std::getline(f, line))
@@ -145,7 +146,7 @@ bool previous_session_failed() {
 }
 
 std::string write_bug_report(std::string& error) {
-    nx::log("report: creating a problem report");  // opens the log (and keeps the last one as .prev) when not yet
+    nx::log("report: creating a problem report");  // opens this run's log when not yet
     std::string log = log_file_path();
     if (log.empty()) return error = "no log file", "";
     char stamp[32];
@@ -156,7 +157,7 @@ std::string write_bug_report(std::string& error) {
     fs::create_directories(dir, ec);
     if (ec) return error = ec.message(), "";
     copy_scrubbed(log, dir / "nx.log");
-    copy_scrubbed(log + ".prev", dir / "nx-previous.log");
+    copy_scrubbed(prev_log_file_path(), dir / "nx-previous.log");
     copy_scrubbed(plat::data_root() + "/config.ini", dir / "config.ini");
     {
         std::ofstream f(dir / "system.txt");

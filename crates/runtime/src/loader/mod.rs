@@ -313,10 +313,13 @@ fn list_run_logs_newest_first(dir: &Path, stem: &str) -> Vec<(String, u64, PathB
     runs
 }
 
-fn prune_old_run_logs(dir: &Path, stem: &str, keep: usize) {
+fn prune_old_run_logs(dir: &Path, stem: &str, keep: usize, own: &Path) {
     let runs = list_run_logs_newest_first(dir, stem);
     for (_, _, path) in runs.into_iter().skip(keep) {
-        let _ = std::fs::remove_file(path);
+        // A clock set back must never make a run delete its own log.
+        if path != own {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -325,6 +328,15 @@ fn newest_run_log(dir: &Path, stem: &str) -> Option<PathBuf> {
         .into_iter()
         .next()
         .map(|(_, _, p)| p)
+}
+
+fn previous_run_log(dir: &Path, stem: &str, current: &Path) -> Option<PathBuf> {
+    let runs = list_run_logs_newest_first(dir, stem);
+    let after = runs
+        .iter()
+        .position(|r| r.2 == current)
+        .map_or(0, |i| i + 1);
+    runs.into_iter().nth(after).map(|r| r.2)
 }
 
 fn open_run_file(path: &Path) -> std::io::Result<File> {
@@ -377,7 +389,12 @@ fn sync_alias_if_newest(run_path: &Path, alias_path: &Path) -> bool {
         return true;
     }
 
-    let _ = std::fs::copy(run_path, alias_path);
+    // Never `fs::copy` onto `nx.log` itself: a run that linked it a moment ago would be truncated while writing.
+    // Copy beside it and rename over it; a rename never writes into the old file, and fails if it is held open.
+    let tmp = alias_path.with_extension(format!("tmp-{}", std::process::id()));
+    if std::fs::copy(run_path, &tmp).is_err() || std::fs::rename(&tmp, alias_path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
     false
 }
 
@@ -396,7 +413,7 @@ fn open_run_log_at(alias_path: &Path, unix_secs: i64, pid: u32) -> std::io::Resu
     let stem = log_stem(alias_path);
     let run_path = dir.join(format_run_log_name(stem, unix_secs, pid));
     let file = open_run_file(&run_path)?;
-    prune_old_run_logs(dir, stem, MAX_KEPT_RUN_LOGS);
+    prune_old_run_logs(dir, stem, MAX_KEPT_RUN_LOGS, &run_path);
     let alias_linked = sync_alias_if_newest(&run_path, alias_path);
     Ok(OpenedLog {
         file,
@@ -815,6 +832,26 @@ pub extern "C" fn acnh_loader_log_flush() {
 pub extern "C" fn acnh_loader_log_file_path(out: *mut c_char, cap: usize) -> usize {
     let state = LOG_LOCK.lock_or_recover();
     copy_str_to_buf(&state.path, out, cap)
+}
+
+/// The run log before this one (the next older name), empty when there is none: where the last session's crash is.
+#[no_mangle]
+pub extern "C" fn acnh_loader_prev_log_path(out: *mut c_char, cap: usize) -> usize {
+    let (run, alias) = {
+        let state = LOG_LOCK.lock_or_recover();
+        (state.path.clone(), state.alias_path.clone())
+    };
+    let alias = Path::new(&alias);
+    let dir = alias
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let prev = previous_run_log(dir, log_stem(alias), Path::new(&run));
+    copy_str_to_buf(
+        &prev.map_or(String::new(), |p| p.to_string_lossy().into_owned()),
+        out,
+        cap,
+    )
 }
 
 #[no_mangle]
@@ -1389,6 +1426,30 @@ mod tests {
             "CRASH: test fault\n"
         );
         assert_eq!(std::fs::read_to_string(&alias).unwrap(), "relaunch ok\n");
+    }
+
+    #[test]
+    fn log_previous_run_is_the_next_older_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+        let a = open_run_log_at(&alias, 1_796_245_500, 11).unwrap();
+        let b = open_run_log_at(&alias, 1_796_245_510, 12).unwrap();
+        assert_eq!(previous_run_log(dir.path(), "nx", &a.run_path), None);
+        assert_eq!(
+            previous_run_log(dir.path(), "nx", &b.run_path),
+            Some(a.run_path.clone())
+        );
+    }
+
+    #[test]
+    fn log_prune_never_removes_own_file_when_clock_is_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let alias = dir.path().join("nx.log");
+        for i in 0..5 {
+            drop(open_run_log_at(&alias, 1_796_245_500 + i, 10 + i as u32).unwrap());
+        }
+        let early = open_run_log_at(&alias, 1_000_000_000, 99).unwrap();
+        assert!(early.run_path.exists());
     }
 
     #[cfg(target_os = "windows")]
