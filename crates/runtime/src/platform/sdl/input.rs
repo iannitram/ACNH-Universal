@@ -86,8 +86,8 @@ pub const KEY_BUTTONS: [u64; 14] = [
 const SCANCODE_RETURN: usize = 40;
 const SCANCODE_ESCAPE: usize = 41;
 const SCANCODE_BACKSPACE: usize = 42;
-const SCANCODE_LEFT: usize = 79;
-const SCANCODE_RIGHT: usize = 80;
+const SCANCODE_RIGHT: usize = 79;
+const SCANCODE_LEFT: usize = 80;
 const SCANCODE_DOWN: usize = 81;
 const SCANCODE_UP: usize = 82;
 const SCANCODE_KP_ENTER: usize = 88;
@@ -569,6 +569,26 @@ mod tests {
             false,
         );
         assert_eq!(pad.buttons, 0);
+    }
+
+    #[test]
+    fn keyboard_pad_typing_keys_by_literal_usage() {
+        let keys = [0usize; 22];
+        let keys2 = [0usize; 22];
+        // USB HID usages written out, so a wrong constant above cannot hide here.
+        let cases = [
+            (79usize, K_RIGHT),
+            (80, K_LEFT),
+            (81, K_DOWN),
+            (82, K_UP),
+            (40, K_PLUS),
+            (88, K_PLUS),
+            (42, K_B),
+        ];
+        for (usage, bit) in cases {
+            let pad = keyboard_pad(|_| false, |k| k == usage, &keys, &keys2, true, false);
+            assert_eq!(pad.buttons, bit, "usage {usage} while typing");
+        }
     }
 
     #[test]
