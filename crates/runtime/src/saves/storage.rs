@@ -174,6 +174,20 @@ fn list_tree(root: &Path, out: &mut BTreeMap<PathBuf, bool>) -> bool {
     walk(root, root, out)
 }
 
+/// Reads until `buf` is full or the file ends: a short read is not the end of the file.
+fn fill(f: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match f.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
 /// Both files whole and the same.
 fn same_file(a: &Path, b: &Path) -> bool {
     let mut fa = match File::open(a) {
@@ -187,18 +201,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
     let mut pa = vec![0u8; 1 << 16];
     let mut pb = vec![0u8; 1 << 16];
     loop {
-        let na = match fa.read(&mut pa) {
+        let na = match fill(&mut fa, &mut pa) {
             Ok(n) => n,
             Err(_) => return false,
         };
-        let nb = match fb.read(&mut pb) {
+        let nb = match fill(&mut fb, &mut pb) {
             Ok(n) => n,
             Err(_) => return false,
         };
         if na != nb || pa[..na] != pb[..nb] {
             return false;
         }
-        if na == 0 {
+        if na < pa.len() {
             return true;
         }
     }

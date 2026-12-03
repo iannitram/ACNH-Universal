@@ -765,6 +765,12 @@ mod tests {
         assert!(!ok);
         assert!(changed, "a half-way import must make the player quit");
         assert!(!err.is_empty());
+        // The island in play is aside, whole, and the next start puts it back.
+        let dir = device_dir(&root);
+        assert!(!dir.exists() && flat_save(&user_dir(&root).join("device_save.old"), None));
+        let mut rerr = String::new();
+        assert!(recover(&root, &mut rerr), "{rerr}");
+        assert_eq!(island_display_name(&dir), "NookIsle");
 
         // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
         unsafe { acnh_saves_set_host(std::ptr::null()) };

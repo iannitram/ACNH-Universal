@@ -186,8 +186,8 @@ void host_after_init() {
     game::after_init();
     // Before the game makes an empty folder in its place, and starts a new island there.
     if (std::string why; !saves::recover(&why)) {
-        plat::show_fatal(("The island in play isn't in its folder, so the game doesn't start.\n\n" + why).c_str());
-        plat::exit_process(1);
+        // fatal(): logs a FATAL line too, which is all Android shows (its show_fatal does nothing), then exits 1.
+        fatal("%s", ("The island in play isn't in its folder, so the game doesn't start.\n\n" + why).c_str());
     }
     save_unlink::run_if_requested();
     discord_presence_start();
