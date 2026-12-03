@@ -63,6 +63,42 @@ pub(super) fn default_jobs(requested: u32) -> u32 {
         .max(1)
 }
 
+/// The profile a module's `gen/<module>/profile.txt` should hold: the `--hooks` and
+/// `--variant` arguments `rust_recompile` passes it, or `none`. Shared with Prepare's
+/// stage-done check so a cached recompile is skipped only when its profile is the wanted one.
+pub fn wanted_profile(req: &Request, module: &str) -> Result<String> {
+    let ver_ini = std::fs::read_to_string(req.out.join("version.ini"))
+        .ok()
+        .and_then(|s| Config::parse(&s).ok())
+        .unwrap_or_default();
+    let hooks = ver_ini.get("hooks").unwrap_or("-");
+    let version = ver_ini.get("version").unwrap_or("unknown");
+    let game_src = std::fs::read_to_string(req.out.join("game_source.txt"))
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .unwrap_or_else(|| req.game.root.clone());
+    let variant = speedfix_args(
+        req.fan_mods.speedfix,
+        module,
+        version,
+        &game_src,
+        &req.out,
+        false,
+    )?;
+
+    let mut args = Vec::new();
+    if module == "main" && hooks != "-" {
+        args.push("--hooks".to_owned());
+        args.push(hooks.to_owned());
+    }
+    args.extend(variant);
+    Ok(if args.is_empty() {
+        "none".to_owned()
+    } else {
+        args.join(" ")
+    })
+}
+
 /// A `gen/<module>` already made in the game's source folder, taken in place of a recompile
 /// when the hash Rust recorded beside it (`gen/.recomp-hash`, the file `prepare` writes) is
 /// the current one and its profile is the wanted one.
@@ -113,10 +149,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
         ("subsdk0", 0x40_1800_0000u64),
         ("main", 0x40_0000_0000u64),
     ] {
-        let mut h = Vec::new();
         let hooks_path = if module == "main" && hooks != "-" {
-            h.push("--hooks".to_owned());
-            h.push(hooks.clone());
             Some(root.join(&hooks))
         } else {
             None
@@ -130,12 +163,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
             false,
         )?;
         let pch = variant.get(1).cloned();
-        h.extend(variant);
-        let profile = if h.is_empty() {
-            "none".to_owned()
-        } else {
-            h.join(" ")
-        };
+        let profile = wanted_profile(req, module)?;
 
         let gen = req.out.join("gen").join(module);
         let table = gen.join("table.cpp");

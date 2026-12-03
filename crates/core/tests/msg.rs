@@ -202,6 +202,9 @@ fn late_setup_and_a_fully_cached_retry_consume_pending_reflow() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "synthetic").unwrap();
     }
+    for module in ["main", "sdk", "subsdk0"] {
+        fs::write(out.join("gen").join(module).join("profile.txt"), "none\n").unwrap();
+    }
     let build_exe = out.join("build").join(exe);
     fs::create_dir_all(build_exe.parent().unwrap()).unwrap();
     fs::write(&build_exe, "synthetic").unwrap();

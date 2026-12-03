@@ -6,10 +6,8 @@ use crate::sync::LockExt;
 // ---- Module loading & linking ------------------------------------------------------------------
 
 pub(super) fn put_env(name: &str, value: &str) {
-    // SAFETY: Single-threaded during boot before game threads spawn.
-    unsafe {
-        std::env::set_var(name, value);
-    }
+    // Also updates the C++ runtime's `getenv` on Windows (`NX_PRESENT_INTERVAL=2` here).
+    crate::env::set(name, value);
 }
 
 pub(super) fn find_symbol_internal(name: &str) -> u64 {
