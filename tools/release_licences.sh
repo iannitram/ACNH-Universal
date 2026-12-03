@@ -21,14 +21,7 @@ cp "$root/third_party/capstone/LICENSE.TXT" "$out/licences/capstone/LICENSE-caps
 cp "$root/third_party/capstone/LICENSE_LLVM.TXT" "$out/licences/capstone/LICENSE-capstone-llvm.txt"
 cp "$root/third_party/save-relay/LICENSE" "$out/licences/save-relay/LICENSE-save-relay.txt"
 
-# Python: the runner's python3, or its python where python3 is a stub (Windows).
-py=
-for candidate in python3 python; do
-  if "$candidate" -c 'import sys' >/dev/null 2>&1; then py=$candidate; break; fi
-done
-[ -n "$py" ] || { echo "error: python is needed for the Rust licence list" >&2; exit 1; }
-
 # Every crate of the lock must be downloaded before the offline licence listing (cargo fetch covers all targets).
 (cd "$root" && cargo fetch --locked >/dev/null)
-(cd "$root" && "$py" tools/rust_licenses.py "$out/licences" --target "$target" --package acnh-app --package acnh-cli)
+(cd "$root" && cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev rust-licenses "$out/licences" --target "$target" --package acnh-app --package acnh-cli)
 echo "ok: licence texts for $target in $out"

@@ -13,8 +13,9 @@
 # alias: ACNH_ANDROID_KEYSTORE_PASS (default android) and ACNH_ANDROID_KEY_ALIAS (default debug).
 # The APK also prepares the game folder on the phone (Prepare.java, prepare/prepare_jni.cpp: lib<game>_prepare.so)
 # with the tools it carries as native libraries, the only files Android lets an app run: libzig.so (zig for
-# aarch64-linux, tools/fetch_zig.py --android) with its lib folder as assets/zig-lib.zip, and libspirv_harness.so (the
-# shader tool built NativeAOT for linux-bionic-arm64, tools/build_shader_tool.py: the .NET 10 SDK, on Linux). Made
+# aarch64-linux, acnh-universal dev fetch-zig --android) with its lib folder as assets/zig-lib.zip, and
+# libspirv_harness.so (the shader tool built NativeAOT for linux-bionic-arm64, acnh-universal dev shader-tool: the
+# .NET 10 SDK, on Linux). Made
 # once into private/android-tools/ (PREPARE_TOOLS= another folder; a spirv_harness put in its shaders/ is used as it
 # is).
 #
@@ -145,24 +146,24 @@ fi
 TOOLS=${PREPARE_TOOLS:-private/android-tools}
 if [ "${PHONE_PREPARE:-1}" = 1 ]; then
 if [ ! -f "$TOOLS/zig/zig" ] || [ ! -f "$TOOLS/zig/sizes.txt" ]; then
-  echo "== zig for the phone (tools/fetch_zig.py aarch64-linux --android)"
-  python3 tools/fetch_zig.py aarch64-linux "$TOOLS/zig" --android ||
+  echo "== zig for the phone (acnh-universal dev fetch-zig aarch64-linux --android)"
+  cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev fetch-zig aarch64-linux "$TOOLS/zig" --android ||
     { echo "zig could not be downloaded into $TOOLS/zig (no network?): the APK carries it to prepare the game"; exit 1; }
 fi
 # Built again when .NET's licence texts are not beside it (one built before they were copied): the APK needs them.
 if [ ! -f "$TOOLS/shaders/spirv_harness" ] || [ ! -s "$TOOLS/shaders/LICENSE-dotnet.txt" ] ||
    [ ! -s "$TOOLS/shaders/THIRD-PARTY-NOTICES-dotnet.txt" ]; then
-  echo "== the shader tool for the phone (tools/build_shader_tool.py linux-bionic-arm64)"
+  echo "== the shader tool for the phone (acnh-universal dev shader-tool linux-bionic-arm64)"
   if [ "$(uname)" != Linux ] || ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then
     echo "The shader tool the APK carries (spirv_harness, NativeAOT for linux-bionic-arm64) is built with the .NET 10"
     echo "SDK on Linux: not found here ($(uname); dotnet SDKs: $(dotnet --list-sdks 2>/dev/null | cut -d' ' -f1 | tr '\n' ' '))."
     echo "Install it (https://dotnet.microsoft.com/download/dotnet/10.0) and run this again, or put a spirv_harness"
-    echo "built on Linux with tools/build_shader_tool.py linux-bionic-arm64 <dest> into $TOOLS/shaders/, with the two"
+    echo "built on Linux with acnh-universal dev shader-tool linux-bionic-arm64 <dest> into $TOOLS/shaders/, with the two"
     echo "licence texts it leaves beside it (LICENSE-dotnet.txt, THIRD-PARTY-NOTICES-dotnet.txt)."
     exit 1
   fi
   ANDROID_NDK_ROOT=$NDK PATH="$NDK/toolchains/llvm/prebuilt/$HOST/bin:$PATH" \
-    python3 tools/build_shader_tool.py linux-bionic-arm64 "$TOOLS/shaders" > "$TOOLS/shaders.log" 2>&1 ||
+    cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev shader-tool linux-bionic-arm64 "$TOOLS/shaders" > "$TOOLS/shaders.log" 2>&1 ||
     { tail -20 "$TOOLS/shaders.log"; echo "the shader tool did not build (log: $TOOLS/shaders.log)"; exit 1; }
 fi
 # zig's lib folder with its sizes.txt at its top, as the asset the app unpacks (PrepareService.java); zipped again
@@ -180,7 +181,7 @@ if [ $GAMELIB = 0 ]; then
   OUT=private/$GAME/apk-app
   GEN=$PWD/$BUILD/no-gen
 elif [ ! -d "$GEN/main" ]; then
-  echo "the game's recompiled code is not in $GEN (python3 tools/setup_acnh.py --game <folder>, or Prepare); --no-game: the app only"
+  echo "the game's recompiled code is not in $GEN (tools/setup_acnh.py --game <folder>, or Prepare); --no-game: the app only"
   exit 1
 fi
 mkdir -p "$(dirname "$OUT")"
@@ -266,8 +267,7 @@ javac -nowarn -Xlint:-options -source 8 -target 8 -bootclasspath "$PLATFORM" -cl
 cp $(find "$BUILD/_deps" -name "lib*hook*.so") "$OUT/lib/arm64-v8a/"
 TURNIP=private/third_party/mesa/build-android/src/freedreno/vulkan/libvulkan_freedreno.so
 [ -f "$TURNIP" ] && cp "$TURNIP" "$OUT/lib/arm64-v8a/" || echo "(no Turnip: tools/build_turnip.sh; the phone's driver is used)"
-# The icons are in git: drawn again only when missing (each Pillow writes other bytes for the same pixels).
-[ -f android/res/mipmap-xxxhdpi/ic_launcher.png ] || python3 tools/make_emblem.py 2>/dev/null || true
+# The launcher icons are in git; the build does not draw them (that would need Python, M13).
 "$BT/aapt2" compile --dir android/res -o "$OUT/res.zip"
 # VNAME and VCODE come from tools/build_version.sh (sourced before configure so CMake's NX_VERSION_STRING matches).
 echo "APK version $VNAME ($VCODE)"
@@ -280,9 +280,10 @@ tools/bundle_mods.sh "$OUT/assets"
 mkdir -p "$OUT/assets/licenses" && cp "$BUILD/_deps/mbedtls-src/LICENSE" "$OUT/assets/licenses/LICENSE-mbedtls.txt"
 # save-relay (MIT: its C interface and JNI glue in lib<game>.so, its Java wrapper ported in android/java/org/saverelay)
 # and the Rust crates linked into lib<game>.so with the runtime library: the list (crate, version, licence) and each
-# crate's own licence texts (tools/rust_licenses.py: offline, no local paths; it fails rather than ship without them).
+# crate's own licence texts (acnh-universal dev rust-licenses: offline, no local paths; it fails rather than ship
+# without them).
 cp third_party/save-relay/LICENSE "$OUT/assets/licenses/LICENSE-save-relay.txt"
-python3 tools/rust_licenses.py "$OUT/assets/licenses" || { echo "the Rust crates' licence notices were not made"; exit 1; }
+cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev rust-licenses "$OUT/assets/licenses" || { echo "the Rust crates' licence notices were not made"; exit 1; }
 # libvpx (BSD 3-clause) and its patent grant, when it is linked in
 if [ -f "$VPX/lib/libvpx.a" ]; then
   cp "$VPX/LICENSE" "$OUT/assets/licenses/LICENSE-libvpx.txt"
@@ -310,7 +311,7 @@ cp "$BUILD/_deps/zstd-src/LICENSE" "$OUT/assets/licenses/LICENSE-zstd.txt"
 cp "$BUILD/_deps/adrenotools-src/LICENSE" "$OUT/assets/licenses/LICENSE-adrenotools.txt"
 cp "$BUILD/_deps/adrenotools-src/lib/linkernsbypass/LICENSE" "$OUT/assets/licenses/LICENSE-linkernsbypass.txt"
 cp "$NDK/NOTICE.toolchain" "$OUT/assets/licenses/NOTICE-ndk-toolchain.txt"
-# .NET's, from the runtime package the shader tool was built with (tools/build_shader_tool.py leaves them beside it)
+# .NET's, from the runtime package the shader tool was built with (acnh-universal dev shader-tool leaves them beside it)
 for f in LICENSE-dotnet.txt THIRD-PARTY-NOTICES-dotnet.txt; do
   [ -s "$TOOLS/shaders/$f" ] && cp "$TOOLS/shaders/$f" "$OUT/assets/licenses/" ||
     { echo "ERROR: no $f beside the shader tool in $TOOLS/shaders"; exit 1; }
