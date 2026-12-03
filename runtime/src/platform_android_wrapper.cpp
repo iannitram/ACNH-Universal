@@ -240,8 +240,10 @@ void restart_app() {
     // The island goes up before the new launcher is asked for: it starts in this process (the home screen and the game
     // share it) and would pull while the push runs; _exit below then ends this process, and Android starts the
     // launcher afresh. exit_process does not push a second time.
+    // Bounded as on the activity's destroy (#677: unbounded, a slow network froze the settings screen 58 s with no
+    // word): a push not done in ~3 s stays marked waiting, and the new start right after sends it first.
     nx::log("relay: pushing the island before the restart");
-    relay_after_game();
+    relay_after_game(true);
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -265,7 +267,7 @@ void restart_app() {
 
 void open_start_screen() {
     nx::log("relay: pushing the island before returning to the start screen");
-    relay_after_game();
+    relay_after_game(true);  // bounded, as the restart (#677)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
