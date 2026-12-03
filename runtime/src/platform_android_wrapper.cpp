@@ -12,6 +12,7 @@
 #include <android/native_window.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
+#include <android/api-level.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -1383,6 +1384,9 @@ bool pick_result(uint32_t id, std::string& path) {
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------
 
+static void game_mode_sync(android_app* app);  // below: Android Game Mode (#681)
+static void window_frame_rate(ANativeWindow* w);
+
 namespace {
 
 struct sigaction g_previous[32];  // the handlers before ours (debuggerd's)
@@ -1427,6 +1431,10 @@ void crash(int sig, siginfo_t* info, void* uc) {
 }
 
 void game_thread(void*) {
+    // The game's main thread does most of each frame's CPU work, but its NVN calls are replayed on another thread,
+    // so no NVN hook joins it to the ADPF session (#676): without it the CPU clocks fell with no touch.
+    nx::plat::perf_hint_thread();
+    nx::plat::frame_game_main_thread();  // and off the little cores (frame_stats.cpp, NX_AFFINITY)
     try {
         nx::boot();
     } catch (const nx::LongJmp& j) {
@@ -1521,6 +1529,8 @@ void on_cmd(android_app* app, int32_t cmd) {
             g_visible = true;
             g_shown_count++;
             request_immersive();
+            window_frame_rate(app->window);
+            game_mode_sync(app);
             break;
         case APP_CMD_TERM_WINDOW:  // the window goes away once this returns
             g_window = nullptr;
@@ -1552,6 +1562,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             break;
         case APP_CMD_RESUME:
             nx::plat::driver_trial_paused(false);
+            game_mode_sync(app);  // the player may have picked another mode in the game dashboard
             keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
             acnh_relay_android_resume(g_root.c_str(), g_cache_dir.c_str());  // a mark the pause could not write back
             audio_pause(false);
@@ -1778,6 +1789,59 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_GameDownload_nati
 }
 
 // Back to the home screen with why the game cannot start (its game library did not load).
+// Android's Game Mode (#681, API 31+): the mode the player or the system picked for this game reaches the runtime's
+// thermal choice (performance -> "performance", battery -> "cool"), and the game says it is in uninterruptible
+// gameplay (GameState, API 33+), so the platform treats it as a game being played. Both through JNI: the game screen
+// is android.app.NativeActivity itself.
+static void game_mode_sync(android_app* app) {
+    if (!app || !app->activity || android_get_device_api_level() < 31) return;
+    JNIEnv* env = nullptr;
+    if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jobject act = app->activity->clazz;
+    jclass actc = env->GetObjectClass(act);
+    jobject gm = env->CallObjectMethod(act, env->GetMethodID(actc, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;"),
+                                       env->NewStringUTF("game"));
+    if (env->ExceptionCheck() || !gm) {
+        env->ExceptionClear();
+        return;
+    }
+    jclass gmc = env->GetObjectClass(gm);
+    jint mode = env->CallIntMethod(gm, env->GetMethodID(gmc, "getGameMode", "()I"));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        mode = 0;
+    }
+    acnh_platform_set_game_mode(mode);
+    if (android_get_device_api_level() >= 33) {
+        jclass gsc = env->FindClass("android/app/GameState");
+        if (gsc && !env->ExceptionCheck()) {
+            jint uninterruptible = env->GetStaticIntField(gsc, env->GetStaticFieldID(gsc, "MODE_GAMEPLAY_UNINTERRUPTIBLE", "I"));
+            jobject state = env->NewObject(gsc, env->GetMethodID(gsc, "<init>", "(ZI)V"), JNI_FALSE, uninterruptible);
+            if (state && !env->ExceptionCheck())
+                env->CallVoidMethod(gm, env->GetMethodID(gmc, "setGameState", "(Landroid/app/GameState;)V"), state);
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+}
+
+// The window's frame rate (API 30+): SurfaceFlinger and the OEM's frame pacer learn the game's cadence (30 or 60)
+// instead of guessing it from the presents.
+static void window_frame_rate(ANativeWindow* w) {
+    using SetFrameRate = int32_t (*)(ANativeWindow*, float, int8_t);
+    static const SetFrameRate fn = [] {
+        void* lib = dlopen("libandroid.so", RTLD_NOW);
+        return lib ? reinterpret_cast<SetFrameRate>(dlsym(lib, "ANativeWindow_setFrameRate")) : nullptr;
+    }();
+    if (!w) return;
+    if (!fn) {
+        nx::log("android: window frame rate: ANativeWindow_setFrameRate not found");
+        return;
+    }
+    const float fps = nx::config_get("video.frame_rate", "30") == "60" ? 60.f : 30.f;
+    const int r = fn(w, fps, 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */);
+    nx::log("android: window frame rate %.0f fps: %s", fps, r == 0 ? "set" : "refused");
+}
+
 static void open_home(android_app* app, const std::string& why) {
     JNIEnv* env = nullptr;
     app->activity->vm->AttachCurrentThread(&env, nullptr);

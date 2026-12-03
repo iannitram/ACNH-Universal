@@ -66,6 +66,9 @@ pub struct AcnhPlatformHost {
     pub adpf_set_efficiency: Option<extern "C" fn(session: *mut c_void, prefer_efficiency: bool)>,
     pub adpf_preferred_rate_ns: Option<extern "C" fn() -> i64>,
     pub kgsl_set_pwrctrl: Option<extern "C" fn(enable_normal: bool) -> i32>,
+    /// The session's threads changed: updated in place (0), or a nonzero result (rebuild the session instead).
+    pub adpf_set_threads:
+        Option<extern "C" fn(session: *mut c_void, tids: *const i32, count: usize) -> i32>,
 }
 
 // SAFETY: `AcnhPlatformHost` only holds plain function pointers.

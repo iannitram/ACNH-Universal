@@ -95,7 +95,8 @@ int affinity_mode() {
     return m;
 }
 
-void place(int role) {
+// `tid` 0: this thread.
+void place(int role, pid_t tid = 0) {
     const Cpus& c = cpus();
     int mode = affinity_mode();
     if (!mode || c.clusters < 2) return;
@@ -107,7 +108,7 @@ void place(int role) {
         bool in = mode == 2 ? cl > 0 : role == 0 ? cl == top : (c.clusters > 2 ? cl > 0 && cl < top : cl == top);
         if (in) CPU_SET(int(k), &set);
     }
-    if (sched_setaffinity(0, sizeof set, &set) == 0) return;
+    if (sched_setaffinity(tid, sizeof set, &set) == 0) return;
     // The prime core paused (Android takes it offline when the phone is hot): every big core instead, not wherever
     // the scheduler left the thread (the little ones included).
     CPU_ZERO(&set);
@@ -117,7 +118,7 @@ void place(int role) {
     if (failed++ % 100 == 0)
         log("threads: sched_setaffinity to role %d's cores failed %llu times: all big cores instead", role,
             (unsigned long long)failed);
-    sched_setaffinity(0, sizeof set, &set);
+    sched_setaffinity(tid, sizeof set, &set);
 }
 
 #endif
@@ -192,11 +193,26 @@ void frame_helper_tick() {
 
 uint64_t frame_thread_id(int role) { return g_role_tid[role & 1].load(std::memory_order_relaxed); }
 
+// The game's main thread when no hook ticks it (#676: ACNH's main thread makes no NVN call of its own, so the
+// role-1 tick in frame_time_probe never runs and it wandered onto the little cores with no touch).
+static std::atomic<int64_t> g_game_main_tid{0};
+void frame_game_main_thread() {
+#if defined(__ANDROID__)
+    g_game_main_tid.store(int64_t(gettid()), std::memory_order_relaxed);
+    place(1);
+#endif
+}
+
 void frame_thread_tick(int role) {
     Role& r = g_roles[role & 1];
     g_role_tid[role & 1].store(uint64_t(current_thread_id()), std::memory_order_relaxed);
 #if defined(__ANDROID__)
-    if (r.ticks % 60 == 0) place(role);
+    if (r.ticks % 60 == 0) {
+        place(role);
+        // The game main thread places itself when it ticks; otherwise the presenting thread does it for it.
+        if (role == 0 && !g_role_tid[1].load(std::memory_order_relaxed))
+            if (int64_t t = g_game_main_tid.load(std::memory_order_relaxed)) place(1, pid_t(t));
+    }
     int cpu = sched_getcpu();
     const Cpus& c = cpus();
     if (cpu >= 0 && size_t(cpu) < c.cluster.size()) r.on[std::min(c.cluster[size_t(cpu)], 3)]++;
