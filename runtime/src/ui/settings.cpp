@@ -96,7 +96,7 @@ constexpr int kPageCount = int(sizeof(kPages) / sizeof(kPages[0]));
 
 int g_page = 0;
 constexpr int kOnlinePage = 5;
-std::atomic<bool> g_show_online{false};  // the game asked for local play with the setting off (hle_ldn.cpp)
+std::atomic<bool> g_show_online{false};  // the game asked for local play with the setting off (services/ldn.rs)
 float g_scale = 1;
 ImFont* g_title_font = nullptr;  // settings_draw's title font (the section headings)
 
@@ -485,7 +485,7 @@ bool button(const char* text, float width = 0) {
 #if NX_TOUCH_SETTINGS
 // Settings > Controls > Edit layout (#42): the screen in small, with the on-screen buttons where they are drawn. A
 // finger drags a button, and the group it belongs to (the face buttons and the d-pad move as a whole), to where it
-// should be; input.touch_layout keeps the offsets (touch_layout.cpp). Reset puts every button back.
+// should be; input.touch_layout keeps the offsets (input/). Reset puts every button back.
 bool g_touch_edit = false;
 
 void touch_layout_editor() {
@@ -1031,7 +1031,7 @@ void page_online() {
         });
     }
     section("online.section.local");
-    const bool busy = ldn_enabled();  // held until the session ends (hle_ldn.cpp): no switch to touch
+    const bool busy = ldn_enabled();  // held until the session ends (services/ldn.rs): no switch to touch
     row("online.enabled", tr(busy ? "online.enabled.busy" : PER_DEVICE("online.enabled.desc")), [&](float w) {
         if (busy) ImGui::TextDisabled("%s", tr("common.on"));
         else toggle("online.enabled", false, w);
@@ -1304,7 +1304,7 @@ void page_video() {
     row("video.async_shaders", "video.async_shaders.desc", [&](float w) { toggle("video.async_shaders", false, w); });
 #endif
 #if defined(__ANDROID__)
-    // Read live (thermal.cpp): no restart.
+    // Read live (platform/thermal.rs): no restart.
     row("video.thermal", "video.thermal.desc", [&](float w) {
         combo("video.thermal", "balanced",
               {{"performance", tr("video.thermal.performance")}, {"balanced", tr("video.thermal.balanced")},
@@ -1312,7 +1312,7 @@ void page_video() {
               w);
     });
     row("video.root_clocks", "video.root_clocks.desc", [&](float w) { toggle("video.root_clocks", false, w); });
-    // Read when Vulkan is loaded (platform_android.cpp load_vulkan): a restart (issue #47).
+    // Read when Vulkan is loaded (platform_android_wrapper.cpp load_vulkan): a restart (issue #47).
     row("video.gpu_driver", "video.gpu_driver.desc", [&](float w) {
         combo("video.gpu_driver", "auto",
               {{"auto", tr("common.auto")}, {"turnip", tr("video.gpu_driver.turnip")},

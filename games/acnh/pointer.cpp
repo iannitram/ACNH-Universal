@@ -1,6 +1,6 @@
 // Clicking with the mouse (the touch screen) in ACNH's UI. Two UI systems answer it:
 //  - guiTouchManager (main+31c3b50): the game's own touch support, buttons registered in a touch tree (the software
-//    keyboard, confirmation windows). runtime/src/hle_hid.cpp feeds it touches as the console does; one hook here
+//    keyboard, confirmation windows). input/ feeds it touches as the console does; one hook here
 //    reaches the window buttons the game leaves out of reach.
 //  - the focus managers of the layout framework (main+3c48c60): every list with a cursor (dialogue choices, menus).
 //    They know no touch; a click on one of their items moves the cursor there and presses A, as a player would, and
@@ -20,7 +20,7 @@
 
 namespace nx {
 
-bool touch_held(int32_t& x, int32_t& y);  // hle_hid.cpp
+bool touch_held(int32_t& x, int32_t& y);  // input/
 
 using acnh::CanvasCursor;
 using acnh::DesignEdit;

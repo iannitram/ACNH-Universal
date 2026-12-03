@@ -1,4 +1,4 @@
-// Drawn touch controls: the per-game button layout (touch_layout.cpp).
+// Drawn touch controls: the per-game button layout (input/).
 #pragma once
 
 #include <cstddef>
@@ -27,7 +27,7 @@ struct TouchButton {
     uint64_t button;
 };
 // Not a pad button: the right stick's place in a drawn layout (touch_buttons). A finger that lands on it drives the
-// right stick (platform_android_input.cpp) from where it went down, r being how far a full push goes.
+// right stick (platform_android_input_wrapper.cpp) from where it went down, r being how far a full push goes.
 constexpr uint64_t kTouchRightStick = 1ull << 62;
 // The game's layout (count 0: the game handles touch its own way) for a screen of that shape (width / height).
 const TouchButton* touch_buttons(size_t& count, float aspect = 16.0f / 9.0f);

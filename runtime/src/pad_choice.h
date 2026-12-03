@@ -1,4 +1,4 @@
-// Which controller drives player 1 on Windows, where one does (platform_sdl.cpp). No SDL calls here:
+// Which controller drives player 1 on Windows, where one does (platform_sdl_wrapper.cpp). No SDL calls here:
 // tests/pad_choice_test.cpp.
 #pragma once
 #include <algorithm>

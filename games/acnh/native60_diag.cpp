@@ -1,6 +1,6 @@
 // Temporary diagnostics for docs/NATIVE60.md (NX_NATIVE60_TRACE): what moves the player.
 //   <root>/scan1: candidate Vector3f near the camera target (heap scan); <root>/scan2: those that changed since;
-//   <root>/watchnow + "<address>" in <root>/watchaddr: writes "<address>" to watch.txt and raises SIGTRAP (watch.py).
+//   <root>/watchnow + "<address>" in <root>/watchaddr: writes "<address>" to watch.txt and raises SIGTRAP.
 #include <cmath>
 #include <csignal>
 #include <cstdio>

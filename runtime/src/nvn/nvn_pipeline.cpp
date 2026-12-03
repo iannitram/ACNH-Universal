@@ -472,8 +472,8 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
     // On by default on Android, macOS and Windows (NX_DYNAMIC_UBO=0/1 overrides; RTX 4060 Ti, island: the replay
     // 15.5 -> 13.0 ms a frame, the sets per submit 4,560 -> 295). On the Mac every frame once came out black
     // and the GPU hung a few thousand frames in (2026-10-01), with MoltenVK's Metal argument buffers on; with them off
-    // (platform_mac.cpp) the island, menus, day and night drew right over ~40,000 frames (2026-10-26), and the sets
-    // made per submit fell from ~27,000 to ~1,100 in a heavy island scene (replay -1 ms a frame).
+    // (platform_mac_wrapper.cpp) the island, menus, day and night drew right over ~40,000 frames (2026-10-26),
+    // and the sets made per submit fell from ~27,000 to ~1,100 in a heavy island scene (replay -1 ms a frame).
     static const uint32_t max_dynamic = [] {
         const char* e = std::getenv("NX_DYNAMIC_UBO");
 #if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)

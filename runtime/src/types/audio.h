@@ -6,7 +6,7 @@
 
 namespace nx {
 
-// nn::audio::AudioOutBuffer: what hle_audio.cpp keeps in it (the game only passes it to them)
+// nn::audio::AudioOutBuffer: what audio.rs keeps in it (the game only passes it to them)
 struct AudioOutBuffer {
     const int16_t* data;
     uint64_t capacity;
