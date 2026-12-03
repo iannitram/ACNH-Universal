@@ -829,6 +829,56 @@ mod tests {
     }
 
     #[test]
+    fn a_finger_touch_lands_in_the_1280x720_frame() {
+        let _g = TEST_LOCK.lock_or_recover();
+        extern "C" fn uw_150() -> f32 {
+            1.5
+        }
+        let host = AcnhInputHost {
+            frame: Some(test_frame),
+            game_id: Some(test_game_id),
+            uw_factor: Some(uw_150),
+            ..Default::default()
+        };
+        // SAFETY: test-only: the host table lives on this test's stack and outlives every call that reads it.
+        unsafe { acnh_input_set_host(&host as *const AcnhInputHost) };
+        acnh_input_set_picture_box(0.0, 0.0, 1.0, 1.0);
+        acnh_input_fingers_clear();
+        let mut frame = 400u64;
+        let mut sample = || {
+            frame += 1;
+            TEST_FRAME.store(frame, Ordering::Relaxed);
+            let (mut x, mut y) = (0i32, 0i32);
+            // SAFETY: test-only: live locals.
+            let held = unsafe { acnh_input_touch_held(&mut x, &mut y) };
+            (held, x, y)
+        };
+
+        // Three quarters across an ultrawide picture is 1120 of the 16:9 UI's 1280, not 960 of the whole picture.
+        assert!(acnh_input_finger_down(0.75, 0.5));
+        assert_eq!(sample(), (true, 1120, 360));
+        acnh_input_finger_up();
+        assert!(!sample().0);
+
+        // A bar beside the 16:9 UI keeps its negative place in the 1280x720 frame, as a mouse touch does.
+        assert!(acnh_input_finger_down(0.0, 0.5));
+        assert_eq!(sample(), (true, -320, 360));
+        acnh_input_finger_up();
+        assert!(!sample().0);
+
+        // Beside the picture there is no touch at all, so it does not block the game's screen for the next finger.
+        acnh_input_set_picture_box(0.1, 0.1, 0.8, 0.8);
+        assert!(!acnh_input_finger_down(0.05, 0.5));
+        assert!(!sample().0);
+        assert!(acnh_input_finger_down(0.5, 0.5));
+        assert_eq!(sample(), (true, 640, 360));
+        acnh_input_finger_up();
+        assert!(!sample().0);
+        acnh_input_fingers_clear();
+        install_test_host();
+    }
+
+    #[test]
     fn keyboard_typing_state_transitions() {
         let _g = TEST_LOCK.lock_or_recover();
         install_test_host();

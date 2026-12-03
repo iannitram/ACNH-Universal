@@ -569,12 +569,14 @@ pub extern "C" fn acnh_input_set_mouse_touch(down: bool, u: f32, v: f32) {
     }
 }
 
-/// Where (u, v) across the window falls on the game's 1280x720 touch screen; false outside the picture.
+/// Where (u, v) across the window falls on the game's 1280x720 touch screen; false outside the picture. As the mouse,
+/// a point on an ultrawide picture's bar is outside the 16:9 UI but still in the 1280x720 frame (`to_touch`).
 fn touch_point(ti: &TouchInputState, u: f32, v: f32) -> (bool, i32, i32) {
     let x = (u - ti.box_rect[0]) / ti.box_rect[2];
     let y = (v - ti.box_rect[1]) / ti.box_rect[3];
-    let px = (x * 1280.0).clamp(0.0, 1279.0) as i32;
-    let py = (y * 720.0).clamp(0.0, 719.0) as i32;
+    let k = host_uw_factor();
+    let px = to_touch(x, 1280.0, k.max(1.0));
+    let py = to_touch(y, 720.0, if k > 0.0 { (1.0 / k).max(1.0) } else { 1.0 });
     ((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y), px, py)
 }
 
