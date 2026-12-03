@@ -1,6 +1,6 @@
-// ACNH's drawn touch controls (runtime/src/touch_layout.cpp): the right stick on by default only where it is clear of
-// the buttons and of the stick's half, buttons and saved layouts as without it; and where
-// a touch on no control goes. Exit 0 when all pass.
+// ACNH's drawn touch controls (crates/runtime/src/input/, through runtime/src/touch_layout_wrapper.cpp; upstream's
+// runtime/src/touch_layout.cpp): the right stick on by default only where it is clear of the buttons and of the
+// stick's half, buttons and saved layouts as without it; and where a touch on no control goes. Exit 0 when all pass.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,31 +10,25 @@
 #include <string>
 #include <vector>
 
-#include <nx/game.h>
+#include <acnh_runtime.h>
 
 #include "config.h"
 #include "touch_layout.h"
 
-// What touch_layout.cpp reads: the game's id and the settings (config.cpp's, without the file).
+// What the touch controls read: the settings, which are the Rust runtime's (config_wrapper.cpp's forwarding,
+// without the file), and the input group's host, not set here (the game's id is then "acnh").
 namespace nx {
-namespace game {
-const Info kInfo = {"acnh", "Animal Crossing: New Horizons", 0, "", ""};
-}
+void input_ensure_host() {}
 
-static std::map<std::string, std::string> g_config;
 std::string config_get(const std::string& key, const std::string& fallback) {
-    auto it = g_config.find(key);
-    return it == g_config.end() ? fallback : it->second;
+    std::string out;
+    acnh_config_get(
+        key.c_str(), fallback.c_str(),
+        [](const char* data, size_t len, void* ctx) { static_cast<std::string*>(ctx)->assign(data ? data : "", len); },
+        &out);
+    return out;
 }
-int config_get_int(const std::string& key, int fallback) {
-    auto it = g_config.find(key);
-    return it == g_config.end() ? fallback : std::atoi(it->second.c_str());
-}
-bool config_get_bool(const std::string& key, bool fallback) {
-    auto it = g_config.find(key);
-    return it == g_config.end() || it->second.empty() ? fallback : it->second == "1" || it->second == "true";
-}
-void config_set(const std::string& key, const std::string& value) { g_config[key] = value; }
+void config_set(const std::string& key, const std::string& value) { acnh_config_set(key.c_str(), value.c_str()); }
 }  // namespace nx
 
 using namespace nx::plat;
@@ -55,7 +49,7 @@ static const TouchButton* right_stick(const TouchButton* b, size_t n) {
 }
 
 static void set(const char* key, const char* value) { nx::config_set(key, value); }
-static void unset(const char* key) { nx::g_config.erase(key); }
+static void unset(const char* key) { acnh_config_remove(key); }
 
 // What the buttons alone answer at (x, y): touch_hit as it was before the right stick.
 static uint64_t button_hit(float x, float y, float aspect) {
@@ -84,6 +78,7 @@ static void check_hits(float aspect, bool left_half) {
 }
 
 int main() {
+    nx::config_get("", "");  // the settings loaded (none here) before the first is set
     const float a = 16.0f / 9.0f;
     const float aspects[] = {1.1f, 4.0f / 3.0f, 16.0f / 10.0f, a, 2.0f, 20.0f / 9.0f, 21.0f / 9.0f};
 

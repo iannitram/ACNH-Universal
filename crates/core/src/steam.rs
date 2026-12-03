@@ -5,7 +5,7 @@
 
 use crate::artwork::{self, Art};
 use crate::error::{Error, Result};
-use crate::platform::Vars;
+use crate::platform::{AppDirs, Vars};
 use crate::vdf;
 use crate::vdf::Value;
 use std::path::{Path, PathBuf};
@@ -429,6 +429,47 @@ pub fn write_shortcut(
     Ok(written)
 }
 
+/// Add the launcher to Steam, the part the app and the command line share: find the Steam
+/// user folder (`userdata_roots`), refuse while Steam runs, write the icon into the data
+/// folder (Steam reads it after an AppImage mount has been removed, so it cannot live there),
+/// build the shortcut for `exe` (or `appimage` when set) and write it with its artwork
+/// (`write_shortcut`). The artwork is the game folder's own icon when `game_folder` has one,
+/// else the project's. Returns the shortcuts files written. The checks run in this order: the
+/// user folder, the launcher executable, Steam running.
+pub fn add_launcher(
+    vars: &Vars,
+    dirs: &AppDirs,
+    exe: &Path,
+    appimage: Option<&Path>,
+    name: &str,
+    game_folder: Option<&Path>,
+    steam_running: &dyn Fn() -> bool,
+) -> Result<Vec<PathBuf>> {
+    let no_user = || Error::Steam("No Steam user folder found".into());
+    let userdata = userdata_roots(vars)
+        .into_iter()
+        .find(|path| path.is_dir())
+        .ok_or_else(no_user)?;
+    if !appimage.unwrap_or(exe).is_file() {
+        return Err(Error::Steam("the launcher executable is missing".into()));
+    }
+    if steam_running() {
+        return Err(Error::Steam(CLOSE_STEAM.into()));
+    }
+    let images = artwork::build(game_folder)?;
+    std::fs::create_dir_all(&dirs.data)?;
+    let icon = dirs.data.join("steam-icon.png");
+    if let Some((_, bytes)) = images.iter().find(|(art, _)| *art == Art::Icon) {
+        crate::platform::atomic_write(&icon, bytes)?;
+    }
+    let shortcut = launcher_shortcut(exe, appimage, name, &icon);
+    let written = write_shortcut(&userdata, &shortcut, &images, steam_running)?;
+    if written.is_empty() {
+        return Err(no_user());
+    }
+    Ok(written)
+}
+
 #[cfg(test)]
 mod launcher_tests {
     use super::*;
@@ -557,5 +598,78 @@ mod launcher_tests {
             shortcut.app_id(),
             shortcut_app_id(&shortcut.quoted_exe(), "ACNH")
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod add_launcher_tests {
+    use super::*;
+
+    struct Setup {
+        _root: tempfile::TempDir,
+        vars: Vars,
+        dirs: AppDirs,
+        exe: PathBuf,
+    }
+
+    fn setup(with_steam_user: bool) -> Setup {
+        let root = tempfile::tempdir().unwrap();
+        let vars = Vars {
+            home: root.path().join("home"),
+            data: root.path().join("data"),
+            config: root.path().join("config"),
+        };
+        if with_steam_user {
+            std::fs::create_dir_all(vars.home.join(".local/share/Steam/userdata/1001")).unwrap();
+        }
+        let exe = root.path().join("acnh-app");
+        std::fs::write(&exe, b"x").unwrap();
+        let dirs = AppDirs::new(&vars);
+        Setup {
+            _root: root,
+            vars,
+            dirs,
+            exe,
+        }
+    }
+
+    fn add(s: &Setup, running: bool, exe: &Path) -> Result<Vec<PathBuf>> {
+        add_launcher(&s.vars, &s.dirs, exe, None, "ACNH", None, &|| running)
+    }
+
+    #[test]
+    fn writes_the_icon_and_the_shortcut_for_the_steam_user() {
+        let s = setup(true);
+        let written = add(&s, false, &s.exe).unwrap();
+        assert_eq!(written.len(), 1);
+        assert!(written[0].ends_with("1001/config/shortcuts.vdf"));
+        let doc = vdf::read(&std::fs::read(&written[0]).unwrap()).unwrap();
+        assert_eq!(doc.len(), 1);
+        assert!(s.dirs.data.join("steam-icon.png").is_file());
+    }
+
+    #[test]
+    fn no_steam_user_folder_is_an_error() {
+        let s = setup(false);
+        let error = add(&s, false, &s.exe).unwrap_err();
+        assert_eq!(error, Error::Steam("No Steam user folder found".into()));
+    }
+
+    #[test]
+    fn a_missing_launcher_executable_is_an_error() {
+        let s = setup(true);
+        let error = add(&s, false, &s.dirs.data.join("nope")).unwrap_err();
+        assert_eq!(
+            error,
+            Error::Steam("the launcher executable is missing".into())
+        );
+    }
+
+    #[test]
+    fn a_running_steam_writes_nothing() {
+        let s = setup(true);
+        let error = add(&s, true, &s.exe).unwrap_err();
+        assert_eq!(error, Error::Steam(CLOSE_STEAM.into()));
+        assert!(!s.dirs.data.join("steam-icon.png").exists());
     }
 }

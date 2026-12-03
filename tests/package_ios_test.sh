@@ -416,6 +416,26 @@ say "a write into the staging folder or ios.old during clean-up does not fail th
 # 3d2. The package is staged outside the out folder (#362); a leftover stage from a killed run is cleared, not refused.
 # shellcheck source=tools/package_common.sh
 . "$root/tools/package_common.sh"
+
+# 3d2a. pkg_realpath resolves a symlink the way os.path.realpath did, and a path that does not exist yet keeps its
+# existing part resolved (the out folder may not exist when it is resolved).
+rp_real=$work/realpath/actual
+mkdir -p "$rp_real/sub"
+ln -s "$rp_real" "$work/realpath/link"
+[ "$(pkg_realpath "$work/realpath/link/sub")" = "$(pkg_realpath "$rp_real")/sub" ] \
+    || die "pkg_realpath did not resolve a symlink: $(pkg_realpath "$work/realpath/link/sub")"
+[ "$(pkg_realpath "$work/realpath/link/new/file")" = "$(pkg_realpath "$rp_real")/new/file" ] \
+    || die "pkg_realpath did not resolve the existing part of a path that does not exist yet: $(pkg_realpath "$work/realpath/link/new/file")"
+say "pkg_realpath resolves a symlink and the existing part of a path that does not exist yet"
+
+# 3d2b. The manifest summary (<count> <bytes>) reads the compact JSON acnh_core::appgame::Manifest writes.
+manifest_fixture=$work/manifest-fixture.json
+printf '%s\n' '{"version":1,"build_id":"0123456789ABCDEF0123456789ABCDEF","nx_game_abi":"0123456789ab","files":[{"path":"analysis/made-up.bin","size":12,"sha256":"00"},{"path":"aoc/1/made-up.dat","size":34,"sha256":"11"},{"path":"romfs.pak","size":5,"sha256":"22"}]}' \
+    > "$manifest_fixture"
+[ "$(pkg_manifest_count "$manifest_fixture")" = "3 51" ] \
+    || die "the manifest summary is not <count> <bytes>: $(pkg_manifest_count "$manifest_fixture")"
+say "the manifest summary counts the files and sums their sizes"
+
 stage_root=$work/stage-root
 mkdir -p "$stage_root"
 zip_bin=$work/zip-where-bin

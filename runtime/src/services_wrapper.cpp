@@ -39,9 +39,11 @@
 #include "language.h"
 #include "nextendo.h"
 #include "nfp_host.h"
+#include "online_diag.h"
 #include "platform.h"
 #include "save_storage.h"
 #include "users.h"
+#include "ui/i18n.h"
 
 namespace nx {
 
@@ -56,11 +58,20 @@ uint64_t scratch(CPU& c, size_t size);
 }  // namespace nvn
 namespace ui {
 void ui_open_online();
+void ui_notice(const std::string& text, float seconds);  // ui/ui.h (which needs Vulkan's headers)
 }  // namespace ui
+void ssl_report();  // hle_ssl.cpp
 uint64_t texture_at_memory(uint64_t addr);
 void textures_written(uint64_t addr, uint64_t size);  // nvn_objects.cpp: uint64_t, not size_t (they differ on macOS)
 
 namespace {
+
+// A string from Rust (acnh_* calls that hand one back through a callback) into the std::string at ctx.
+void string_out(const char* data, size_t len, void* ctx) {
+    auto* out = static_cast<std::string*>(ctx);
+    if (data && len > 0) out->assign(data, len);
+    else out->clear();
+}
 
 // ---- Host Event & Service Registry ----------------------------------------------------------------------------------
 
@@ -198,11 +209,11 @@ bool host_get_transfer_mem(uint32_t handle, uint64_t* addr, uint64_t* size) {
 
 uint32_t host_event_create(bool signaled) {
     auto st = std::make_shared<EventState>();
-    st->signaled = signaled;
+    st->signaled.store(signaled);
     return register_event(std::move(st));
 }
 void host_event_signal(uint32_t id, bool signaled) {
-    if (auto st = find_event(id)) st->signaled = signaled;
+    if (auto st = find_event(id)) st->signaled.store(signaled);
 }
 void host_notify_all() { notify_all(); }
 void host_attach_system_event(void* cpu, uint64_t guest_ev, uint32_t ev_id) {
@@ -308,15 +319,18 @@ uint32_t host_hostnet_local_ip() { return hostnet_local_ip(); }
 
 void host_ldn_start() { link_host_start(); }
 void host_ldn_stop() { link_stop(); }
-int32_t host_ldn_scan(uint8_t* out, int32_t max, const uint8_t* filter) { return link_scan(out, max, filter); }
+// The Rust LDN group holds NetworkInfo and NodeInfo as their bytes (types/ldn.h's layouts, the console's).
+int32_t host_ldn_scan(uint8_t* out, int32_t max, const uint8_t* filter) {
+    return link_scan(reinterpret_cast<ldn::NetworkInfo*>(out), max, filter);
+}
 int32_t host_ldn_join(const uint8_t* bssid, const uint8_t* me, uint8_t* out_info) {
-    uint8_t node[0x40]{};
-    if (me) std::memcpy(node, me, sizeof node);
-    return link_join(bssid, node, out_info);
+    ldn::NodeInfo node{};
+    if (me) std::memcpy(&node, me, sizeof node);
+    return link_join(bssid, &node, reinterpret_cast<ldn::NetworkInfo*>(out_info));
 }
 uint32_t host_ldn_local_addr() { return local_address(); }
 size_t host_ldn_island_name(const uint8_t* info, char* out, size_t cap) {
-    return host_copy_str(ldn_island_name(info), out, cap);
+    return host_copy_str(ldn_island_name(*reinterpret_cast<const ldn::NetworkInfo*>(info)), out, cap);
 }
 void host_vsock_reset() { vsock_reset(); }
 
@@ -669,8 +683,8 @@ std::shared_ptr<Service> am_library_applet(uint32_t applet_id, uint32_t /*mode*/
                 out.resize(n);
             }
             st->out.push_back(make_storage(std::move(out)));
-            st->out_ready->signaled = true;
-            st->done->signaled = true;
+            st->out_ready->signaled.store(true);
+            st->done->signaled.store(true);
             return 0u;
         };
         s.cmds[20] = [](IpcCtx&) { return 0u; };
@@ -686,7 +700,7 @@ std::shared_ptr<Service> am_library_applet(uint32_t applet_id, uint32_t /*mode*/
             if (st->out.empty()) return 0x2A80u;
             c.push_object(st->out.front());
             st->out.pop_front();
-            if (st->out.empty()) st->out_ready->signaled = false;
+            if (st->out.empty()) st->out_ready->signaled.store(false);
             return 0u;
         };
         s.cmds[102] = [](IpcCtx&) { return 0u; };
@@ -738,7 +752,7 @@ ServiceRegistrar reg_applet_oe("appletOE", [] {
                         sc.cmds[0] = [](IpcCtx&) { return 0u; };
                         sc.cmds[9] = [](IpcCtx& c) {
                             auto e = std::make_shared<EventState>();
-                            e->signaled = true;
+                            e->signaled.store(true);
                             c.out_copy.push_back(event_handle_from_state(std::move(e)));
                             return 0u;
                         };
@@ -1121,6 +1135,34 @@ void hle_net_gethostbyname(CPU& c) {
     if (hostnet_active()) return hostnet_GetHostByName(c);
     c.x[0] = 0;
 }
+// A code the game shows for online play, not for Local Play (hostnet_error_is_online). The console opens its error
+// screen with it; here the game's call returns at once, so without a message an attempt that failed just ends. The
+// Online page explains the code (online_last_error); the log says how far the connection got.
+void online_error(const std::string& code) {
+    if (code.empty() || !acnh_net_is_any_internet_request_accepted()) return;
+    if (!hostnet_error_is_online()) return log("local play: the game shows error %s", code.c_str());
+    acnh_net_set_online_error(code.c_str());
+    static const char* const kWhat[] = {"not one explained here", "the server refused the login",
+                                        "no direct connection to the other player"};
+    log("online: the game shows error %s: %s", code.c_str(), kWhat[int(online_problem(code))]);
+#ifdef _WIN32
+    // Sign-in and matchmaking are outgoing, so they work all the same. No path in the log: it holds the user's name.
+    if (online_problem(code) == OnlineProblem::Peer)
+        log("online: on Windows, its firewall may also drop the other player's packets (a declined or hidden prompt, or "
+            "a block rule for this program's path): Windows Security > Firewall > Allow an app");
+#endif
+    ssl_report();
+    hostnet_report();
+    ui::ui_notice(ui::trf("online.error.notice", code), 2.5f);
+}
+
+// The online code an nn::err::ShowError* call carries (crates/runtime/src/services/net.rs), "" for none.
+std::string show_error_code(const char* name, uint64_t code, const uint32_t* variant) {
+    std::string out;
+    acnh_net_show_error_code(name, code, variant, string_out, &out);
+    return out;
+}
+
 void hle_err_show(CPU& c) {
     const uint64_t code = c.x[0];
     if (code <= 0xffffffffull && (code & 0x1ff) == 115) {
@@ -1129,12 +1171,16 @@ void hle_err_show(CPU& c) {
         return;
     }
     if (std::strstr(hle_current_name(), "ErrorResultVariant") && code > 0xffffffffull) {
-        log("nn::err::%s variant %08x %08x %08x %08x (lr %s)", hle_current_name(), ld<uint32_t>(code),
-            ld<uint32_t>(code + 4), ld<uint32_t>(code + 8), ld<uint32_t>(code + 12), describe(c.x[30]).c_str());
+        const uint32_t words[4] = {ld<uint32_t>(code), ld<uint32_t>(code + 4), ld<uint32_t>(code + 8),
+                                   ld<uint32_t>(code + 12)};
+        log("nn::err::%s variant %08x %08x %08x %08x (lr %s)", hle_current_name(), words[0], words[1], words[2],
+            words[3], describe(c.x[30]).c_str());
+        online_error(show_error_code(hle_current_name(), code, words));
         return;
     }
     log("nn::err::%s(%#llx)%s", hle_current_name(), (unsigned long long)code,
         nextendo::is_nextendo() ? (nextendo::signed_in() ? " [Nextendo signed in]" : " [Nextendo not signed in]") : "");
+    online_error(show_error_code(hle_current_name(), code, nullptr));
 }
 
 NX_HLE("_ZN2nn4nifm10InitializeEv", hle_ok);
@@ -1186,7 +1232,7 @@ void hle_friends_empty(CPU& c) { if (c.x[0]) st<int32_t>(c.x[0], 0); c.x[0] = 0;
 void hle_friends_reg_key(CPU& c) { if (c.x[0]) std::memset(reinterpret_cast<void*>(c.x[0]), 0, 0x40); c.x[0] = 0; }
 void hle_friends_async_ev(CPU& c) {
     auto e = std::make_shared<EventState>();
-    e->signaled = true;
+    e->signaled.store(true);
     attach_os_system_event(c, c.x[1], std::move(e));
     c.x[0] = 0;
 }
@@ -1370,7 +1416,11 @@ NX_HLE("_ZN2nn3hid6system6detail19GetMcuVersionForNfcEPNS1_20McuVersionDataForNf
 // ldn
 void hle_ldn_disabled(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_disabled(); }
 void hle_ldn_init(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_initialize(); }
-void hle_ldn_fini(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_finalize(); }
+void hle_ldn_fini(CPU& c) {
+    ensure_host();
+    if (acnh_ldn_enabled()) hostnet_local_play_ended();  // before the session ends: the game shows its error after this
+    c.x[0] = acnh_ldn_finalize();
+}
 void hle_ldn_state(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_get_state(); }
 void hle_ldn_attach(CPU& c) {
     ensure_host();
@@ -1397,7 +1447,8 @@ void hle_ldn_set_adv(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_set_advertise_da
 void hle_ldn_set_policy(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_set_station_accept_policy(uint32_t(c.x[0])); }
 void hle_ldn_scan(CPU& c) {
     int found = c.x[0] && c.x[3]
-                    ? link_scan(reinterpret_cast<uint8_t*>(c.x[0]), int(c.x[2]), reinterpret_cast<const uint8_t*>(c.x[3]))
+                    ? link_scan(reinterpret_cast<ldn::NetworkInfo*>(c.x[0]), int(c.x[2]),
+                                reinterpret_cast<const uint8_t*>(c.x[3]))
                     : 0;
     if (c.x[1]) st<int32_t>(c.x[1], found);
     c.x[0] = 0;
@@ -1412,13 +1463,17 @@ void hle_ldn_net_info(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_get_network_inf
 void hle_ldn_net_cfg(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_get_network_config(reinterpret_cast<uint8_t*>(c.x[0])); }
 void hle_ldn_sec_param(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_get_security_parameter(reinterpret_cast<uint8_t*>(c.x[0])); }
 void hle_ldn_ipv4(CPU& c) {
-    if (c.x[0]) st<uint32_t>(c.x[0], acnh_ldn_own_ip());
+    const uint32_t ip = acnh_ldn_own_ip();
+    acnh_ldn_note_given_ip(ip);  // ldn_is_own / ldn_is_broadcast after the host's address changes
+    if (c.x[0]) st<uint32_t>(c.x[0], ip);
     if (c.x[1]) st<uint32_t>(c.x[1], 0xFFFFFF00u);
     c.x[0] = 0;
 }
 void hle_ldn_bcast(CPU& c) {
     uint32_t ip = uint32_t(c.x[0]), mask = uint32_t(c.x[1]);
-    c.x[0] = (ip & mask) | ~mask;
+    const uint32_t b = (ip & mask) | ~mask;
+    acnh_ldn_note_given_broadcast(b);
+    c.x[0] = b;
 }
 void hle_ldn_disc_reason(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_get_disconnect_reason(); }
 
@@ -1688,13 +1743,23 @@ std::string ldn_visited_island() {
 bool ldn_enabled() { return acnh_ldn_enabled(); }
 bool ldn_net_up() { return acnh_ldn_net_up(); }
 uint32_t ldn_own_ip() { return acnh_ldn_own_ip(); }
+bool ldn_is_broadcast(uint32_t ip) { return acnh_ldn_is_broadcast(ip); }
+bool ldn_is_own(uint32_t ip) { return acnh_ldn_is_own(ip); }
+
+std::string online_last_error() {
+    std::string out;
+    acnh_net_online_last_error(string_out, &out);
+    return out;
+}
 uint32_t ldn_broadcast_ip() { return acnh_ldn_broadcast_ip(); }
-bool ldn_info_valid(uint8_t* info) { return acnh_ldn_info_valid(info); }
-bool ldn_link_info(uint8_t* out) { return acnh_ldn_link_info(out); }
-int ldn_link_add_node(const uint8_t* station, uint32_t own_ip) { return acnh_ldn_link_add_node(station, own_ip); }
+bool ldn_info_valid(ldn::NetworkInfo& info) { return acnh_ldn_info_valid(reinterpret_cast<uint8_t*>(&info)); }
+bool ldn_link_info(ldn::NetworkInfo* out) { return acnh_ldn_link_info(reinterpret_cast<uint8_t*>(out)); }
+int ldn_link_add_node(const ldn::NodeInfo& station, uint32_t own_ip) {
+    return acnh_ldn_link_add_node(reinterpret_cast<const uint8_t*>(&station), own_ip);
+}
 void ldn_link_remove_node(int n) { acnh_ldn_link_remove_node(n); }
 int ldn_peer_ips(uint32_t* out) { return acnh_ldn_peer_ips(out); }
-void ldn_link_set_info(const uint8_t* info) { acnh_ldn_link_set_info(info); }
+void ldn_link_set_info(const ldn::NetworkInfo& info) { acnh_ldn_link_set_info(reinterpret_cast<const uint8_t*>(&info)); }
 void ldn_link_lost() { acnh_ldn_link_lost(); }
 
 }  // namespace nx

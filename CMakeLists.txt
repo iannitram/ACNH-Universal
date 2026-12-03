@@ -182,15 +182,8 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(mod_import_test tests/mod_import_test.cpp)
     target_link_libraries(mod_import_test PRIVATE nx_mod_manager)
     add_test(NAME mod_import COMMAND mod_import_test)
-    find_package(Python3 COMPONENTS Interpreter QUIET)
-    if(Python3_Interpreter_FOUND)  # recomplauncher.json against the programs, settings and saves it names
-        add_test(NAME recomplauncher COMMAND "${Python3_EXECUTABLE}" -I
-                 "${CMAKE_SOURCE_DIR}/tests/recomplauncher_test.py" "${CMAKE_SOURCE_DIR}")
-    endif()
-    # Needs the game's RomFS: run by hand, nookkit_test <data root>/extract/romfs.
-    add_executable(nookkit_test tests/nookkit_test.cpp runtime/src/nookkit.cpp)
-    target_include_directories(nookkit_test PRIVATE runtime/src runtime/include)
-    target_link_libraries(nookkit_test PRIVATE libzstd_static)
+    # Not run: upstream's recomplauncher_test reads launcher/files.cpp, which we ported to Rust and deleted (#496, 34c20dd).
+    # Not built: upstream's nookkit_test needs the game's RomFS and the player configure's zstd (below the return()).
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
@@ -203,7 +196,7 @@ if(NX_TESTS AND NOT ANDROID)
     # Android's driver import (Java without Android's classes), where there is a JDK.
     find_program(NX_JAVAC javac)
     find_program(NX_JAVA java)
-    if(NX_JAVAC AND NX_JAVA)
+    if(NX_JAVAC AND NX_JAVA AND NOT WIN32)  # Android's rename replaces a file; Java's on Windows refuses to (renameTo)
         set(_driver_classes "${CMAKE_BINARY_DIR}/driver_file_classes")
         file(MAKE_DIRECTORY "${_driver_classes}")
         add_test(NAME driver_file_build COMMAND "${NX_JAVAC}" -encoding UTF-8 -nowarn -d "${_driver_classes}"
@@ -261,6 +254,11 @@ if(NX_TESTS AND NOT ANDROID)
         target_compile_options(touch_input_test PRIVATE -UNDEBUG)
         target_link_libraries(touch_input_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
         add_test(NAME touch_input COMMAND touch_input_test)
+        # ACNH's drawn touch controls and the right stick (crates/runtime/src/input/, through touch_layout_wrapper.cpp)
+        add_executable(touch_layout_test tests/touch_layout_test.cpp runtime/src/touch_layout_wrapper.cpp)
+        target_include_directories(touch_layout_test PRIVATE runtime/include runtime/src "${NX_RUNTIME_INCLUDE}")
+        target_link_libraries(touch_layout_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
+        add_test(NAME touch_layout COMMAND touch_layout_test)
     endif()
     add_executable(ldn_net_test tests/ldn_net_test.cpp)
     target_include_directories(ldn_net_test PRIVATE runtime/src)
@@ -441,6 +439,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/kernel_wrapper.cpp
     runtime/src/services_wrapper.cpp
     runtime/src/input_wrapper.cpp
+    runtime/src/touch_layout_wrapper.cpp
     runtime/src/hle_hostnet.cpp
     runtime/src/hle_vsock.cpp
     runtime/src/ldn_link.cpp

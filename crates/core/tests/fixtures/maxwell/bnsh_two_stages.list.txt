@@ -1,0 +1,8 @@
+BNSH bnsh_two_stages.fixture @ 0x0 (0x13e0 bytes)
+  version 3.5.1, api 4 (4 = NVN) v1, code type 1, compiler 0x1a2b3c, 1 variations
+  code pool 0x1c0..0x5c0 (0x400 bytes, property 0x0); _RLT at 0x70: 0 sections, 0 pointers
+  2 distinct code blocks, 0x400 bytes, back to back from the pool start to 0x5c0 (inside the pool); 2 distinct control sections, 0 inside the pool
+  1 variations, 1 with code, stages: 1 vertex, 1 pixel; code 0x400 bytes, 2 distinct code blocks, 2 distinct by content
+  layout check: all stages OK
+bnsh_two_stages.fixture/v00000/vertex	vertex	code 0x1c0+0x200	ctrl 0x5c0+0x710	77b2602fbd71b286
+bnsh_two_stages.fixture/v00000/pixel	pixel	code 0x3c0+0x200	ctrl 0xcd0+0x710	b8f805d725af4c78

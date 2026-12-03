@@ -45,6 +45,7 @@ struct Shared {
 pub struct HubHost {
     shared: Arc<Shared>,
     address: SocketAddr,
+    addresses: Vec<SocketAddr>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -57,6 +58,37 @@ pub fn local_home_address() -> Option<IpAddr> {
     (is_home_network(ip) && !ip.is_loopback()).then_some(ip)
 }
 
+/// This device's address on the owner's tailnet, if it has one: the local address of the route to
+/// the tailnet's own service address (nothing is sent). Accepted only when it is in the tailnet's
+/// 100.64.0.0/10 range and differs from the home-network address.
+pub fn local_tailnet_address() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket
+        .connect((Ipv4Addr::new(100, 100, 100, 100), 9))
+        .ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    let IpAddr::V4(addr) = ip else {
+        return None;
+    };
+    let octets = addr.octets();
+    let in_range = octets[0] == 100 && octets[1] & 0xc0 == 0x40;
+    (in_range && Some(ip) != local_home_address()).then_some(ip)
+}
+
+/// The addresses a hub should listen on: the home-network ones among `lan` and `tailnet`, LAN
+/// first, with duplicates removed. Loopback, unspecified and public addresses are dropped.
+pub fn pick_listen_addresses(lan: Option<IpAddr>, tailnet: Option<IpAddr>) -> Vec<IpAddr> {
+    let usable =
+        |addr: &IpAddr| is_home_network(*addr) && !addr.is_loopback() && !addr.is_unspecified();
+    let mut addresses = Vec::new();
+    for addr in lan.into_iter().chain(tailnet) {
+        if usable(&addr) && !addresses.contains(&addr) {
+            addresses.push(addr);
+        }
+    }
+    addresses
+}
+
 fn new_session(shared: &Shared) -> Option<PairingSession> {
     let code = generate_code().ok()?;
     let session = PairingSession::new(&code).ok()?;
@@ -67,24 +99,38 @@ fn new_session(shared: &Shared) -> Option<PairingSession> {
 }
 
 impl HubHost {
-    /// Starts serving on `listener`, which must be bound to a home-network address.
-    pub fn start(dirs: AppDirs, listener: TcpListener, config: HostConfig) -> Result<HubHost> {
-        let address = listener.local_addr()?;
-        check_home(address.ip())?;
+    /// Starts serving on `listeners`, each bound to a home-network address.
+    pub fn start(
+        dirs: AppDirs,
+        listeners: Vec<TcpListener>,
+        config: HostConfig,
+    ) -> Result<HubHost> {
+        if listeners.is_empty() {
+            return Err(hub_error("a hub needs at least one listener"));
+        }
+        let mut addresses = Vec::with_capacity(listeners.len());
+        for listener in &listeners {
+            let address = listener.local_addr()?;
+            check_home(address.ip())?;
+            listener.set_nonblocking(true)?;
+            addresses.push(address);
+        }
+        let address = addresses[0];
         if config.prepared.is_some() && config.role == crate::recipe::Hub::Mac {
             return Err(hub_error(
                 "prepared data requires the Strix Halo or desktop hub",
             ));
         }
-        listener.set_nonblocking(true)?;
         let announcement = if config.announce {
             let hostname = format!("{}.local.", config.name);
+            // mDNS multicast stays on the LAN; a tailnet listener is only named in the TXT.
             Some(announce(
                 &config.name,
                 &hostname,
                 config.role,
                 &[address.ip()],
                 address.port(),
+                addresses.get(1).copied(),
             )?)
         } else {
             None
@@ -116,55 +162,67 @@ impl HubHost {
                             }
                         }
                     }
-                    let stream = match listener.accept() {
-                        Ok((stream, _)) => stream,
-                        Err(_) => {
-                            std::thread::sleep(Duration::from_millis(50));
+                    let mut idle = true;
+                    for listener in &listeners {
+                        let stream = match listener.accept() {
+                            Ok((stream, _)) => stream,
+                            Err(_) => continue,
+                        };
+                        idle = false;
+                        // A stream accepted from a non-blocking listener may start non-blocking.
+                        if stream.set_nonblocking(false).is_err() {
                             continue;
                         }
-                    };
-                    // A stream accepted from a non-blocking listener may start non-blocking.
-                    if stream.set_nonblocking(false).is_err() {
-                        continue;
-                    }
-                    if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                        active.fetch_sub(1, Ordering::SeqCst);
-                        continue;
-                    }
-                    let (dirs, config, worker, active, pairing) =
-                        (&dirs, &config, &worker, &active, pairing.as_ref());
-                    scope.spawn(move || {
-                        if let Ok(mut transport) = TcpTransport::from_stream(stream) {
-                            let result = serve_request(
-                                &mut transport,
-                                dirs,
-                                &config.builds,
-                                config.prepared.as_deref(),
-                                crate::recipe::serves(config.role),
-                                pairing,
-                            );
-                            if let Ok(mut status) = worker.status.lock() {
-                                match result {
-                                    Ok(()) => status.served += 1,
-                                    Err(error) => status.last_error = Some(error.code().to_owned()),
+                        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            continue;
+                        }
+                        let (dirs, config, worker, active, pairing) =
+                            (&dirs, &config, &worker, &active, pairing.as_ref());
+                        scope.spawn(move || {
+                            if let Ok(mut transport) = TcpTransport::from_stream(stream) {
+                                let result = serve_request(
+                                    &mut transport,
+                                    dirs,
+                                    &config.builds,
+                                    config.prepared.as_deref(),
+                                    crate::recipe::serves(config.role),
+                                    pairing,
+                                );
+                                if let Ok(mut status) = worker.status.lock() {
+                                    match result {
+                                        Ok(()) => status.served += 1,
+                                        Err(error) => {
+                                            status.last_error = Some(error.code().to_owned())
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        active.fetch_sub(1, Ordering::SeqCst);
-                    });
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                    if idle {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                 }
             });
         });
         Ok(HubHost {
             shared,
             address,
+            addresses,
             thread: Some(thread),
         })
     }
 
-    /// The address the hub listens on.
+    /// The first (LAN) address the hub listens on.
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Every address the hub listens on, LAN first.
+    pub fn addresses(&self) -> Vec<SocketAddr> {
+        self.addresses.clone()
     }
 
     /// The code and counts to show the owner.
@@ -192,5 +250,68 @@ impl HubHost {
 impl Drop for HubHost {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn lan_only() {
+        assert_eq!(
+            pick_listen_addresses(Some(ip("192.168.1.20")), None),
+            [ip("192.168.1.20")]
+        );
+    }
+
+    #[test]
+    fn lan_and_tailnet_keep_the_lan_first() {
+        assert_eq!(
+            pick_listen_addresses(Some(ip("192.168.1.20")), Some(ip("100.101.102.103"))),
+            [ip("192.168.1.20"), ip("100.101.102.103")]
+        );
+    }
+
+    #[test]
+    fn tailnet_only() {
+        assert_eq!(
+            pick_listen_addresses(None, Some(ip("100.101.102.103"))),
+            [ip("100.101.102.103")]
+        );
+    }
+
+    #[test]
+    fn public_addresses_are_refused() {
+        assert!(pick_listen_addresses(Some(ip("8.8.8.8")), None).is_empty());
+        assert!(pick_listen_addresses(None, Some(ip("2001:4860::1"))).is_empty());
+        assert!(
+            pick_listen_addresses(Some(ip("192.168.1.20")), Some(ip("8.8.8.8")))
+                == [ip("192.168.1.20")]
+        );
+    }
+
+    #[test]
+    fn loopback_and_unspecified_are_refused() {
+        for address in ["127.0.0.1", "::1", "0.0.0.0", "::"] {
+            let address = ip(address);
+            assert!(pick_listen_addresses(Some(address), None).is_empty());
+            assert!(pick_listen_addresses(None, Some(address)).is_empty());
+        }
+    }
+
+    #[test]
+    fn duplicates_are_removed() {
+        let lan = ip("192.168.1.20");
+        assert_eq!(pick_listen_addresses(Some(lan), Some(lan)), [lan]);
+        let tailnet = ip("100.101.102.103");
+        assert_eq!(
+            pick_listen_addresses(Some(lan), Some(tailnet)),
+            [lan, tailnet]
+        );
     }
 }

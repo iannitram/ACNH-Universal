@@ -134,6 +134,44 @@ fn pchtxt_offsets_count_the_nso_header_unless_shifted() {
 }
 
 #[test]
+fn shipped_speedfix_headers_do_not_change_the_patch() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../prepare/recomp/acnh");
+    let header_prefixes = [
+        "// ACNH 60 FPS + SpeedFix, tmouh's",
+        "// Source: https://github.com/tmouh/acnh-60fps",
+        "// Licensed CC BY-NC 4.0",
+        "// Not for commercial use",
+    ];
+    for name in ["speedfix-3.0.2.pchtxt", "speedfix-3.0.3.pchtxt"] {
+        let path = dir.join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut removed = 0;
+        let header_free: String = text
+            .lines()
+            .filter(|line| {
+                let header = header_prefixes.iter().any(|p| line.starts_with(p));
+                if header {
+                    removed += 1;
+                }
+                !header
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            removed, 4,
+            "{name}: the licence header lines are not as expected"
+        );
+        let with_header = parse_pchtxt(&text, &path).unwrap();
+        let without_header = parse_pchtxt(&header_free, &path).unwrap();
+        assert!(!with_header.is_empty(), "{name}: parsed no words");
+        assert_eq!(
+            with_header, without_header,
+            "{name}: the header changed the patch"
+        );
+    }
+}
+
+#[test]
 fn recompile_writes_headers_code_table_and_report() {
     let dir = temp_dir("basic");
     let nso = dir.join("main.nso");

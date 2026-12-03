@@ -92,10 +92,18 @@ impl KThread {
     }
 }
 
+pub(crate) type HostObjectRelease = unsafe extern "C" fn(*mut c_void);
+
+pub(crate) struct HostObject {
+    pub(crate) ptr: usize,
+    pub(crate) release: HostObjectRelease,
+}
+
 pub(crate) struct KernelState {
     pub(crate) next_handle: u32,
     pub(crate) heap_size: u64,
     pub(crate) threads: HashMap<u32, Arc<KThread>>,
+    pub(crate) host_objects: HashMap<u32, HostObject>,
     pub(crate) sync_waiters: Vec<Arc<KThread>>,
     pub(crate) mutex_waiters: Vec<Arc<KThread>>,
     pub(crate) cv_waiters: Vec<Arc<KThread>>,
@@ -109,6 +117,7 @@ impl KernelState {
             next_handle: 0x10000,
             heap_size: 0,
             threads: HashMap::new(),
+            host_objects: HashMap::new(),
             sync_waiters: Vec::new(),
             mutex_waiters: Vec::new(),
             cv_waiters: Vec::new(),
@@ -116,6 +125,64 @@ impl KernelState {
             invalid_wait_handles: HashSet::new(),
         }
     }
+
+    pub(crate) fn alloc_handle_locked(&mut self) -> u32 {
+        let h = self.next_handle;
+        self.next_handle = self.next_handle.wrapping_add(1);
+        h
+    }
+
+    pub(crate) fn insert_host_object_locked(
+        &mut self,
+        handle: u32,
+        ptr: *mut c_void,
+        release: HostObjectRelease,
+    ) {
+        self.host_objects.insert(
+            handle,
+            HostObject {
+                ptr: ptr as usize,
+                release,
+            },
+        );
+    }
+
+    pub(crate) fn take_host_object_locked(&mut self, handle: u32) -> Option<HostObject> {
+        self.host_objects.remove(&handle)
+    }
+}
+
+pub(crate) fn add_host_object(ptr: *mut c_void) -> u32 {
+    add_host_object_with(ptr, host().host_object_release)
+}
+
+pub(crate) fn add_host_object_with(ptr: *mut c_void, release: HostObjectRelease) -> u32 {
+    let _kl = KERNEL_LOCK.lock();
+    let mut ks = kstate().lock_or_recover();
+    let h = ks.alloc_handle_locked();
+    ks.insert_host_object_locked(h, ptr, release);
+    h
+}
+
+pub(crate) fn set_host_object(handle: u32, ptr: *mut c_void) {
+    set_host_object_with(handle, ptr, host().host_object_release);
+}
+
+pub(crate) fn set_host_object_with(handle: u32, ptr: *mut c_void, release: HostObjectRelease) {
+    let _kl = KERNEL_LOCK.lock();
+    kstate()
+        .lock_or_recover()
+        .insert_host_object_locked(handle, ptr, release);
+}
+
+pub(crate) fn host_object(handle: u32) -> *mut c_void {
+    // No kernel lock: C++ holds its own lock around the box, and close_handle takes the whole
+    // HostObject out of this map before dropping the kernel lock to call the C++ deleter.
+    kstate()
+        .lock_or_recover()
+        .host_objects
+        .get(&handle)
+        .map_or(std::ptr::null_mut(), |o| o.ptr as *mut c_void)
 }
 
 pub(crate) static KSTATE: OnceLock<Mutex<KernelState>> = OnceLock::new();

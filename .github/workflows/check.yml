@@ -46,6 +46,7 @@ jobs:
       - run: bash tests/check_pins_test.sh
       - run: bash tests/adrenotools_patches_test.sh
       - run: bash tests/user_facing_name_test.sh
+      - run: bash tests/boot_gate_test.sh
 
   deny:
     name: Dependencies (cargo deny)
@@ -157,6 +158,20 @@ jobs:
         run: bash tests/package_source_test.sh
       - name: Build version comes from the workspace manifest
         run: bash tests/build_version_test.sh
+      - name: Release tag matches the workspace version
+        run: bash tests/release_tag_test.sh
+      - name: Release tag probe (tag and wiring cases not in the locked test)
+        run: bash tests/release_tag_probe_test.sh
+      - name: Upstream behind report
+        run: bash tests/upstream_behind_test.sh
+      - name: No predefined macro names as identifiers (#531)
+        # -std=gnu++20 predefines unix, linux and i386 as 1: a parameter with one of those names does not compile.
+        # String literals and // comments are skipped; __linux__ is not matched (underscores are word characters).
+        run: |
+          find runtime prepare -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.mm' -o -name '*.c' \) -print0 |
+            xargs -0 awk '{ line = $0; gsub(/"([^"\\]|\\.)*"/, "", line); sub(/\/\/.*/, "", line)
+              if (line ~ /(^|[^A-Za-z0-9_])(unix|linux|i386)([^A-Za-z0-9_]|$)/) { print FILENAME ":" FNR ": " $0; bad = 1 } }
+              END { exit bad }'
 
   boot-smoke:
     name: Boot smoke (Linux)
@@ -203,6 +218,8 @@ jobs:
           cache-bin: false
       - name: Player through cargo, then boot on a fake game library
         run: bash tools/boot_smoke.sh
+      - name: Boot gate on the fake game (the real player path)
+        run: bash tests/boot_gate_test.sh --e2e-only
 
   cpp-windows:
     name: C++ and player (Windows)
@@ -458,7 +475,7 @@ jobs:
         run: |
           out="$RUNNER_TEMP/ios-prepare"
           trap 'rm -rf "$out"' EXIT
-          ACNH_IOS_PREPARE_DIR="$out" cargo test --locked -p acnh-core --test prepare_runner ios_real -- --nocapture
+          ACNH_IOS_PREPARE_DIR="$out" cargo test --locked -p acnh-core --test prepare_runner_ios ios_real -- --nocapture
       - name: Package the Mac app (fake app, empty decoys)
         run: bash tests/package_mac_test.sh
       - name: Stage the Dropbox game folder (decoys, a write during removal)

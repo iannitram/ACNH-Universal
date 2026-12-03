@@ -750,9 +750,11 @@ static int base(const fs::path& src, const fs::path& work, const fs::path& cli, 
     CHECK(text(rldata / "user" / "device_save" / "main.dat") == "island" && text(rldata / "config.ini").find("low") != std::string::npos);
     fs::create_directories(work / "rl empty");
     CHECK(sh(q(cli) + " --out " + q(work / "rl empty") + " --progress 2> " + q(said)) == 64);  // nothing prepared there
-    CHECK(text(said) == "This game isn't prepared yet: choose your own extracted copy (a folder with exefs and romfs).\n");
+    // Windows' stderr is in text mode: its lines end in \r\n there, as the progress lines above may.
+    auto lf = [](std::string t) { return std::erase(t, '\r'), t; };
+    CHECK(lf(text(said)) == "This game isn't prepared yet: choose your own extracted copy (a folder with exefs and romfs).\n");
     CHECK(sh(q(cli) + " --frobnicate 2> " + q(said)) == 64);  // the reason is the last line
-    CHECK(text(said).ends_with("\nacnh_prepare: unknown option --frobnicate\n"));
+    CHECK(lf(text(said)).ends_with("\nacnh_prepare: unknown option --frobnicate\n"));
     // Settings changed or saves put back before the game is prepared: taken, and left as they are. Anything else: no.
     for (int k = 0; k < 3; k++) {
         const fs::path early = work / ("rl early " + std::to_string(k)) / "game";

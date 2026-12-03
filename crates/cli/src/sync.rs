@@ -90,12 +90,7 @@ fn setup(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let device = options
         .device
         .clone()
-        .or_else(|| {
-            ["HOSTNAME", "COMPUTERNAME"]
-                .iter()
-                .find_map(|name| (cx.var)(name).filter(|value| !value.is_empty()))
-        })
-        .unwrap_or_else(|| "device".to_owned());
+        .unwrap_or_else(acnh_core::machine::machine_name);
     let dirs = cx.sync.dirs()?;
     relay::setup_nextcloud(
         server,

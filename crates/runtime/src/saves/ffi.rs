@@ -147,12 +147,17 @@ pub extern "C" fn acnh_saves_looks_like_acnh_save(
     ok
 }
 
-/// Replaces the current device save with `from` (folder or `.zip`), backing up the current save first.
+/// Replaces the current device save with `from` (folder or `.zip`), backing up the current save first. `changed`
+/// (null or a bool the caller set to false): set when the save under the game changed, also on a failure.
+///
+/// # Safety
+/// `changed` is null or valid for a write.
 #[no_mangle]
-pub extern "C" fn acnh_saves_import_save(
+pub unsafe extern "C" fn acnh_saves_import_save(
     from: *const c_char,
     err_cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
     err_ctx: *mut c_void,
+    changed: *mut bool,
 ) -> bool {
     let Some(from_str) = cstr_opt_lossy(from) else {
         emit_string(err_cb, err_ctx, "invalid path");
@@ -161,7 +166,12 @@ pub extern "C" fn acnh_saves_import_save(
     let _lk = saves_lock().lock().unwrap_or_else(|e| e.into_inner());
     let root = host_data_root();
     let mut err = String::new();
-    let ok = import_locked(&root, Path::new(&from_str), &mut err);
+    let mut moved = false;
+    let ok = import_locked(&root, Path::new(&from_str), &mut err, &mut moved);
+    if moved && !changed.is_null() {
+        // SAFETY: the caller passes null or a valid pointer.
+        unsafe { *changed = true };
+    }
     if !ok {
         emit_string(err_cb, err_ctx, &err);
     }
@@ -289,12 +299,17 @@ pub extern "C" fn acnh_saves_list_backups(
     }
 }
 
-/// Restores a backup named `"<island folder>/<backup>"`, backing up the current save first.
+/// Restores a backup named `"<island folder>/<backup>"`, backing up the current save first. `changed`: as for
+/// `acnh_saves_import_save`.
+///
+/// # Safety
+/// `changed` is null or valid for a write.
 #[no_mangle]
-pub extern "C" fn acnh_saves_restore_backup(
+pub unsafe extern "C" fn acnh_saves_restore_backup(
     name: *const c_char,
     err_cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,
     err_ctx: *mut c_void,
+    changed: *mut bool,
 ) -> bool {
     let Some(name_str) = cstr_opt_lossy(name) else {
         emit_string(err_cb, err_ctx, "invalid backup name");
@@ -322,7 +337,12 @@ pub extern "C" fn acnh_saves_restore_backup(
         return false;
     }
     let mut err = String::new();
-    let ok = import_locked(&root, &p, &mut err);
+    let mut moved = false;
+    let ok = import_locked(&root, &p, &mut err, &mut moved);
+    if moved && !changed.is_null() {
+        // SAFETY: the caller passes null or a valid pointer.
+        unsafe { *changed = true };
+    }
     if !ok {
         emit_string(err_cb, err_ctx, &err);
     }

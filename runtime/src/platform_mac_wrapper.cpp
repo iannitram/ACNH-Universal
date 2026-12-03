@@ -1265,6 +1265,9 @@ int main(int argc, char** argv) {
         while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) > 0) {
             nx::ui::ui_event(e);
             switch (e.type) {
+#if !TARGET_OS_IPHONE
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+#endif
             case SDL_EVENT_QUIT:
                 nx::log("platform: quit requested (window closed / Cmd-Q)");
                 nx::olsc_backup_on_exit();
