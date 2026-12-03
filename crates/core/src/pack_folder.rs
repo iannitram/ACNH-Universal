@@ -581,12 +581,11 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-#[cfg(test)]
+/// Every test here makes symlinks, which need privileges on Windows, so the module is Unix-only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    /// Only the Unix-only symlink tests below use it.
-    #[cfg(unix)]
     fn copy(from: &Path, to: &Path) -> Result<()> {
         fs::copy(from, to)?;
         Ok(())
