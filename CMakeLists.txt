@@ -221,9 +221,6 @@ if(NX_TESTS AND NOT ANDROID)
         target_link_libraries(hostnet_test PRIVATE Threads::Threads)
     endif()
     add_test(NAME hostnet COMMAND hostnet_test)
-    add_executable(mod_import_test tests/mod_import_test.cpp)
-    target_link_libraries(mod_import_test PRIVATE nx_mod_manager)
-    add_test(NAME mod_import COMMAND mod_import_test)
     # Not run: upstream's recomplauncher_test reads the launcher's file code, which we ported to Rust and deleted (#496, 34c20dd).
     # Not built: upstream's nookkit_test needs the game's RomFS and the player configure's zstd (below the return()).
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
@@ -374,18 +371,6 @@ set(NX_IMGUI_DIR "${CMAKE_SOURCE_DIR}/private/third_party/imgui" CACHE PATH "Dea
 add_library(nx_save_storage STATIC runtime/src/save_storage.cpp runtime/src/save_profiles.cpp
     runtime/src/save_lock.cpp)
 target_include_directories(nx_save_storage PUBLIC ${CMAKE_SOURCE_DIR}/runtime/src)
-
-add_library(nx_mod_manager STATIC runtime/src/mod_manager.cpp)
-target_include_directories(nx_mod_manager PUBLIC ${CMAKE_SOURCE_DIR}/runtime/src)
-target_link_libraries(nx_mod_manager PUBLIC nx_save_storage)
-if(WIN32)
-    set(ZLIB_USE_STATIC_LIBS ON)  # vcpkg's static zlib: the launcher ships no zlib1.dll
-endif()
-find_package(ZLIB QUIET)
-if(ZLIB_FOUND)
-    target_link_libraries(nx_mod_manager PRIVATE ZLIB::ZLIB)
-    target_compile_definitions(nx_mod_manager PRIVATE NX_HAVE_ZLIB)
-endif()
 
 # What the player and lib<game>_game must agree on (the CPU context, the module tables, the runtime's calls): a game
 # library built from other headers is refused at start, asking for the game folder to be prepared again. Computed

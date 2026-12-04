@@ -25,7 +25,7 @@ for f in $files; do
 done
 
 dodo_files="$files android/AndroidManifest.xml runtime/src/brand.h runtime/src/cpu_guard.cpp
-runtime/src/mod_manager.cpp prepare/prepare.cpp prepare/prepare_cli.cpp prepare/io/inputs.cpp
+prepare/prepare.cpp prepare/prepare_cli.cpp prepare/io/inputs.cpp
 prepare/gamelib/gamelib.cpp recomplauncher.json"
 for f in $dodo_files; do
     # The same: code comments, credits and upstream URLs may name upstream's project.
