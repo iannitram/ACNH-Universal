@@ -646,7 +646,31 @@ pub fn download_game_from_relay_watched(
 #[cfg(feature = "cloud-stream")]
 mod cloud_stream;
 
+pub mod file_store;
 pub mod loopback;
+
+/// This machine's save-sync credential store, the one the launcher and the CLI share. On macOS
+/// the login lives in one `0600` file (`file_store::LOGIN_FILE` under `AppDirs::data`), with a
+/// one-time move out of the login keychain (#431); elsewhere the login keychain (Windows
+/// Credential Manager, Linux Secret Service) stays.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn system_credentials(
+    dirs: &crate::platform::AppDirs,
+) -> Box<dyn CredentialStore + Send + core::marker::Sync> {
+    #[cfg(target_os = "macos")]
+    {
+        let file = file_store::FileStore::new(dirs.data.join(file_store::LOGIN_FILE));
+        Box::new(file_store::MigratingStore::new(
+            file,
+            save_relay::creds::KeyringStore::new(),
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = dirs;
+        Box::new(save_relay::creds::KeyringStore::new())
+    }
+}
 
 #[cfg(feature = "cloud-stream")]
 pub use cloud_stream::{collect_linux_cloud_files, upload_game_to_dropbox, DropboxStreamTransport};

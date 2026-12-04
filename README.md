@@ -315,6 +315,11 @@ game, and none needs a compiler. You need two things:
    on open it from Launchpad, Spotlight or the Dock like any app (its file name is still `ACNHRecomp.app`); the
    downloaded folder can be deleted.
 
+Save sync's login is kept in `~/Library/Application Support/ACNH-Universal/save-sync-login.json`, which only your
+account can read (mode `0600`), instead of the login keychain, so updates never ask for your password again. The
+first run after updating asks once, to move an existing login out of the keychain; **Turn off save sync** deletes
+the file.
+
 #### Linux
 
 1. Extract the package: `tar -xzf ACNHRecomp-<version>-linux-x64.tar.gz`.
