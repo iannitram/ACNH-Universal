@@ -295,9 +295,11 @@ impl ScriptRunner for ProcessRunner {
         // No input. `FORCE` does not pass: it redoes work that is there.
         #[cfg(target_os = "windows")]
         let (mut command, executable) = if program.ends_with(".sh") {
-            let mut command = Command::new("bash");
+            let bash = resolve_git_bash().map_err(|msg| vec![msg])?;
+            let executable = bash.display().to_string();
+            let mut command = Command::new(&bash);
             command.arg(&program).args(&rest);
-            (command, "bash".to_owned())
+            (command, executable)
         } else {
             let mut command = Command::new(&program);
             command.args(&rest);
@@ -421,5 +423,156 @@ pub(super) fn next_line(pipe: &mut impl BufRead) -> Option<String> {
                 .to_owned(),
         ),
         _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+const GIT_BASH_NOT_FOUND: &str =
+    "Git Bash was not found (set ACNH_BASH to its bash.exe); WSL's bash cannot run the build scripts";
+
+#[cfg(target_os = "windows")]
+fn resolve_git_bash() -> std::result::Result<PathBuf, String> {
+    let acnh_bash = std::env::var_os("ACNH_BASH").map(PathBuf::from);
+    let path_entries: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    select_git_bash(
+        acnh_bash.as_deref(),
+        &path_entries,
+        program_files.as_deref(),
+        |path| path.is_file(),
+    )
+    .ok_or_else(|| GIT_BASH_NOT_FOUND.to_owned())
+}
+
+/// Returns `true` if `path` is under Windows's `System32` or `WindowsApps` directories, where
+/// WSL's `bash.exe` shim lives rather than Git Bash.
+#[cfg(any(target_os = "windows", test))]
+fn is_wsl_bash_dir(path: &Path) -> bool {
+    path.components().any(|component| {
+        let std::path::Component::Normal(part) = component else {
+            return false;
+        };
+        part.to_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case("system32") || name.eq_ignore_ascii_case("windowsapps")
+        })
+    })
+}
+
+/// Picks the first usable Git Bash `bash.exe` from `ACNH_BASH`, `git.exe` on `PATH` (trying
+/// `..\bin\bash.exe` and `..\usr\bin\bash.exe`), or `%ProgramFiles%\Git\{bin,usr\bin}\bash.exe`,
+/// skipping any path under `System32` or `WindowsApps`.
+#[cfg(any(target_os = "windows", test))]
+fn select_git_bash(
+    acnh_bash: Option<&Path>,
+    path_entries: &[PathBuf],
+    program_files: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(bash) = acnh_bash.filter(|p| !p.as_os_str().is_empty()) {
+        candidates.push(bash.to_path_buf());
+    }
+    for dir in path_entries {
+        if exists(&dir.join("git.exe")) {
+            if let Some(root) = dir.parent() {
+                candidates.push(root.join("bin").join("bash.exe"));
+                candidates.push(root.join("usr").join("bin").join("bash.exe"));
+            }
+        }
+    }
+    if let Some(pf) = program_files.filter(|p| !p.as_os_str().is_empty()) {
+        let git_dir = pf.join("Git");
+        candidates.push(git_dir.join("bin").join("bash.exe"));
+        candidates.push(git_dir.join("usr").join("bin").join("bash.exe"));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| !is_wsl_bash_dir(candidate) && exists(candidate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn has(paths: &[&Path]) -> impl Fn(&Path) -> bool {
+        let set: HashSet<PathBuf> = paths.iter().map(|p| p.to_path_buf()).collect();
+        move |path| set.contains(path)
+    }
+
+    #[test]
+    fn select_git_bash_respects_priority_and_rejects_wsl_shims() {
+        let acnh = PathBuf::from("/custom/bash.exe");
+        let wsl_sys32 = PathBuf::from("/Windows/System32/bash.exe");
+        let wsl_apps = PathBuf::from("/Users/u/AppData/Local/Microsoft/WindowsApps/bash.exe");
+        let git_cmd = PathBuf::from("/PortableGit/cmd");
+        let git_exe = git_cmd.join("git.exe");
+        let git_bin_bash = PathBuf::from("/PortableGit/bin/bash.exe");
+        let git_usr_bash = PathBuf::from("/PortableGit/usr/bin/bash.exe");
+        let pf = PathBuf::from("/Program Files");
+        let pf_bin_bash = pf.join("Git").join("bin").join("bash.exe");
+        let pf_usr_bash = pf.join("Git").join("usr").join("bin").join("bash.exe");
+
+        // 1. ACNH_BASH wins when valid.
+        assert_eq!(
+            select_git_bash(
+                Some(&acnh),
+                std::slice::from_ref(&git_cmd),
+                Some(&pf),
+                has(&[&acnh, &git_exe, &git_bin_bash, &pf_bin_bash]),
+            ),
+            Some(acnh)
+        );
+
+        // 2. System32 and WindowsApps are rejected even if passed via ACNH_BASH, falling through
+        //    to git.exe on PATH (bin\bash.exe before usr\bin\bash.exe).
+        assert_eq!(
+            select_git_bash(
+                Some(&wsl_sys32),
+                std::slice::from_ref(&git_cmd),
+                Some(&pf),
+                has(&[&wsl_sys32, &git_exe, &git_usr_bash, &pf_bin_bash]),
+            ),
+            Some(git_usr_bash.clone())
+        );
+        assert_eq!(
+            select_git_bash(
+                Some(&wsl_apps),
+                std::slice::from_ref(&git_cmd),
+                Some(&pf),
+                has(&[&wsl_apps, &git_exe, &git_bin_bash, &git_usr_bash]),
+            ),
+            Some(git_bin_bash)
+        );
+
+        // 3. Without git.exe on PATH, falls back to %ProgramFiles%\Git\{bin,usr\bin}\bash.exe.
+        assert_eq!(
+            select_git_bash(None, &[git_cmd], Some(&pf), has(&[&pf_usr_bash])),
+            Some(pf_usr_bash.clone())
+        );
+        assert_eq!(
+            select_git_bash(None, &[], Some(&pf), has(&[&pf_bin_bash, &pf_usr_bash])),
+            Some(pf_bin_bash)
+        );
+
+        // 4. Only WSL shims present -> None.
+        assert_eq!(
+            select_git_bash(
+                None,
+                &[
+                    PathBuf::from("/Windows/System32"),
+                    PathBuf::from("/Users/u/AppData/Local/Microsoft/WindowsApps"),
+                ],
+                None,
+                has(&[
+                    &wsl_sys32,
+                    &wsl_apps,
+                    &PathBuf::from("/Windows/System32/git.exe"),
+                ]),
+            ),
+            None
+        );
     }
 }
