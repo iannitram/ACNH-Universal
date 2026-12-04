@@ -2,7 +2,7 @@
 
 Newest first. One line per change of stage, release or decision that the next session needs. Upstream's history is its git log.
 
-- 2026-12-03 1.0 changes since v0.12.1 (draft for #439: the entry the 1.0 tag will carry; no tag and no release run yet; the release run refuses a tag that is not `v<workspace version>`, so the workspace version must be 1.0.0 before the tag, #415, #510). Merged PRs from 2026-12-01 to `main` at 9a9d891e (plus #714 in batch ac).
+- 2026-12-03 1.0 changes since v0.12.1 (draft for #439: the entry the 1.0 tag will carry; no tag and no release run yet; the release run refuses a tag that is not `v<workspace version>`, so the workspace version must be 1.0.0 before the tag, #415, #510). Merged PRs from 2026-12-01 to `main` at aff8c73c.
   - **Behaviour changes to know about:**
     - Every `acnh-universal` command takes only its own flags. A flag that belongs to another command (for example `hub --game` or `dev --pair`) is an error naming the command and the flag, and the CLI exits with code 2, where before it could be taken silently (#607).
     - Desktop sign-in (the browser coming back to the launcher or CLI on 127.0.0.1) accepts a request head up to 8 KB, as the old CLI did. A larger one gets a clean `431 Request Header Fields Too Large` and the sign-in keeps waiting, instead of the success page followed by a reset (#627, on the one shared listener from #606).
@@ -38,7 +38,7 @@ Newest first. One line per change of stage, release or decision that the next se
     - The Mac's close button quits with the final push; the SpeedFix with no frame rate set runs at 60 (#549).
     - The Mac app signs with the ACNH Universal Signing certificate when present (ad hoc otherwise), with a first-open note (#550).
     - The Mac keeps the save-sync login in a file only your Mac account can read instead of the keychain, so updates stop asking for the keychain password; the first open after the update asks once more (#707).
-    - iPad, including iPad mini, starts at 1080p and iPhone at 720p, both at 30 fps (#714, landing with batch ac).
+    - iPad, including iPad mini, starts at 1080p and iPhone at 720p, both at 30 fps (#714).
   - **Android:**
     - The download refuses another ABI first, removes dropped files and restarts cleanly (#513).
     - The build keeps one signing key outside the checkout and builds libvpx, with a preflight (#514). It builds libadrenotools (the Adreno graphics-driver loader) with two fixes: its linker hack no longer runs at every app launch, where it could crash Android 17 internal builds (#475; no device run yet).
