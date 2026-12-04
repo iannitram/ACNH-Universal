@@ -32,12 +32,11 @@
 
 #include <nx/runtime.h>
 
+#include <acnh_runtime.h>  // acnh_aes128_ctr_xor (crates/runtime/src/aes_ctr.rs): AES-128-CTR, big-endian counter
+
 #include "platform.h"
 #include "save_storage.h"
 #include "saves.h"
-
-// crates/runtime/src/aes_ctr.rs: AES-128 in CTR mode, big-endian 128-bit counter, as before.
-extern "C" void acnh_aes128_ctr_xor(const uint8_t* key, const uint8_t* iv, uint8_t* data, size_t len);
 
 #if defined(_WIN32)
 #include <windows.h>

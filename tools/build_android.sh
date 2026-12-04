@@ -279,6 +279,7 @@ tools/bundle_mods.sh "$OUT/assets"
 # and the Rust crates linked into lib<game>.so with the runtime library: the list (crate, version, licence) and each
 # crate's own licence texts (acnh-universal dev rust-licenses: offline, no local paths; it fails rather than ship
 # without them).
+mkdir -p "$OUT/assets/licenses"
 cp third_party/save-relay/LICENSE "$OUT/assets/licenses/LICENSE-save-relay.txt"
 cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev rust-licenses "$OUT/assets/licenses" || { echo "the Rust crates' licence notices were not made"; exit 1; }
 # libvpx (BSD 3-clause) and its patent grant, when it is linked in

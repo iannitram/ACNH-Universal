@@ -46,7 +46,6 @@
 #include "platform.h"
 #include "save_storage.h"
 #include "users.h"
-#include "ui/i18n.h"
 
 namespace nx {
 
@@ -61,19 +60,11 @@ uint64_t scratch(CPU& c, size_t size);
 }  // namespace nvn
 namespace ui {
 void ui_open_online();
-void ui_notice(const std::string& text, float seconds);  // ui/ui.h (which needs Vulkan's headers)
 }  // namespace ui
 uint64_t texture_at_memory(uint64_t addr);
 void textures_written(uint64_t addr, uint64_t size);  // nvn_objects.cpp: uint64_t, not size_t (they differ on macOS)
 
 namespace {
-
-// A string from Rust (acnh_* calls that hand one back through a callback) into the std::string at ctx.
-void string_out(const char* data, size_t len, void* ctx) {
-    auto* out = static_cast<std::string*>(ctx);
-    if (data && len > 0) out->assign(data, len);
-    else out->clear();
-}
 
 // ---- Host Event & Service Registry ----------------------------------------------------------------------------------
 

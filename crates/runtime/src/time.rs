@@ -1,7 +1,7 @@
 //! Island clock, `nn::time` HLE helpers, and `time:u`/`time:a`/`time:s` shared-memory/IPC helpers,
 //! ported from `runtime/src/game_clock.cpp`, `runtime/src/hle_time.cpp`, and `runtime/src/svc_time.cpp`.
 //!
-//! `runtime/src/time_wrapper.cpp` provides the thin C++ host callbacks (online state, monotonic
+//! `runtime/src/time_wrapper.cpp` provides the thin C++ host callbacks (monotonic
 //! clock, steady ticks, host localtime/mktime) and registers the `NX_HLE` / `ServiceRegistrar`
 //! entries against the guest CPU/IPC dispatchers.
 

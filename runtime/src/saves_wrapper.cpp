@@ -214,7 +214,7 @@ std::shared_ptr<Service> manager_for_application() {
     auto s = std::make_shared<Service>("IManagerForApplication");
     s->cmds[0] = [](IpcCtx&) { return 0u; };
     s->cmds[1] = [](IpcCtx& c) {
-        c.push<uint64_t>(0);
+        c.push<uint64_t>(0x1234ABCD5678EF90ull);  // the offline placeholder id, as before online play left (#720)
         return 0u;
     };
     s->cmds[2] = [](IpcCtx& c) {
