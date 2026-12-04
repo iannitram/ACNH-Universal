@@ -282,13 +282,37 @@ impl ScriptRunner for ProcessRunner {
     }
 
     fn run(&mut self, _stage: Stage, args: &[String]) -> std::result::Result<(), Vec<String>> {
-        let Some((program, rest)) = args.split_first() else {
+        let Some((first, rest)) = args.split_first() else {
             return Err(vec!["no command".to_owned()]);
         };
+        // A `.sh` is not a program Windows can start, and `env` is a Unix tool: there the
+        // script runs under bash with the assignments as its environment.
+        #[cfg(target_os = "windows")]
+        let (program, rest, envs) = windows_script_command(first, rest);
+        #[cfg(not(target_os = "windows"))]
+        let (program, rest, envs): (&str, &[String], Vec<(String, String)>) =
+            (first.as_str(), rest, Vec::new());
         // No input. `FORCE` does not pass: it redoes work that is there.
-        let mut command = Command::new(program);
+        #[cfg(target_os = "windows")]
+        let (mut command, executable) = if program.ends_with(".sh") {
+            let mut command = Command::new("bash");
+            command.arg(&program).args(&rest);
+            (command, "bash".to_owned())
+        } else {
+            let mut command = Command::new(&program);
+            command.args(&rest);
+            (command, program.clone())
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (mut command, executable) = {
+            let mut command = Command::new(program);
+            command.args(rest);
+            (command, program.to_owned())
+        };
+        for (name, value) in envs {
+            command.env(name, value);
+        }
         command
-            .args(rest)
             .current_dir(&self.root)
             .env_remove("FORCE")
             .stdin(Stdio::null())
@@ -299,7 +323,7 @@ impl ScriptRunner for ProcessRunner {
         }
         let mut child = command
             .spawn()
-            .map_err(|e| vec![format!("cannot run {program}: {e}")])?;
+            .map_err(|e| vec![format!("cannot run {executable}: {e}")])?;
         // Standard error is read on its own thread, so a command that fills it never blocks.
         let stderr = child.stderr.take().map(|pipe| {
             let mut pipe = BufReader::new(pipe);
@@ -355,6 +379,35 @@ impl ScriptRunner for ProcessRunner {
     fn set_root(&mut self, root: &Path) {
         self.root = root.to_owned();
     }
+}
+
+/// On Windows, `env NAME=value tools/x.sh args` becomes the script and its arguments with
+/// `NAME` in the environment, so `run` can start the `.sh` through bash.
+#[cfg(target_os = "windows")]
+fn windows_script_command(
+    program: &str,
+    rest: &[String],
+) -> (String, Vec<String>, Vec<(String, String)>) {
+    let mut envs = Vec::new();
+    let mut rest = rest;
+    let mut program = program.to_owned();
+    if program == "env" {
+        while let Some((first, tail)) = rest.split_first() {
+            let Some((name, value)) = first.split_once('=') else {
+                break;
+            };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                break;
+            }
+            envs.push((name.to_owned(), value.to_owned()));
+            rest = tail;
+        }
+        if let Some((next, tail)) = rest.split_first() {
+            program = next.clone();
+            rest = tail;
+        }
+    }
+    (program, rest.to_vec(), envs)
 }
 
 /// The next line of `pipe` without its line end, bytes that are not UTF-8 replaced; `None`

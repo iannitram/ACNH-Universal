@@ -50,6 +50,8 @@ pub struct Fake {
     pub fail_at: Option<Stage>,
     /// Fails the script `tools/bundle_mods.sh` (the network is down), whatever the stage.
     pub fail_bundle: bool,
+    /// The warnings the stages raised (`bundle_mods_optional` reports a failed bundle here).
+    pub warnings: Vec<String>,
     pub root: Option<PathBuf>,
     /// The programs `probe` finds (and what they print); the others are not there.
     pub tools: Vec<(&'static str, &'static str)>,
@@ -136,6 +138,10 @@ impl ScriptRunner for Fake {
 
     fn set_root(&mut self, root: &Path) {
         self.root = Some(root.to_owned());
+    }
+
+    fn warn(&mut self, message: &str) {
+        self.warnings.push(message.to_owned());
     }
 
     fn tools(&mut self, _req: &Request) -> Result<(), Error> {

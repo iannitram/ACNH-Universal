@@ -359,6 +359,14 @@ fn default_resolution(target_os: &str) -> Option<&'static str> {
     is_computer(target_os).then_some("1080")
 }
 
+/// The default `video.fullscreen`: a computer opens borderless fullscreen (#710), while phones and
+/// the iPad still open in a window, as before. An explicit `video.fullscreen` or `NX_FULLSCREEN`
+/// wins. The window and the event loop read this same value.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) const DEFAULT_FULLSCREEN: &str = "0";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const DEFAULT_FULLSCREEN: &str = "1";
+
 fn same(v: &str, _: &str) -> String {
     v.to_string()
 }
@@ -456,7 +464,7 @@ const MAPPINGS: &[Mapping] = &[
     Mapping {
         key: "video.fullscreen",
         env: "NX_FULLSCREEN",
-        map: on_off,
+        map: on_or_zero,
         restart: false,
     },
     Mapping {
@@ -1039,6 +1047,13 @@ pub fn config_apply() {
                     default_resolution(std::env::consts::OS)
                         .unwrap_or("")
                         .to_string()
+                } else if m.key == "video.fullscreen"
+                    && value.is_empty()
+                    && is_computer(std::env::consts::OS)
+                {
+                    // A computer with no video.fullscreen opens borderless fullscreen (#710),
+                    // unless config.ini or the environment chose a window.
+                    DEFAULT_FULLSCREEN.to_string()
                 } else {
                     value
                 }
@@ -1673,6 +1688,37 @@ video.frame_rate = 60
         assert!(std::env::var_os("NX_SPEEDFIX").is_none());
         assert!(std::env::var_os("NX_PRESENT_INTERVAL").is_none());
         assert_eq!(std::env::var("NX_RENDER_HEIGHT").unwrap(), "1080");
+    }
+
+    #[test]
+    fn computer_with_no_config_opens_borderless_fullscreen() {
+        let _g = TestGuard::new("fullscreen_default");
+        config_load();
+        config_apply();
+
+        if !is_computer(std::env::consts::OS) {
+            // Phones and the iPad keep their window, as before.
+            assert_eq!(DEFAULT_FULLSCREEN, "0");
+            return;
+        }
+        assert_eq!(DEFAULT_FULLSCREEN, "1");
+        assert_eq!(config_get("video.fullscreen", DEFAULT_FULLSCREEN), "1");
+        assert_eq!(std::env::var("NX_FULLSCREEN").unwrap(), "1");
+        assert!(config_is_env_from_config("NX_FULLSCREEN"));
+    }
+
+    #[test]
+    fn explicit_fullscreen_off_still_opens_a_window() {
+        let _g = TestGuard::new("fullscreen_off");
+        config_load();
+        config_set("video.fullscreen", "0");
+        config_apply();
+
+        // The explicit 0 reaches the window as NX_FULLSCREEN=0, so it is not mistaken for the
+        // computer default.
+        assert_eq!(config_get("video.fullscreen", DEFAULT_FULLSCREEN), "0");
+        assert_eq!(std::env::var("NX_FULLSCREEN").unwrap(), "0");
+        assert!(config_is_env_from_config("NX_FULLSCREEN"));
     }
 
     #[test]

@@ -1122,9 +1122,9 @@ void page_video() {
     section("video.section.screen");
 #if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)  // a phone's or tablet's game is always the whole screen
     row("video.display", nullptr, [&](float w) {
-        combo("video.fullscreen", "0", {{"0", tr("video.display.windowed")}, {"1", tr("video.display.fullscreen")}}, w);
+        combo("video.fullscreen", plat::kDefaultFullscreen, {{"0", tr("video.display.windowed")}, {"1", tr("video.display.fullscreen")}}, w);
     });
-    if (config_get("video.fullscreen", "0") != "1")
+    if (config_get("video.fullscreen", plat::kDefaultFullscreen) != "1")
         row("video.window_size", nullptr, [&](float w) {
             combo("video.window", "auto",
                   {{"auto", tr("common.auto")}, {"1280x720", "1280 × 720"}, {"1600x900", "1600 × 900"},

@@ -86,7 +86,12 @@ pub(crate) fn build(options: &BuildOptions) -> Result<i32> {
     // The bare player becomes a self-contained one in the install folder (on the Mac, the
     // one contained app, already in Dropbox), as the launcher's own build does.
     let launcher = prepare::read_settings(&dirs.config.join("launcher.ini"))?;
-    if let Some(player) = prepare::finish_local_build(&dirs, &vars.home, &launcher, target, &out)? {
+    let (player, warnings) =
+        prepare::finish_local_build(&dirs, &vars.home, &launcher, target, &out)?;
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+    if let Some(player) = player {
         println!("assembled {}", player.display());
     }
     prepare::save_game_folder(&dirs, &request.game.root)?;

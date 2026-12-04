@@ -192,7 +192,11 @@ impl BuildActions {
                     target.key()
                 )));
             }
-            prepare::finish_local_build(&self.dirs, home, launcher, target, &out)?;
+            let (_player, warnings) =
+                prepare::finish_local_build(&self.dirs, home, launcher, target, &out)?;
+            for warning in warnings {
+                report(warning);
+            }
             // The hub keeps the build for the devices that pull: a failure to publish is
             // told, not hidden, but the build itself is made.
             if let Err(error) = self.publish(target, game) {
