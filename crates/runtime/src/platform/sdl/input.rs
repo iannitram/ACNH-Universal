@@ -563,6 +563,74 @@ mod tests {
     }
 
     #[test]
+    fn auto_layout_agrees_with_the_glyph_layout() {
+        let cases = [
+            ("xbox360", GAMEPAD_TYPE_XBOX360, 0x045e),
+            ("xboxone", GAMEPAD_TYPE_XBOXONE, 0x045e),
+            ("ps4", GAMEPAD_TYPE_PS4, 0x054c),
+            ("ps5", GAMEPAD_TYPE_PS5, 0x054c),
+            ("standard", 1, 0),
+            ("switchpro", 7, 0x057e),
+            ("joyconleft", 8, 0x057e),
+            ("standard", 1, 0x057e),
+        ];
+        for (name, id, vendor) in cases {
+            let confirm = bottom_confirm(true, false, nintendo_pad_by(name, vendor));
+            assert_eq!(
+                confirm,
+                kind_of_type(name, id, vendor) != "switch",
+                "{name} ({id:#x}, {vendor:#06x})"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_bottom_and_east_by_pad() {
+        // Xbox 360: the bottom button confirms and the east one cancels.
+        assert_eq!(
+            pad_buttons(
+                |b| b == GamepadButton::South,
+                0,
+                0,
+                bottom_confirm(true, false, false),
+                false
+            ),
+            K_A
+        );
+        assert_eq!(
+            pad_buttons(
+                |b| b == GamepadButton::East,
+                0,
+                0,
+                bottom_confirm(true, false, false),
+                false
+            ),
+            K_B
+        );
+        // Switch Pro keeps its positional mapping: south is B, east is A.
+        assert_eq!(
+            pad_buttons(
+                |b| b == GamepadButton::South,
+                0,
+                0,
+                bottom_confirm(true, false, true),
+                false
+            ),
+            K_B
+        );
+        assert_eq!(
+            pad_buttons(
+                |b| b == GamepadButton::East,
+                0,
+                0,
+                bottom_confirm(true, false, true),
+                false
+            ),
+            K_A
+        );
+    }
+
+    #[test]
     fn guide_is_a_settings_chord_only_when_enabled() {
         assert_eq!(
             pad_buttons(|b| b == GamepadButton::Guide, 0, 0, false, true),
