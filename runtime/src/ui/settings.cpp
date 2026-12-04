@@ -1184,7 +1184,7 @@ void page_video() {
         ImGui::Dummy(ImVec2(0, 4 * g_scale));
     }
     row("video.mode", nullptr, [&](float w) {
-        const std::string mode_default = plat::default_video_mode();  // Android: by device class (#670)
+        const std::string mode_default = plat::default_video_mode();  // Android and iOS: by device class (#670, #693)
         combo("video.mode", mode_default.c_str(),
               {{"docked", console("video.render.docked")}, {"handheld", tr("video.render.handheld")}}, w);
     });
