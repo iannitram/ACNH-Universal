@@ -244,6 +244,7 @@ pub(crate) fn ipc_msg_capacity(size: u64) -> u64 {
 }
 
 pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u64) -> u32 {
+    let mut trace = ipc_trace::request_start();
     let _il = IPC_LOCK.lock();
     let cap = ipc_msg_capacity(size);
     if cap < IPC_MIN_MSG_AREA {
@@ -260,6 +261,9 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         };
         (sess.service, sess.domain, Arc::clone(&sess.dom))
     };
+    if let Some(t) = trace.as_mut() {
+        t.set_service(&service_name_str(sess_service));
+    }
 
     // The request words are copied in, and every reply word goes out through `st_word`: no `&mut [u32]` over guest memory lives across the C++ dispatch.
     // SAFETY: `buf` is guest memory of at least `cap` (at least IPC_MIN_MSG_AREA) bytes, mapped for the life of the process.
@@ -286,6 +290,9 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
 
     if hdr.msg_type >= 16 {
         let cmd = hdr.msg_type - 16;
+        if let Some(t) = trace.as_mut() {
+            t.set_cmd(cmd);
+        }
         let in_ptr = (buf + (hdr.data_start * 4) as u64) as *const u8;
         let in_size = (hdr.ndata as usize) * 4;
         if (host().get_trace)() {
@@ -435,6 +442,10 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
     let magic = unsafe { ld_u32(raw) };
     // SAFETY: guest addresses come from the recompiled code; the guest address space is one identity-mapped region that stays mapped for the life of the process, and the access is atomic or unaligned-safe.
     let cmd = unsafe { ld_u32(raw + 8) };
+    if let Some(t) = trace.as_mut() {
+        t.set_service(&service_name_str(target));
+        t.set_cmd(cmd);
+    }
     let in_ptr = (raw + 16) as *const u8;
     let in_size = if hdr.ndata * 4 > 32 {
         (hdr.ndata * 4 - 32) as usize

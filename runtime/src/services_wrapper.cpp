@@ -599,6 +599,11 @@ std::shared_ptr<Service> parental_control() {
     return make_svc("IParentalControlService", [](Service& s) {
         s.cmds[1403] = [](IpcCtx& c) { c.push<uint8_t>(0); return 0u; };
         s.cmds[1001] = [](IpcCtx&) { return 0u; };
+        // IsFreeCommunicationAvailable (4.0.0+, #726): Success and no payload while no free-communication
+        // restriction applies, which is always the case here. ACNH polls this every frame; a real handler
+        // keeps the call off the stub path, which takes a process-global lock and builds an allocation for
+        // every call even when it only logs every 10,000th.
+        s.cmds[1018] = [](IpcCtx&) { return 0u; };
     });
 }
 void mount_pctl(Service& s) {

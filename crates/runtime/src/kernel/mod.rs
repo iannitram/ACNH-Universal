@@ -387,6 +387,9 @@ pub use svc::*;
 mod ipc;
 #[allow(unused_imports)]
 pub use ipc::*;
+mod ipc_trace;
+#[allow(unused_imports)]
+pub use ipc_trace::*;
 mod diag;
 #[allow(unused_imports)]
 pub use diag::*;
