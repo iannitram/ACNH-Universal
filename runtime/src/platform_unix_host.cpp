@@ -136,7 +136,7 @@ uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: serv
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
 #if TARGET_OS_IPHONE
-// video.mode as started before config.ini: config.txt's NX_HANDHELD, or the device class's (#693).
+// video.mode as started before config.ini: NX_HANDHELD from the launch environment, or the device class's (#693).
 static bool g_started_handheld = false;
 #endif
 std::string default_video_mode() {
