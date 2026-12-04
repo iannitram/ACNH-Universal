@@ -41,7 +41,6 @@ extern "C" {
     fn acnh_platform_host_report_mode() -> bool;
     fn acnh_platform_host_load_game() -> bool;
     fn acnh_platform_host_start_memory_guard();
-    fn acnh_platform_host_game_thread();
     fn acnh_platform_host_dump_guest();
     fn acnh_platform_host_log_recent_files();
     fn acnh_platform_host_watch_value(addr: u64) -> u64;
@@ -50,6 +49,14 @@ extern "C" {
     fn acnh_platform_host_log(line: *const c_char);
     // `<stdio.h>`: flushing every open stream at the end of the crash report.
     fn fflush(stream: *mut c_void) -> i32;
+}
+
+/// cbindgen:ignore
+#[allow(unused_doc_comments)]
+extern "C-unwind" {
+    // `C-unwind`: a C++ exception the host's `game_thread` does not catch must reach the
+    // unhandled-exception filter, which writes the CRASH report (issue #696).
+    fn acnh_platform_host_game_thread();
 }
 
 thread_local! {
@@ -316,13 +323,8 @@ fn game_thread() {
 }
 
 extern "C-unwind" fn run_game(_arg: *mut c_void) {
-    // A panic on the game thread ends the process, as a fatal does: it cannot unwind out of here.
-    if !guarded("game_thread", false, || {
-        game_thread();
-        true
-    }) {
-        windows::acnh_platform_exit_process(1);
-    }
+    // Not guarded: an escaping foreign exception or panic unwinds out of here to the OS.
+    game_thread();
     // SAFETY: after `nx::boot` returns the process ends from this thread, as the C++ lambda did.
     windows::acnh_platform_exit_process(0);
 }
@@ -332,6 +334,7 @@ extern "C-unwind" fn run_game(_arg: *mut c_void) {
 /// cbindgen:ignore
 #[no_mangle]
 pub extern "C" fn main() -> c_int {
+    // Stays guarded: #692's NX_HOST_GUARD_CATCH design catches panics at the entry points.
     guarded("main", 1, player_main)
 }
 

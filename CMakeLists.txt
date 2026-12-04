@@ -89,10 +89,26 @@ if(MSVC)
     # /EHs, not /EHsc: the player catches C++ exceptions (nx::LongJmp), and clang-cl has them off. The "c" would let the
     # compiler assume an extern "C" function never throws, so it may drop the catch around a call such as
     # acnh_loader_call, which throws the guest's longjmp (issue #682; tests/eh_extern_c_test.cpp).
-    # CMake's own default CMAKE_CXX_FLAGS holds /EHsc for MSVC and clang-cl, and a later /EHs does not cancel it:
-    # it is replaced here (every target below, the player and the tests, takes the flags from this directory).
-    string(REPLACE "/EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    # CMake's own default flags hold /EHsc (and clang-cl spells it -EHsc) for MSVC and clang-cl, and a later /EHs does
+    # not cancel it: it is replaced here, in the base flags and every configuration's (every target below, the player
+    # and the tests, takes the flags from this directory).
+    string(REGEX REPLACE "[-/]EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+        string(REGEX REPLACE "[-/]EHsc" "/EHs" CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+    endforeach()
     add_compile_options(/EHs)
+    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        foreach(flags
+                CMAKE_CXX_FLAGS
+                CMAKE_CXX_FLAGS_DEBUG
+                CMAKE_CXX_FLAGS_RELEASE
+                CMAKE_CXX_FLAGS_RELWITHDEBINFO
+                CMAKE_CXX_FLAGS_MINSIZEREL)
+            if("${${flags}}" MATCHES "EHsc")
+                message(FATAL_ERROR "${flags} still contains EHsc (${${flags}}); it must be /EHs so the player can catch C++ exceptions (issue #682)")
+            endif()
+        endforeach()
+    endif()
     if(NX_X86_LEVEL STREQUAL "v3")
         add_compile_options(/arch:AVX2)
     endif()
