@@ -105,6 +105,7 @@ Scale wanted(uint64_t present) {
     std::string a = setting("NX_ULTRAWIDE", "video.aspect", plat::kDefaultAspect);
     const double k = double(parse_aspect_factor(a.c_str(), ww, wh));
     const double native = config_is_handheld() ? 720.0 : 1080.0;
+    // A computer's default (plat::kDefaultResolution, 1080) applies when neither the environment nor config.ini sets one.
     std::string r = setting("NX_RENDER_HEIGHT", "video.resolution", plat::kDefaultResolution);
     double s = 1.0;
     if (r == "auto") {  // the rows this GPU keeps at 30 frames a second (plat::default_render_scale of 1080), never
