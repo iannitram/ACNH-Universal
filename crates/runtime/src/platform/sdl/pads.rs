@@ -35,7 +35,6 @@ const ZERO_PAD: AcnhPadState = AcnhPadState {
 #[derive(Clone)]
 struct InputOptions {
     xbox_layout: bool,
-    #[cfg(not(target_os = "windows"))]
     layout_auto: bool,
     deadzone: i32,
     #[allow(dead_code)]
@@ -79,7 +78,6 @@ fn input_options() -> InputOptions {
         keys2[k] = scancode_from_name(&second);
     }
     let options = InputOptions {
-        #[cfg(not(target_os = "windows"))]
         layout_auto: layout != "xbox" && layout != "console",
         xbox_layout: layout == "xbox",
         deadzone: input::deadzone_from_percent(config_get_int("input.deadzone", 24)),
@@ -91,7 +89,6 @@ fn input_options() -> InputOptions {
     options
 }
 
-#[cfg(not(target_os = "windows"))]
 fn nintendo_pad(pad: *mut SdlGamepad) -> bool {
     if pad.is_null() {
         return false;
@@ -110,11 +107,6 @@ fn read_gamepad(pad: *mut SdlGamepad, opt: &InputOptions, p: &mut AcnhPadState, 
     let left = unsafe { SDL_GetGamepadAxis(pad, GamepadAxis::LeftTrigger as i32) } as i32;
     // SAFETY: the same live `pad`.
     let right = unsafe { SDL_GetGamepadAxis(pad, GamepadAxis::RightTrigger as i32) } as i32;
-    // Windows' host only ever read the explicit layout (its `layout_auto` was not resolved there);
-    // Linux and Apple resolve "auto" from the pad in hand.
-    #[cfg(target_os = "windows")]
-    let bottom_confirm = opt.xbox_layout;
-    #[cfg(not(target_os = "windows"))]
     let bottom_confirm = input::bottom_confirm(opt.layout_auto, opt.xbox_layout, nintendo_pad(pad));
     // The Guide/Home button is player 1's settings chord, and only on Apple's host.
     let guide_opens_settings = player1 && cfg!(any(target_os = "macos", target_os = "ios"));
