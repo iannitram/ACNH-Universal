@@ -25,6 +25,16 @@ pub const MOVIE_SIGNAL_FORMAT: u32 = 4;
 /// The video shown when the next frame is due this late after the last one: the end of stream waits for it.
 const MOVIE_LAST_FRAME_US: i64 = 16_000;
 
+/// The first inputs (and outputs) of each decoder are logged in full: the first seconds, where a failing movie goes
+/// wrong. Every [`MOVIE_LOG_EVERY`]th after that, as before.
+const MOVIE_TRACE_FIRST: u64 = 20;
+const MOVIE_LOG_EVERY: u64 = 300;
+
+/// Whether a decoder logs its `n`th (0-based) input or output. The unit test drives this counter through a decoder.
+fn logs_this(n: u64) -> bool {
+    n < MOVIE_TRACE_FIRST || n.is_multiple_of(MOVIE_LOG_EVERY)
+}
+
 #[derive(Default)]
 pub(crate) struct MovieFrame {
     pub(crate) data: Vec<u8>, // NV12 picture or s16 PCM
@@ -60,6 +70,10 @@ pub(crate) struct MovieDecoder {
     pub(crate) copied: u64,
     pub(crate) released: u64,
     pub(crate) codec_ctx: usize, // the host codec (*mut c_void as usize, for Send); 0 when none
+    // Each kind of trouble is logged once per decoder (not once per packet), the counters the test reaches.
+    pub(crate) decode_error_logged: bool,
+    pub(crate) dropped_logged: bool,
+    pub(crate) ignored_logged: bool,
 }
 
 impl MovieDecoder {
@@ -108,6 +122,48 @@ impl MovieDecoder {
     /// Where the video is now, in stream time (us).
     fn elapsed_us(&self, now: u64) -> i64 {
         self.first_pts + (now.saturating_sub(self.play_start_ns) / 1000) as i64
+    }
+}
+
+fn log_decode_error(d: &mut MovieDecoder, pts: i64, size: usize) {
+    if !d.decode_error_logged {
+        d.decode_error_logged = true;
+        host_log(&format!(
+            "movie: {} decode error at {pts} us: {size} bytes; {} sent, {} decoded, {} acquired, {} released",
+            d.kind(),
+            d.sent,
+            d.frames,
+            d.acquired,
+            d.released
+        ));
+    }
+}
+
+fn log_dropped_packet(d: &mut MovieDecoder, pts: i64, size: usize) {
+    if !d.dropped_logged {
+        d.dropped_logged = true;
+        host_log(&format!(
+            "movie: {} packet dropped at {pts} us: {size} bytes; {} sent, {} decoded, {} acquired, {} released",
+            d.kind(),
+            d.sent,
+            d.frames,
+            d.acquired,
+            d.released
+        ));
+    }
+}
+
+fn log_ignored_packet(d: &mut MovieDecoder, pts: i64, size: usize) {
+    if !d.ignored_logged {
+        d.ignored_logged = true;
+        host_log(&format!(
+            "movie: {} packet ignored at {pts} us: {size} bytes; {} sent, {} decoded, {} acquired, {} released",
+            d.kind(),
+            d.sent,
+            d.frames,
+            d.acquired,
+            d.released
+        ));
     }
 }
 
@@ -411,6 +467,10 @@ fn decode(d: &mut MovieDecoder, data: &[u8], pts: i64, flags: u32) {
         }
     };
     if data.is_empty() {
+        if flags & MOVIE_FLAG_EOS == 0 {
+            // An empty packet that is not the end of stream has nothing to decode.
+            log_dropped_packet(d, pts, 0);
+        }
         return eos(d);
     }
     if d.is_audio() {
@@ -435,7 +495,11 @@ fn decode(d: &mut MovieDecoder, data: &[u8], pts: i64, flags: u32) {
                 out.truncate(written);
                 d.push(out, pts, 0);
                 d.frames += 1;
+            } else if !ok {
+                log_decode_error(d, pts, data.len());
             }
+        } else {
+            log_ignored_packet(d, pts, data.len());
         }
         return eos(d);
     }
@@ -466,6 +530,8 @@ fn decode(d: &mut MovieDecoder, data: &[u8], pts: i64, flags: u32) {
             out.truncate(written);
             d.push(out, pts, 0);
             d.frames += 1;
+        } else if !ok {
+            log_decode_error(d, pts, data.len());
         }
     } else if d.width > 0 && d.height > 0 {
         // No libvpx: black frames, so the movie still runs its course.
@@ -474,6 +540,8 @@ fn decode(d: &mut MovieDecoder, data: &[u8], pts: i64, flags: u32) {
         nv12[luma..].fill(128);
         d.push(nv12, pts, 0);
         d.frames += 1;
+    } else {
+        log_ignored_packet(d, pts, data.len());
     }
     eos(d)
 }
@@ -503,6 +571,7 @@ pub unsafe extern "C" fn acnh_movie_send_input(
         return MOVIE_ERR_INVALID;
     }
     if !d.started {
+        log_ignored_packet(&mut d, pts, size);
         return MOVIE_OK;
     }
     let bytes = if data.is_null() || size == 0 {
@@ -513,16 +582,18 @@ pub unsafe extern "C" fn acnh_movie_send_input(
     };
     let before = d.decoded.len();
     decode(&mut d, bytes, pts, flags);
-    if d.sent % 300 == 0 {
+    d.sent += 1;
+    if logs_this(d.sent - 1) {
         host_log(&format!(
-            "movie: {} input {}: {size} bytes at {pts} us, flags {flags:#x}; {} frames decoded, {} waiting",
+            "movie: {} input {}: {size} bytes at {pts} us, flags {flags:#x}; {} sent, {} decoded, {} acquired, {} released",
             d.kind(),
-            d.sent + 1,
+            d.sent,
+            d.sent,
             d.frames,
-            d.decoded.len()
+            d.acquired,
+            d.released
         ));
     }
-    d.sent += 1;
     let grew = d.decoded.len() > before;
     let mut mask = 0;
     if grew && !d.format_sent && (d.width != 0 || d.channels != 0) {
@@ -726,6 +797,10 @@ pub unsafe extern "C" fn acnh_movie_copy_output(
     };
     let mut d = d.lock_or_recover();
     let is_audio = d.is_audio();
+    let (out_pts, out_flags) = d
+        .active_outputs
+        .get(&idx)
+        .map_or((0, 0), |f| (f.pts, f.flags));
     let n = {
         let Some(bytes) = output_bytes(&mut d, idx, host_monotonic_ns()) else {
             return MOVIE_ERR_INVALID;
@@ -741,18 +816,18 @@ pub unsafe extern "C" fn acnh_movie_copy_output(
         }
         n
     };
-    if d.copied % 300 == 0 {
+    d.copied += 1;
+    if logs_this(d.copied - 1) {
         host_log(&format!(
-            "movie: {} frame {} -> buffer {dst:#x} (capacity {cap}, {n} bytes); {} sent, {} decoded, {} acquired, {} released",
+            "movie: {} output {}: {n} bytes at {out_pts} us, flags {out_flags:#x}; {} sent, {} decoded, {} acquired, {} released",
             d.kind(),
-            d.copied + 1,
+            d.copied,
             d.sent,
             d.frames,
             d.acquired,
             d.released
         ));
     }
-    d.copied += 1;
     drop(d);
     if !out_written.is_null() {
         *out_written = n;
@@ -856,6 +931,15 @@ pub unsafe extern "C" fn acnh_movie_get_output_format(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::LockExt;
+
+    static LOG_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    extern "C" fn capture_log(msg: *const c_char) {
+        LOG_LINES
+            .lock_or_recover()
+            .push(crate::ffi::cstr_lossy(msg));
+    }
 
     fn with_decoder<R>(addr: u64, f: impl FnOnce(&mut MovieDecoder) -> R) -> R {
         let d = decoder(addr).expect("decoder");
@@ -1018,5 +1102,49 @@ mod tests {
         assert!(!should_wait(&d, 100_000_000)); // not drawn for 60 ms: never block
         d.started = false;
         assert!(!should_wait(&d, 2_000)); // stopped (skip)
+    }
+
+    #[test]
+    fn first_twenty_inputs_are_logged() {
+        let _g = crate::test_lock::lock();
+        LOG_LINES.lock_or_recover().clear();
+        crate::ffi::set_log(Some(capture_log));
+
+        let addr = 0x3234_5678u64;
+        acnh_movie_create(addr, MOVIE_CODEC_VORBIS, 1);
+        acnh_movie_start(addr);
+        let frame = [0u8; 16];
+        let mut sig = 0u32;
+        for i in 0..25 {
+            let mut idx = -1i32;
+            let mut rem = -1i32;
+            // SAFETY: test-only: pointers to locals that outlive the call.
+            let rc = unsafe { acnh_movie_acquire_input(addr, &mut idx, &mut rem) };
+            assert_eq!(rc, MOVIE_OK);
+            // SAFETY: test-only: frame and sig outlive the call.
+            let rc = unsafe {
+                acnh_movie_send_input(
+                    addr,
+                    idx,
+                    frame.as_ptr(),
+                    frame.len(),
+                    i * 1_000,
+                    0,
+                    &mut sig,
+                )
+            };
+            assert_eq!(rc, MOVIE_OK);
+        }
+        let lines = LOG_LINES.lock_or_recover().clone();
+        let inputs = lines
+            .iter()
+            .filter(|line| line.contains("audio input "))
+            .count();
+        assert_eq!(inputs, 20, "lines: {lines:?}");
+        // The counter itself: 25 events log the first 20, then every 300th as before.
+        assert_eq!((0..25).filter(|n| logs_this(*n)).count(), 20);
+        assert!(!logs_this(299));
+        assert!(logs_this(300));
+        acnh_movie_destroy(addr);
     }
 }

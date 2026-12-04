@@ -324,11 +324,19 @@ struct MovieCodecState {
     vorbis_dsp_state vd{};
     vorbis_block vb{};
     bool vorbis_open = false;
+    bool vorbis_error_logged = false;
     int64_t packetno = 0;
 #endif
 };
 
 #ifdef NX_SERVICES_HAVE_VORBIS
+// A libvorbis call that failed: log its code once per decoder, so a broken stream does not flood the log.
+void log_vorbis_error(MovieCodecState& st, const char* where, int code) {
+    if (st.vorbis_error_logged) return;
+    st.vorbis_error_logged = true;
+    log("movie: vorbis %s error %d", where, code);
+}
+
 // Vorbis: the three headers as one Xiph-laced block (movie.rs vorbis_headers): a count byte of 2, the first two lengths
 // laced, then the three packets.
 bool movie_vorbis_init(MovieCodecState& st, const uint8_t* extra, size_t size) {
@@ -350,11 +358,21 @@ bool movie_vorbis_init(MovieCodecState& st, const uint8_t* extra, size_t size) {
         op.bytes = long(len[i]);
         op.b_o_s = i == 0;
         op.packetno = i;
-        if (vorbis_synthesis_headerin(&st.vi, &st.vc, &op) != 0) return false;
+        const int rc = vorbis_synthesis_headerin(&st.vi, &st.vc, &op);
+        if (rc != 0) {
+            log_vorbis_error(st, "header", rc);
+            return false;
+        }
         p += len[i];
     }
-    if (vorbis_synthesis_init(&st.vd, &st.vi) != 0) return false;
-    if (vorbis_block_init(&st.vd, &st.vb) != 0) {
+    const int rc = vorbis_synthesis_init(&st.vd, &st.vi);
+    if (rc != 0) {
+        log_vorbis_error(st, "init", rc);
+        return false;
+    }
+    const int block_rc = vorbis_block_init(&st.vd, &st.vb);
+    if (block_rc != 0) {
+        log_vorbis_error(st, "block init", block_rc);
         vorbis_dsp_clear(&st.vd);
         return false;
     }
@@ -463,7 +481,16 @@ bool host_movie_decode_audio(void* ptr, const uint8_t* data, size_t size, uint8_
     op.bytes = long(size);
     op.granulepos = -1;
     op.packetno = st->packetno++;
-    if (vorbis_synthesis(&st->vb, &op) != 0 || vorbis_synthesis_blockin(&st->vd, &st->vb) != 0) return false;
+    int rc = vorbis_synthesis(&st->vb, &op);
+    if (rc != 0) {
+        log_vorbis_error(*st, "synthesis", rc);
+        return false;
+    }
+    rc = vorbis_synthesis_blockin(&st->vd, &st->vb);
+    if (rc != 0) {
+        log_vorbis_error(*st, "blockin", rc);
+        return false;
+    }
     int ch = st->vi.channels;
     size_t cap = *out_written, at = 0;
     float** pcm = nullptr;
@@ -476,6 +503,7 @@ bool host_movie_decode_audio(void* ptr, const uint8_t* data, size_t size, uint8_
         at += size_t(take) * size_t(ch) * 2;
         vorbis_synthesis_read(&st->vd, n);  // what does not fit is dropped (never: a block is at most 8192 samples)
     }
+    if (n < 0) log_vorbis_error(*st, "pcmout", n);
     *out_written = at;
     if (out_ch) *out_ch = ch;
     if (out_sr) *out_sr = int32_t(st->vi.rate);
