@@ -246,9 +246,11 @@ fi
 cp prepare/recomp/acnh/SPEEDFIX.md "$OUT/assets/licenses/SPEEDFIX.txt"
 # The fonts built into libacnh.so (the menus'): their licences ask for their text in the package
 cp assets/fonts/*.txt "$OUT/assets/licenses/"
-# This project's and SuperMarioWonderRecomp's; what is linked into libacnh.so (Dear ImGui, when it is, and zstd);
-# libadrenotools' and its linkernsbypass'; the NDK's (libc++_shared.so)
+# This project's and SuperMarioWonderRecomp's; Ryujinx's (a part of libacnh.so: the shaders' SupportBuffer layout);
+# what is linked into libacnh.so (Dear ImGui, when it is, and zstd); libadrenotools' and its linkernsbypass'; the
+# NDK's (libc++_shared.so)
 cp LICENSE "$OUT/assets/licenses/LICENSE.txt"
+cp third_party/licenses/LICENSE-Ryubing.txt "$OUT/assets/licenses/"
 IMGUI=private/third_party/imgui
 [ ! -f "$IMGUI/imgui.cpp" ] || cp "$IMGUI/LICENSE.txt" "$OUT/assets/licenses/LICENSE-imgui.txt"
 cp "$BUILD/_deps/zstd-src/LICENSE" "$OUT/assets/licenses/LICENSE-zstd.txt"
