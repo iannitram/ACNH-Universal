@@ -2,7 +2,9 @@
 //! values it writes. Writing keeps every line of the player's file that is not changed,
 //! comments and unknown keys included; a profile only fills keys the player has not set.
 
-use acnh_core::{config::Config, profile::DeviceProfile, Error, Result};
+use acnh_core::{
+    config::Config, platform::Os, prepare::FanMods, profile::DeviceProfile, Error, Result,
+};
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -164,11 +166,12 @@ impl SettingsVm {
         read_config(&self.config_path())
     }
 
-    /// Fan mods are opt-in, including when the setting is absent.
+    /// The effective fan mod switches for this machine: pt-BR is opt-in; SpeedFix is on by
+    /// default on a computer when the setting is absent.
     pub fn fan_mods(&self) -> Result<(bool, bool)> {
         let config = self.config()?;
-        let enabled = |key| config.enabled(key);
-        Ok((enabled("mods.ptbr"), enabled("mods.speedfix")))
+        let mods = FanMods::for_target(&config, Os::current());
+        Ok((mods.ptbr, mods.speedfix))
     }
 
     /// Write the profile's settings for keys the player has not set; keys already in the file
@@ -227,15 +230,16 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn fan_mod_switches_start_off_and_persist_independently() {
+    fn fan_mod_switches_show_the_computer_default_and_persist_independently() {
         let root = scratch("fan-mod-settings");
         let vm = SettingsVm::new(&root, &profile::builtin()[2]);
-        assert_eq!(vm.fan_mods().unwrap(), (false, false));
+        let speedfix_default = acnh_core::platform::Os::current().is_computer();
+        assert_eq!(vm.fan_mods().unwrap(), (false, speedfix_default));
         vm.set_value("mods.ptbr", "1").unwrap();
-        assert_eq!(vm.fan_mods().unwrap(), (true, false));
-        vm.set_value("mods.speedfix", "1").unwrap();
+        assert_eq!(vm.fan_mods().unwrap(), (true, speedfix_default));
+        vm.set_value("mods.speedfix", "0").unwrap();
         vm.set_value("mods.ptbr", "0").unwrap();
-        assert_eq!(vm.fan_mods().unwrap(), (false, true));
+        assert_eq!(vm.fan_mods().unwrap(), (false, false));
         fs::remove_dir_all(root).ok();
     }
 

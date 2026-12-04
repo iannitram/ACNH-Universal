@@ -315,6 +315,11 @@ game, and none needs a compiler. You need two things:
    on open it from Launchpad, Spotlight or the Dock like any app (its file name is still `ACNHRecomp.app`); the
    downloaded folder can be deleted.
 
+Save sync's login is kept in `~/Library/Application Support/ACNH-Universal/save-sync-login.json`, which only your
+account can read (mode `0600`), instead of the login keychain, so updates never ask for your password again. The
+first run after updating asks once, to move an existing login out of the keychain; **Turn off save sync** deletes
+the file.
+
 #### Linux
 
 1. Extract the package: `tar -xzf ACNHRecomp-<version>-linux-x64.tar.gz`.
@@ -328,11 +333,12 @@ game, and none needs a compiler. You need two things:
 
 - **Brazilian Portuguese and 60 FPS** come with the package: the first start copies the pt-BR fan translation and
   the files of tmouh's 60 FPS SpeedFix into your game folder (no download). Português (Brasil) is then in the game's
-  languages (chosen by itself on a Portuguese system). *Settings* > *Video* > *Frame rate* > *60* then plays at 60 FPS
-  at the game's normal speed (30 is the default); it needs a game folder prepared with *Native 60 FPS* (on by
-  default; a folder from ACNHRecomp-Importer 1.0.6 or newer has it too), which builds the SpeedFix into the game's
-  code (an older folder stays at 30). A new package with newer files copies
-  them again; `game.mod_fetch = off` in `config.ini` turns the copy off.
+  languages (chosen by itself on a Portuguese system) when its switch is on. **On a computer, 60 FPS is the default**:
+  *Settings* > *Video* > *Frame rate* is 60 and the SpeedFix is on, so the game plays at 60 FPS at its normal speed;
+  choose 30 to return to the older pace. Android and iPhone/iPad start at 30. It needs a game folder prepared with
+  *Native 60 FPS* (on by default; a folder from ACNHRecomp-Importer 1.0.6 or newer has it too), which builds the
+  SpeedFix into the game's code (an older folder, or one whose patch is missing, stays at 30 and says so). A new
+  package with newer files copies them again; `game.mod_fetch = off` in `config.ini` turns the copy off.
 - **New versions:** the launcher looks for a newer release on GitHub each time it opens and says so on its home page,
   with a button to its download page. *Settings* > *Look for new versions when the launcher opens* turns it off. To
   update, download the new package and replace the old folder (or app): your game folder, saves and settings are
@@ -554,6 +560,10 @@ restart are marked on the screen. Environment variables set on the command line 
 | `input.deadzone` | `5`-`50` (percent) | |
 | `input.key.<action>` | An SDL key name | |
 
+On a computer, `video.frame_rate` starts at `60` with the SpeedFix on, and `video.resolution` starts at `1080`;
+an explicit value in `config.ini` or a preset still wins. Android and iPhone/iPad keep `30` and their platform
+resolutions.
+
 `video.preset` sets the most expensive settings together. Chosen on the settings screen, it writes them (changing
 one of them afterwards turns the preset to `custom`); written by hand in `config.ini`, it fills in only the keys the
 file leaves out.
@@ -570,11 +580,12 @@ scripted input): TV mode at 1080p 14.9 ms, handheld mode (720p) 9.4 ms, handheld
 540p 6.8 ms, which is why `low` keeps TV mode and lowers `video.resolution` instead. The game's CPU work per frame
 does not change with either (the draw replay takes 1.5-2.2 ms in all four); the reverb costs about one CPU core.
 
-The game's logic runs once per frame, so `video.frame_rate = 60` also makes it run twice as fast (see
-[Status](#status)). For 60 fps on screen at the normal speed, keep the frame rate at 30 and use frame generation:
-`builtin` draws an in-between frame for each of the game's frames on the GPU (motion estimated between the two; about
-1.5 ms on an Intel Iris Xe at 1080p) and shows it half a frame before the real one, which is the added latency. `lsfg`
-uses [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) instead, with your own copy of Lossless Scaling's `Lossless.dll`.
+The game's logic runs once per frame, so without the SpeedFix `video.frame_rate = 60` also makes it run twice as
+fast (see [Status](#status)). The SpeedFix, on by default on a computer, keeps the game's speed normal at 60. For a
+game folder without it, keep the frame rate at 30 and use frame generation: `builtin` draws an in-between frame for
+each of the game's frames on the GPU (motion estimated between the two; about 1.5 ms on an Intel Iris Xe at 1080p)
+and shows it half a frame before the real one, which is the added latency. `lsfg` uses
+[lsfg-vk](https://github.com/PancakeTAS/lsfg-vk) instead, with your own copy of Lossless Scaling's `Lossless.dll`.
 
 ## Controls
 
@@ -762,11 +773,11 @@ with VSync on, `vsync_pacing = 0` under `[video]` in `config.ini` and a restart,
 (remove the line afterwards). Attach a problem report of a run without any of them: its log has what was measured
 (`nvn/vk: slow presents`), and add your display's refresh rate.
 
-**Native 60 FPS at the normal game speed.** Run `tools/setup_60fps.sh` once: it downloads tmouh's
-[ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) (CC BY-NC 4.0; its patches of main are in
-`prepare/recomp/acnh/`), builds
-its parameter file from your dump and recompiles `main` with it as a second version of every function it changes.
-Then Settings > Video > Frame rate > 60. The game's speed follows the frame rate, so it plays slower wherever the
+**Native 60 FPS at the normal game speed.** On a computer this is the default: the package carries the SpeedFix and
+*Settings* > *Video* > *Frame rate* is already 60. From a source checkout, run `tools/setup_60fps.sh` once: it
+builds tmouh's [ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) (CC BY-NC 4.0; its patches of main are
+in `prepare/recomp/acnh/`) from your dump and recompiles `main` with it as a second version of every function it
+changes. Then choose *Frame rate* > *60*. The game's speed follows the frame rate, so it plays slower wherever the
 computer cannot hold 60.
 
 **The setup stops with "no game in ...: pass --game".**

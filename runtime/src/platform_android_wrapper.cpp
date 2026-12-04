@@ -12,6 +12,7 @@
 #include <android/native_window.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
+#include <android/api-level.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <jni.h>
@@ -61,6 +62,7 @@
 #include <acnh_runtime.h>
 
 #include "controller_kind.h"
+#include "device_class.h"
 #include "config.h"
 #include "driver_trial.h"
 #include "platform_android.h"
@@ -239,8 +241,10 @@ void restart_app() {
     // The island goes up before the new launcher is asked for: it starts in this process (the home screen and the game
     // share it) and would pull while the push runs; _exit below then ends this process, and Android starts the
     // launcher afresh. exit_process does not push a second time.
+    // Bounded as on the activity's destroy (#677: unbounded, a slow network froze the settings screen 58 s with no
+    // word): a push not done in ~3 s stays marked waiting, and the new start right after sends it first.
     nx::log("relay: pushing the island before the restart");
-    relay_after_game();
+    relay_after_game(true);
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -264,7 +268,7 @@ void restart_app() {
 
 void open_start_screen() {
     nx::log("relay: pushing the island before returning to the start screen");
-    relay_after_game();
+    relay_after_game(true);  // bounded, as the restart (#677)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -1196,7 +1200,6 @@ void set_fullscreen(bool) {}
 std::atomic<int> g_refresh_hz{60};
 
 void show_fatal(const char*) {}  // the app's own screens explain (Home.java reads nx.log's FATAL line)
-void set_master_volume(float) {}
 // controller_name, controller_kind: platform_android_input_wrapper.cpp (the controllers set_gamepads gets)
 // rumble: platform_android_rumble.cpp
 // The folder picker and "open folder" (the settings screen's Saves page) are android/java Picker: NativeActivity gets
@@ -1384,6 +1387,9 @@ bool pick_result(uint32_t id, std::string& path) {
 
 // ---- crash handler and entry ----------------------------------------------------------------------------------
 
+static void game_mode_sync(android_app* app);  // below: Android Game Mode (#681)
+static void window_frame_rate(ANativeWindow* w);
+
 namespace {
 
 struct sigaction g_previous[32];  // the handlers before ours (debuggerd's)
@@ -1428,6 +1434,10 @@ void crash(int sig, siginfo_t* info, void* uc) {
 }
 
 void game_thread(void*) {
+    // The game's main thread does most of each frame's CPU work, but its NVN calls are replayed on another thread,
+    // so no NVN hook joins it to the ADPF session (#676): without it the CPU clocks fell with no touch.
+    nx::plat::perf_hint_thread();
+    nx::plat::frame_game_main_thread();  // and off the little cores (frame_stats.cpp, NX_AFFINITY)
     try {
         nx::boot();
     } catch (const nx::LongJmp& j) {
@@ -1522,6 +1532,8 @@ void on_cmd(android_app* app, int32_t cmd) {
             g_visible = true;
             g_shown_count++;
             request_immersive();
+            window_frame_rate(app->window);
+            game_mode_sync(app);
             break;
         case APP_CMD_TERM_WINDOW:  // the window goes away once this returns
             g_window = nullptr;
@@ -1553,6 +1565,7 @@ void on_cmd(android_app* app, int32_t cmd) {
             break;
         case APP_CMD_RESUME:
             nx::plat::driver_trial_paused(false);
+            game_mode_sync(app);  // the player may have picked another mode in the game dashboard
             keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
             acnh_relay_android_resume(g_root.c_str(), g_cache_dir.c_str());  // a mark the pause could not write back
             audio_pause(false);
@@ -1779,6 +1792,73 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_GameDownload_nati
 }
 
 // Back to the home screen with why the game cannot start (its game library did not load).
+// Android's Game Mode (#681, API 31+): the mode the player or the system picked for this game reaches the runtime's
+// thermal choice (performance -> "performance", battery -> "cool"), and the game says it is in uninterruptible
+// gameplay (GameState, API 33+), so the platform treats it as a game being played. Both through JNI: the game screen
+// is android.app.NativeActivity itself.
+static void game_mode_sync(android_app* app) {
+    if (!app || !app->activity || android_get_device_api_level() < 31) return;
+    JNIEnv* env = nullptr;
+    if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    // android_main is a long-lived attached native thread: references otherwise survive every resume.
+    if (env->PushLocalFrame(16) != JNI_OK) {
+        env->ExceptionClear();
+        return;
+    }
+    [&] {
+        jobject act = app->activity->clazz;
+        jclass actc = env->GetObjectClass(act);
+        if (!actc || env->ExceptionCheck()) return;
+        jmethodID service = env->GetMethodID(actc, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+        if (!service || env->ExceptionCheck()) return;
+        jstring name = env->NewStringUTF("game");
+        if (!name || env->ExceptionCheck()) return;
+        jobject gm = env->CallObjectMethod(act, service, name);
+        if (env->ExceptionCheck() || !gm) return;
+        jclass gmc = env->GetObjectClass(gm);
+        if (!gmc || env->ExceptionCheck()) return;
+        jmethodID get_mode = env->GetMethodID(gmc, "getGameMode", "()I");
+        if (!get_mode || env->ExceptionCheck()) return;
+        jint mode = env->CallIntMethod(gm, get_mode);
+        if (env->ExceptionCheck()) return;
+        acnh_platform_set_game_mode(mode);
+        if (android_get_device_api_level() < 33) return;
+        jclass gsc = env->FindClass("android/app/GameState");
+        if (!gsc || env->ExceptionCheck()) return;
+        jfieldID field = env->GetStaticFieldID(gsc, "MODE_GAMEPLAY_UNINTERRUPTIBLE", "I");
+        if (!field || env->ExceptionCheck()) return;
+        jint uninterruptible = env->GetStaticIntField(gsc, field);
+        if (env->ExceptionCheck()) return;
+        jmethodID ctor = env->GetMethodID(gsc, "<init>", "(ZI)V");
+        if (!ctor || env->ExceptionCheck()) return;
+        jobject state = env->NewObject(gsc, ctor, JNI_FALSE, uninterruptible);
+        if (!state || env->ExceptionCheck()) return;
+        jmethodID set_state = env->GetMethodID(gmc, "setGameState", "(Landroid/app/GameState;)V");
+        if (!set_state || env->ExceptionCheck()) return;
+        env->CallVoidMethod(gm, set_state, state);
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+}
+
+// The window's frame rate (API 30+): SurfaceFlinger and the OEM's frame pacer learn the game's cadence (30 or 60)
+// instead of guessing it from the presents.
+static void window_frame_rate(ANativeWindow* w) {
+    using SetFrameRate = int32_t (*)(ANativeWindow*, float, int8_t);
+    static const SetFrameRate fn = [] {
+        void* lib = dlopen("libandroid.so", RTLD_NOW);
+        return lib ? reinterpret_cast<SetFrameRate>(dlsym(lib, "ANativeWindow_setFrameRate")) : nullptr;
+    }();
+    if (!w) return;
+    if (!fn) {
+        nx::log("android: window frame rate: ANativeWindow_setFrameRate not found");
+        return;
+    }
+    const float fps = nx::config_get("video.frame_rate", "30") == "60" ? 60.f : 30.f;
+    const int r = fn(w, fps, 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */);
+    nx::log("android: window frame rate %.0f fps: %s", fps, r == 0 ? "set" : "refused");
+}
+
 static void open_home(android_app* app, const std::string& why) {
     JNIEnv* env = nullptr;
     app->activity->vm->AttachCurrentThread(&env, nullptr);
@@ -1840,6 +1920,110 @@ static void pgo_writer(void*) {
 }
 #endif
 
+// ---- the device class (issue #670, runtime/src/device_class.h) ------------------------------------------------
+
+// The display's smallest side in dp, from the largest window it allows (WindowManager.getMaximumWindowMetrics, API
+// 30): a game started in split screen still counts the whole display. Before API 30, or if that fails, the current
+// configuration's smallest width. -1 when nothing answers.
+static int display_smallest_dp(JNIEnv* env, jobject act) {
+    int sw = -1;
+    jclass actc = env->GetObjectClass(act);
+    jmethodID get_wm = env->GetMethodID(actc, "getWindowManager", "()Landroid/view/WindowManager;");
+    if (env->ExceptionCheck()) env->ExceptionClear(), get_wm = nullptr;
+    jobject wm = get_wm ? env->CallObjectMethod(act, get_wm) : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear(), wm = nullptr;
+    if (wm && android_get_device_api_level() >= 30) {
+        jclass wmc = env->GetObjectClass(wm);
+        jmethodID max = env->GetMethodID(wmc, "getMaximumWindowMetrics", "()Landroid/view/WindowMetrics;");
+        if (env->ExceptionCheck()) env->ExceptionClear(), max = nullptr;
+        jobject metrics = max ? env->CallObjectMethod(wm, max) : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear(), metrics = nullptr;
+        if (metrics) {
+            jclass mc = env->GetObjectClass(metrics);
+            jmethodID get_bounds = env->GetMethodID(mc, "getBounds", "()Landroid/graphics/Rect;");
+            if (env->ExceptionCheck()) env->ExceptionClear(), get_bounds = nullptr;
+            jobject bounds = get_bounds ? env->CallObjectMethod(metrics, get_bounds) : nullptr;
+            if (env->ExceptionCheck()) env->ExceptionClear(), bounds = nullptr;
+            const int32_t dpi = nx::plat::g_app && nx::plat::g_app->config ? AConfiguration_getDensity(nx::plat::g_app->config) : 0;
+            if (bounds && dpi > 0) {
+                jclass rc = env->GetObjectClass(bounds);
+                // One JNI call at a time, each checked: none may run with an exception pending.
+                auto int_of = [&](const char* name) {
+                    jmethodID m = env->GetMethodID(rc, name, "()I");
+                    if (env->ExceptionCheck()) env->ExceptionClear(), m = nullptr;
+                    int v = m ? env->CallIntMethod(bounds, m) : 0;
+                    if (env->ExceptionCheck()) env->ExceptionClear(), v = 0;
+                    return v;
+                };
+                const int w = int_of("width");
+                const int h = w > 0 ? int_of("height") : 0;
+                if (w > 0 && h > 0) sw = std::min(w, h) * 160 / dpi;
+                env->DeleteLocalRef(rc);
+            }
+            if (bounds) env->DeleteLocalRef(bounds);
+            env->DeleteLocalRef(mc);
+            env->DeleteLocalRef(metrics);
+        }
+        env->DeleteLocalRef(wmc);
+    }
+    if (wm) env->DeleteLocalRef(wm);
+    env->DeleteLocalRef(actc);
+    if (sw <= 0 && nx::plat::g_app && nx::plat::g_app->config) sw = AConfiguration_getSmallestScreenWidthDp(nx::plat::g_app->config);
+    return sw;
+}
+
+// Whether the device has a hinge: PackageManager.hasSystemFeature("android.hardware.sensor.hinge_angle").
+static bool has_hinge(JNIEnv* env, jobject act) {
+    jclass actc = env->GetObjectClass(act);
+    jmethodID get_pm = env->GetMethodID(actc, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+    if (env->ExceptionCheck()) env->ExceptionClear(), get_pm = nullptr;
+    jobject pm = get_pm ? env->CallObjectMethod(act, get_pm) : nullptr;
+    bool hinge = false;
+    if (env->ExceptionCheck()) env->ExceptionClear(), pm = nullptr;
+    if (pm) {
+        jclass pmc = env->GetObjectClass(pm);
+        jmethodID has = env->GetMethodID(pmc, "hasSystemFeature", "(Ljava/lang/String;)Z");
+        if (env->ExceptionCheck()) env->ExceptionClear(), has = nullptr;
+        jstring name = has ? env->NewStringUTF("android.hardware.sensor.hinge_angle") : nullptr;
+        if (name) hinge = env->CallBooleanMethod(pm, has, name);
+        if (env->ExceptionCheck()) env->ExceptionClear(), hinge = false;
+        if (name) env->DeleteLocalRef(name);
+        env->DeleteLocalRef(pmc);
+        env->DeleteLocalRef(pm);
+    }
+    env->DeleteLocalRef(actc);
+    return hinge;
+}
+
+// This device's class target, found once (the first call is in android_main, before config.ini is applied).
+// No JNI (no activity yet): a phone, the lighter target.
+static nx::plat::ClassTarget device_target() {
+    static const nx::plat::ClassTarget target = [] {
+        int sw = -1;
+        bool hinge = false;
+        JNIEnv* env = nullptr;
+        ANativeActivity* act = nx::plat::g_app ? nx::plat::g_app->activity : nullptr;
+        if (act && act->vm && act->clazz && act->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
+            sw = display_smallest_dp(env, act->clazz);
+            hinge = has_hinge(env, act->clazz);
+        }
+        const auto c = nx::plat::classify_device(sw, hinge);
+        const auto t = nx::plat::class_target(c);
+        nx::log("android: device class %s (display %d dp, hinge %s): %s, %d fps", nx::plat::device_class_name(c), sw,
+                hinge ? "yes" : "no", t.docked ? "docked 1080p" : "handheld 720p", t.fps);
+        return t;
+    }();
+    return target;
+}
+
+// video.mode as started before config.ini: config.txt's NX_HANDHELD, or the device class's (android_main).
+static bool g_started_handheld = true;
+
+namespace nx::plat {
+// The settings screen's default for video.mode (shown when config.ini has none): what was applied at start.
+std::string default_video_mode() { return g_started_handheld ? "handheld" : "docked"; }
+}  // namespace nx::plat
+
 extern "C" void android_main(android_app* app) {
     using namespace nx::plat;
     g_app = app;
@@ -1867,10 +2051,19 @@ extern "C" void android_main(android_app* app) {
         }
         // NX_HANDHELD=0 in config.txt (the launcher's TV mode): docked, 1080p. services/am_set.rs tests only whether the variable
         // exists, so "0" must remove it.
+        // Without either, the device class's target (#670): a tablet docked (1080p), a phone or foldable handheld
+        // (720p). config.ini's video.mode, applied next, still wins either way. Found here in every case, on this
+        // thread: the settings screen asks again later from a game thread, which must not attach to Java.
+        const nx::plat::ClassTarget target = device_target();
         if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
             unsetenv("NX_HANDHELD");
-        else
+        else if (!target.docked)
             setenv("NX_HANDHELD", "1", 0);
+        // Handheld as config_is_handheld (crates/runtime/src/config.rs) reads the variable: a value of "", "false" or
+        // "off" is docked, though the variable exists. Not just whether it exists, or the settings default would
+        // disagree with the mode the game runs in.
+        const char* hv = getenv("NX_HANDHELD");
+        g_started_handheld = hv && hv[0] && hv[0] != '0' && std::strcmp(hv, "false") != 0 && std::strcmp(hv, "off") != 0;
     }
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.
     // Without it the game language, frame generation and the frame rate chosen there were ignored on Android.

@@ -1,10 +1,15 @@
 //! The launcher as a build hub: the Fleet page's hub row turns it on and off, and shows what
 //! a new device needs (the generated six-digit pairing code) and who is paired, by name.
 
+use acnh_core::fsutil::append_line_rotating;
 use acnh_core::hub::{self, HostConfig, HubHost};
 use acnh_core::platform::{AppDirs, Os};
 use acnh_core::recipe;
 use std::net::{IpAddr, SocketAddr, TcpListener};
+
+/// #605's newest-five rule: rotate `hub.log` at 1 MiB, keeping the current file and four older.
+const HUB_LOG_MAX_BYTES: u64 = 1024 * 1024;
+const HUB_LOG_KEEP: usize = 5;
 
 /// What the hub row of the Fleet page shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -139,6 +144,20 @@ impl HubController {
                 listeners.push(listener);
             }
         }
+        let logs = self.dirs.logs();
+        // Requests run on several threads: one lock per controller keeps two from rotating at once.
+        let log_lock = std::sync::Mutex::new(());
+        let on_request = std::sync::Arc::new(move |record: &hub::RequestRecord| {
+            let _guard = log_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = append_line_rotating(
+                &logs.join("hub.log"),
+                &record.to_string(),
+                HUB_LOG_MAX_BYTES,
+                HUB_LOG_KEEP,
+            );
+        });
         self.host = Some(HubHost::start(
             self.dirs.clone(),
             listeners,
@@ -149,6 +168,7 @@ impl HubController {
                 prepared: None,
                 pair: true,
                 announce: self.announce,
+                on_request: Some(on_request),
             },
         )?);
         Ok(())

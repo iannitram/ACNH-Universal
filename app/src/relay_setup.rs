@@ -190,7 +190,7 @@ mod system {
     use super::RelaySetup;
     use crate::vm::relay_setup::{Account, Prompt, Service};
     use acnh_core::relay::loopback::{self, Loopback, LoopbackError};
-    use save_relay::creds::{CredentialStore, KeyringStore};
+    use save_relay::creds::CredentialStore;
     use save_relay::http::{Transport, UreqTransport};
     use save_relay::local::LocalStore;
     use save_relay::platform::{AppDirs, PathVars};
@@ -215,13 +215,20 @@ mod system {
         /// The real machine.
         pub fn system() -> Option<Self> {
             let vars = PathVars::current().ok()?;
+            let core_dirs = acnh_core::platform::AppDirs::for_os(
+                acnh_core::platform::Os::current(),
+                &acnh_core::platform::Vars {
+                    home: vars.home.clone(),
+                    data: vars.data.clone(),
+                    config: vars.config.clone(),
+                },
+            );
             Some(Self::with(
                 AppDirs::from_vars(&vars),
-                Arc::new(|| {
-                    (
-                        Box::new(KeyringStore::new()) as Box<dyn CredentialStore>,
-                        Arc::new(UreqTransport::new()) as Arc<dyn Transport>,
-                    )
+                Arc::new(move || {
+                    let creds: Box<dyn CredentialStore> =
+                        acnh_core::relay::system_credentials(&core_dirs);
+                    (creds, Arc::new(UreqTransport::new()) as Arc<dyn Transport>)
                 }),
                 Arc::new(|| save_relay::oauth::in_game_mode(&|name| std::env::var(name).ok())),
                 Arc::new(|url| save_relay::oauth::open_browser(url).is_ok()),

@@ -1,5 +1,6 @@
 // Thin C++ wrapper forwarding nn::hid HLE, input_script and the fingers to the Rust implementation in
 // crates/runtime/src/input/ (the drawn touch controls: touch_layout_wrapper.cpp).
+#include "host_guard.h"
 #include "platform.h"
 #include "touch_layout.h"
 
@@ -84,19 +85,19 @@ std::once_flag g_host_once;
 void ensure_host() {
     std::call_once(g_host_once, [] {
         AcnhInputHost host{};
-        host.frame = host_frame;
-        host.data_root = host_data_root;
-        host.log = host_log;
-        host.describe = host_describe;
-        host.hle_current_name = host_hle_current_name;
-        host.live_files = host_live_files;
-        host.read_pad = host_read_pad;
-        host.read_player_pad = host_read_player_pad;
-        host.rumble = host_rumble;
-        host.monotonic_ns = host_monotonic_ns;
-        host.game_id = host_game_id;
-        host.touch_y_bias = host_touch_y_bias;
-        host.uw_factor = host_uw_factor;
+        host.frame = nx::guarded<host_frame>;
+        host.data_root = nx::guarded<host_data_root>;
+        host.log = nx::guarded<host_log>;
+        host.describe = nx::guarded<host_describe>;
+        host.hle_current_name = nx::guarded<host_hle_current_name>;
+        host.live_files = nx::guarded<host_live_files>;
+        host.read_pad = nx::guarded<host_read_pad>;
+        host.read_player_pad = nx::guarded<host_read_player_pad>;
+        host.rumble = nx::guarded<host_rumble>;
+        host.monotonic_ns = nx::guarded<host_monotonic_ns>;
+        host.game_id = nx::guarded<host_game_id>;
+        host.touch_y_bias = nx::guarded<host_touch_y_bias>;
+        host.uw_factor = nx::guarded<host_uw_factor>;
         acnh_input_set_host(&host);
     });
 }
@@ -355,7 +356,7 @@ void input_script(PadState& p) {
     acnh_input_script(reinterpret_cast<AcnhPadState*>(&p));
 }
 
-// Android draws them in platform_android_input_wrapper.cpp, iOS in platform_mac_wrapper.cpp (touch_input.cpp).
+// Android draws them in platform_android_input_wrapper.cpp, iOS in platform_unix_host.cpp (touch_input.cpp).
 #if !defined(__ANDROID__) && !NX_TOUCH_IOS
 size_t touch_overlay(OverlayShape* out, size_t max) {
     ensure_host();

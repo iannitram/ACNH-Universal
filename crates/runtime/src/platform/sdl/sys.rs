@@ -17,6 +17,32 @@ pub struct SdlWindow {
     _private: [u8; 0],
 }
 
+/// `SDL_Gamepad` (`SDL_gamepad.h`): opaque here.
+#[repr(C)]
+pub struct SdlGamepad {
+    _private: [u8; 0],
+}
+
+/// `SDL_AudioStream` (`SDL_audio.h`): opaque here.
+#[repr(C)]
+pub struct SdlAudioStream {
+    _private: [u8; 0],
+}
+
+/// `SDL_AudioStreamCallback` (`SDL_audio.h`): called on the audio thread for more data.
+pub type SdlAudioStreamCallback =
+    extern "C" fn(*mut c_void, *mut SdlAudioStream, additional: i32, total: i32);
+
+/// `SDL_EventFilter` (`SDL_events.h`): an event watch; true keeps the event.
+pub type SdlEventFilter = extern "C" fn(*mut c_void, *mut SdlEvent) -> bool;
+
+/// `SDL_GUID` (`SDL_guid.h`): a 128-bit input-device id.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SdlGuid {
+    pub data: [u8; 16],
+}
+
 /// `SDL_DialogFileFilter` (`SDL_dialog.h`): a name and the extensions it matches.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -36,6 +62,9 @@ pub const SDL_INIT_AUDIO: u32 = 0x10; // SDL_init.h
 pub const SDL_INIT_VIDEO: u32 = 0x20; // SDL_init.h
 pub const SDL_INIT_GAMEPAD: u32 = 0x2000; // SDL_init.h
 
+pub const SDL_AUDIO_S16LE: u32 = 0x8010; // SDL_audio.h (SDL_AudioFormat)
+pub const SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK: u32 = 0xFFFFFFFF; // SDL_audio.h
+
 pub const SDL_WINDOW_FULLSCREEN: u64 = 0x1; // SDL_video.h
 pub const SDL_WINDOW_HIDDEN: u64 = 0x8;
 pub const SDL_WINDOW_RESIZABLE: u64 = 0x20;
@@ -54,9 +83,25 @@ pub const SDL_FILEDIALOG_OPENFOLDER: i32 = 2;
 
 pub const SDL_GETEVENT: i32 = 2; // SDL_events.h (SDL_EventAction)
 
-pub const SDL_SCANCODE_RETURN: i32 = 40; // SDL_scancode.h
+pub const SDL_SCANCODE_UNKNOWN: i32 = 0; // SDL_scancode.h
+pub const SDL_SCANCODE_RETURN: i32 = 40;
 pub const SDL_SCANCODE_F11: i32 = 68;
 pub const SDL_KMOD_ALT: u16 = 0x0100 | 0x0200; // SDL_keycode.h, SDL_KMOD_LALT | SDL_KMOD_RALT
+pub const SDL_KMOD_LCTRL: u16 = 0x0040;
+pub const SDL_KMOD_RCTRL: u16 = 0x0080;
+pub const SDL_KMOD_CTRL: u16 = SDL_KMOD_LCTRL | SDL_KMOD_RCTRL;
+pub const SDL_KMOD_LSHIFT: u16 = 0x0001;
+pub const SDL_KMOD_RSHIFT: u16 = 0x0002;
+pub const SDL_KMOD_SHIFT: u16 = SDL_KMOD_LSHIFT | SDL_KMOD_RSHIFT;
+pub const SDL_KMOD_LALT: u16 = 0x0100;
+pub const SDL_KMOD_RALT: u16 = 0x0200;
+pub const SDL_KMOD_LGUI: u16 = 0x0400;
+pub const SDL_KMOD_RGUI: u16 = 0x0800;
+pub const SDL_KMOD_GUI: u16 = SDL_KMOD_LGUI | SDL_KMOD_RGUI;
+pub const SDL_KMOD_NUM: u16 = 0x1000;
+pub const SDL_KMOD_CAPS: u16 = 0x2000;
+pub const SDL_KMOD_SCROLL: u16 = 0x8000;
+pub const SDL_BUTTON_LMASK: u32 = 1; // SDL_mouse.h
 
 // Event types (`SDL_events.h`): the enum is sequential where noted; the offsets are the header's.
 pub const SDL_EVENT_QUIT: u32 = 0x100;
@@ -130,6 +175,16 @@ pub struct SdlDisplayMode {
     pub refresh_rate_numerator: i32,
     pub refresh_rate_denominator: i32,
     pub internal: *mut c_void,
+}
+
+/// `SDL_AudioSpec` (`SDL_audio.h`): format, channels and sample rate (SDL3's channels is an int).
+#[repr(C)]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+pub struct SdlAudioSpec {
+    pub format: u32,
+    pub channels: i32,
+    pub freq: i32,
 }
 
 /// `SDL_Rect` (`SDL_rect.h`): four ints.
@@ -216,6 +271,9 @@ pub struct VkMetalSurfaceCreateInfoEXT {
 
 const _: () = assert!(std::mem::size_of::<SdlEvent>() == 128);
 const _: () = assert!(std::mem::align_of::<SdlEvent>() == 8);
+const _: () = assert!(std::mem::size_of::<SdlAudioSpec>() == 12);
+const _: () = assert!(std::mem::offset_of!(SdlAudioSpec, channels) == 4);
+const _: () = assert!(std::mem::offset_of!(SdlAudioSpec, freq) == 8);
 const _: () = assert!(std::mem::size_of::<SdlDisplayMode>() == 40);
 const _: () = assert!(std::mem::size_of::<SdlRect>() == 16);
 const _: () = assert!(std::mem::size_of::<SdlWindowEvent>() == 32);
@@ -263,6 +321,21 @@ extern "C" {
         default_value: *mut c_void,
     ) -> *mut c_void;
 
+    // Audio (`SDL_audio.h`).
+    pub fn SDL_OpenAudioDeviceStream(
+        devid: u32,
+        spec: *const SdlAudioSpec,
+        callback: Option<SdlAudioStreamCallback>,
+        userdata: *mut c_void,
+    ) -> *mut SdlAudioStream;
+    pub fn SDL_ResumeAudioStreamDevice(stream: *mut SdlAudioStream) -> bool;
+    pub fn SDL_PauseAudioStreamDevice(stream: *mut SdlAudioStream) -> bool;
+    pub fn SDL_PutAudioStreamData(
+        stream: *mut SdlAudioStream,
+        buf: *const c_void,
+        len: i32,
+    ) -> bool;
+
     pub fn SDL_GetDisplayForWindow(window: *mut SdlWindow) -> u32;
     pub fn SDL_GetCurrentDisplayMode(display: u32) -> *const SdlDisplayMode;
     pub fn SDL_GetDisplayName(display: u32) -> *const c_char;
@@ -277,6 +350,8 @@ extern "C" {
     pub fn SDL_OpenURL(url: *const c_char) -> bool;
 
     pub fn SDL_PollEvent(event: *mut SdlEvent) -> bool;
+    // The iPad's lifecycle watch (`SDL_events.h`): the event constants are the header's.
+    pub fn SDL_AddEventWatch(filter: SdlEventFilter, userdata: *mut c_void) -> bool;
     pub fn SDL_PumpEvents();
     pub fn SDL_PeepEvents(
         events: *mut SdlEvent,
@@ -308,6 +383,47 @@ extern "C" {
         userdata: *mut c_void,
         props: u32,
     );
+
+    // Gamepads (`SDL_gamepad.h`, `SDL_joystick.h`, `SDL_guid.h`).
+    pub fn SDL_GetGamepads(count: *mut i32) -> *mut i32;
+    pub fn SDL_GetJoysticks(count: *mut i32) -> *mut i32;
+    pub fn SDL_IsGamepad(instance_id: i32) -> bool;
+    pub fn SDL_GetJoystickNameForID(instance_id: i32) -> *const c_char;
+    pub fn SDL_GetJoystickVendorForID(instance_id: i32) -> u16;
+    pub fn SDL_GetJoystickProductForID(instance_id: i32) -> u16;
+    pub fn SDL_OpenGamepad(instance_id: i32) -> *mut SdlGamepad;
+    pub fn SDL_CloseGamepad(gamepad: *mut SdlGamepad);
+    pub fn SDL_GamepadConnected(gamepad: *mut SdlGamepad) -> bool;
+    pub fn SDL_GetGamepadID(gamepad: *mut SdlGamepad) -> i32;
+    pub fn SDL_GetGamepadName(gamepad: *mut SdlGamepad) -> *const c_char;
+    pub fn SDL_GetGamepadType(gamepad: *mut SdlGamepad) -> i32;
+    pub fn SDL_GetGamepadVendor(gamepad: *mut SdlGamepad) -> u16;
+    pub fn SDL_GetGamepadProduct(gamepad: *mut SdlGamepad) -> u16;
+    pub fn SDL_GetGamepadGUIDForID(instance_id: i32) -> SdlGuid;
+    pub fn SDL_GUIDToString(guid: SdlGuid, out: *mut c_char, cap: i32);
+    pub fn SDL_GetGamepadStringForType(type_: i32) -> *const c_char;
+    pub fn SDL_GetGamepadNameForID(instance_id: i32) -> *const c_char;
+    pub fn SDL_GetGamepadTypeForID(instance_id: i32) -> i32;
+    pub fn SDL_GetGamepadVendorForID(instance_id: i32) -> u16;
+    pub fn SDL_GetGamepadButton(gamepad: *mut SdlGamepad, button: i32) -> bool;
+    pub fn SDL_GetGamepadAxis(gamepad: *mut SdlGamepad, axis: i32) -> i16;
+    pub fn SDL_SetGamepadPlayerIndex(gamepad: *mut SdlGamepad, index: i32) -> bool;
+    pub fn SDL_RumbleGamepad(
+        gamepad: *mut SdlGamepad,
+        low_frequency_rumble: u16,
+        high_frequency_rumble: u16,
+        duration_ms: u32,
+    ) -> bool;
+
+    // Keyboard and mouse (`SDL_keyboard.h`, `SDL_mouse.h`, `SDL_timer.h`).
+    pub fn SDL_GetScancodeFromName(name: *const c_char) -> i32;
+    pub fn SDL_GetKeyboardState(numkeys: *mut i32) -> *const bool;
+    pub fn SDL_GetTicks() -> u64;
+    pub fn SDL_StartTextInput(window: *mut SdlWindow) -> bool;
+    pub fn SDL_StopTextInput(window: *mut SdlWindow) -> bool;
+    pub fn SDL_GetModState() -> u16;
+    pub fn SDL_GetMouseState(x: *mut f32, y: *mut f32) -> u32;
+    pub fn SDL_free(mem: *mut c_void);
 }
 
 /// Without `--cfg acnh_sdl_host` (workspace builds and tests) nothing links SDL: these stand in.
@@ -391,6 +507,27 @@ mod stubs {
     ) -> *mut c_void {
         std::ptr::null_mut()
     }
+    pub unsafe fn SDL_OpenAudioDeviceStream(
+        _devid: u32,
+        _spec: *const SdlAudioSpec,
+        _callback: Option<SdlAudioStreamCallback>,
+        _userdata: *mut c_void,
+    ) -> *mut SdlAudioStream {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_ResumeAudioStreamDevice(_stream: *mut SdlAudioStream) -> bool {
+        false
+    }
+    pub unsafe fn SDL_PauseAudioStreamDevice(_stream: *mut SdlAudioStream) -> bool {
+        false
+    }
+    pub unsafe fn SDL_PutAudioStreamData(
+        _stream: *mut SdlAudioStream,
+        _buf: *const c_void,
+        _len: i32,
+    ) -> bool {
+        false
+    }
     pub unsafe fn SDL_GetDisplayForWindow(_window: *mut SdlWindow) -> u32 {
         0
     }
@@ -415,6 +552,9 @@ mod stubs {
         false
     }
     pub unsafe fn SDL_PollEvent(_event: *mut SdlEvent) -> bool {
+        false
+    }
+    pub unsafe fn SDL_AddEventWatch(_filter: SdlEventFilter, _userdata: *mut c_void) -> bool {
         false
     }
     pub unsafe fn SDL_PumpEvents() {}
@@ -460,6 +600,102 @@ mod stubs {
         _props: u32,
     ) {
     }
+
+    pub unsafe fn SDL_GetGamepads(_count: *mut i32) -> *mut i32 {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_GetJoysticks(_count: *mut i32) -> *mut i32 {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_IsGamepad(_instance_id: i32) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetJoystickNameForID(_instance_id: i32) -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetJoystickVendorForID(_instance_id: i32) -> u16 {
+        0
+    }
+    pub unsafe fn SDL_GetJoystickProductForID(_instance_id: i32) -> u16 {
+        0
+    }
+    pub unsafe fn SDL_OpenGamepad(_instance_id: i32) -> *mut SdlGamepad {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn SDL_CloseGamepad(_gamepad: *mut SdlGamepad) {}
+    pub unsafe fn SDL_GamepadConnected(_gamepad: *mut SdlGamepad) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetGamepadID(_gamepad: *mut SdlGamepad) -> i32 {
+        0
+    }
+    pub unsafe fn SDL_GetGamepadName(_gamepad: *mut SdlGamepad) -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetGamepadType(_gamepad: *mut SdlGamepad) -> i32 {
+        0
+    }
+    pub unsafe fn SDL_GetGamepadVendor(_gamepad: *mut SdlGamepad) -> u16 {
+        0
+    }
+    pub unsafe fn SDL_GetGamepadProduct(_gamepad: *mut SdlGamepad) -> u16 {
+        0
+    }
+    pub unsafe fn SDL_GetGamepadGUIDForID(_instance_id: i32) -> SdlGuid {
+        SdlGuid::default()
+    }
+    pub unsafe fn SDL_GUIDToString(_guid: SdlGuid, _out: *mut c_char, _cap: i32) {}
+    pub unsafe fn SDL_GetGamepadStringForType(_type_: i32) -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetGamepadNameForID(_instance_id: i32) -> *const c_char {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetGamepadTypeForID(_instance_id: i32) -> i32 {
+        0
+    }
+    pub unsafe fn SDL_GetGamepadVendorForID(_instance_id: i32) -> u16 {
+        0
+    }
+    pub unsafe fn SDL_GetGamepadButton(_gamepad: *mut SdlGamepad, _button: i32) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetGamepadAxis(_gamepad: *mut SdlGamepad, _axis: i32) -> i16 {
+        0
+    }
+    pub unsafe fn SDL_SetGamepadPlayerIndex(_gamepad: *mut SdlGamepad, _index: i32) -> bool {
+        false
+    }
+    pub unsafe fn SDL_RumbleGamepad(
+        _gamepad: *mut SdlGamepad,
+        _low_frequency_rumble: u16,
+        _high_frequency_rumble: u16,
+        _duration_ms: u32,
+    ) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetScancodeFromName(_name: *const c_char) -> i32 {
+        0
+    }
+    pub unsafe fn SDL_GetKeyboardState(_numkeys: *mut i32) -> *const bool {
+        std::ptr::null()
+    }
+    pub unsafe fn SDL_GetTicks() -> u64 {
+        0
+    }
+    pub unsafe fn SDL_StartTextInput(_window: *mut SdlWindow) -> bool {
+        false
+    }
+    pub unsafe fn SDL_StopTextInput(_window: *mut SdlWindow) -> bool {
+        false
+    }
+    pub unsafe fn SDL_GetModState() -> u16 {
+        0
+    }
+    pub unsafe fn SDL_GetMouseState(_x: *mut f32, _y: *mut f32) -> u32 {
+        0
+    }
+    pub unsafe fn SDL_free(_mem: *mut c_void) {}
 }
 #[cfg(not(acnh_sdl_host))]
 pub use stubs::*;

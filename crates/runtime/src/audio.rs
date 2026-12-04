@@ -26,7 +26,9 @@ const OUTPUT_NAME: &[u8] = b"AudioTvOutput\0";
 const FRAME_SAMPLES: usize = 240;
 const BLOCKS: usize = 64;
 const MAX_QUEUED: u32 = 12;
-const PRIME_BLOCKS: usize = 4;
+// 40 ms, the cushion that timer pacing never builds by itself, measured in #642.
+// Must stay below MAX_QUEUED (12).
+const PRIME_BLOCKS: usize = 8;
 const MAX_CHANNELS: usize = 6;
 const MIX_RING_CAPACITY: usize = 48_000 * 2 / 5;
 
@@ -616,6 +618,12 @@ fn write_wav(path: &str, pcm: &[i16], channels: i32) {
     ));
 }
 
+/// Whether held blocks should be submitted to the host now. While priming, hold
+/// until the cushion reaches `PRIME_BLOCKS`; otherwise release immediately.
+fn prime_release(priming: bool, held: usize) -> bool {
+    !priming || held >= PRIME_BLOCKS
+}
+
 fn render_submit() {
     let device = device_open();
     static DUMP_PATH: OnceLock<Option<String>> = OnceLock::new();
@@ -719,7 +727,7 @@ fn render_submit() {
     let block_bytes = block_samples * std::mem::size_of::<i16>();
     o.blocks[k][..block_samples].copy_from_slice(&pcm[..block_samples]);
     o.held.push(k);
-    if o.priming && o.held.len() < PRIME_BLOCKS {
+    if !prime_release(o.priming, o.held.len()) {
         return;
     }
     o.priming = false;
@@ -1524,5 +1532,24 @@ mod tests {
             acnh_audio_list_output_device_name(dev_name.as_mut_ptr() as u64, 0),
             0
         );
+    }
+
+    #[test]
+    fn prime_release_holds_until_cushion_is_full() {
+        for held in 1..PRIME_BLOCKS {
+            assert!(!prime_release(true, held));
+        }
+        assert!(prime_release(true, PRIME_BLOCKS));
+    }
+
+    #[test]
+    fn prime_release_releases_immediately_when_not_priming() {
+        assert!(prime_release(false, 0));
+        assert!(prime_release(false, 1));
+    }
+
+    #[test]
+    fn prime_blocks_stay_below_max_queued() {
+        assert!(PRIME_BLOCKS < MAX_QUEUED as usize);
     }
 }

@@ -622,9 +622,7 @@ pub(crate) fn mod_roots_from(list: &str, dr: &Path) -> Vec<PathBuf> {
             continue;
         }
         if (name == "ptbr" && !mod_enabled("mods.ptbr"))
-            || (name == "speedfix60"
-                && !mod_enabled("mods.speedfix")
-                && config::config_get("video.frame_rate", "") != "60")
+            || (name == "speedfix60" && !config::speedfix_enabled())
         {
             continue;
         }
@@ -1301,6 +1299,22 @@ mod tests {
         assert_eq!(REFUSE_LOG_LINES.load(AtomicOrdering::Relaxed), 10);
         // SAFETY: test-only: restores the no-op log for the tests that follow.
         unsafe { acnh_files_set_host(&AcnhFilesHost::default()) };
+    }
+
+    #[test]
+    fn speedfix_layered_by_default_on_a_computer_and_off_when_disabled() {
+        let _g = test_guard();
+        crate::config::reset_test_state();
+        let tmp = TempDir::new("speedfix_default");
+        let root = tmp.path.join("mods/speedfix60/romfs");
+        fs::create_dir_all(&root).unwrap();
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            // An empty config: the computer default turns SpeedFix on.
+            assert_eq!(mod_roots_from("speedfix60", &tmp.path), vec![root]);
+        }
+        crate::config::config_set("mods.speedfix", "0");
+        assert!(mod_roots_from("speedfix60", &tmp.path).is_empty());
+        crate::config::reset_test_state();
     }
 
     #[test]

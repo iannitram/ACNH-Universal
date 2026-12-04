@@ -108,6 +108,7 @@ fn incomplete_module_outputs_are_not_skipped() {
     std::fs::write(req.out.join("analysis/main.bin"), "synthetic module").unwrap();
     std::fs::create_dir_all(req.out.join("gen/main")).unwrap();
     std::fs::write(req.out.join("gen/main/table.cpp"), "// synthetic table").unwrap();
+    std::fs::write(req.out.join("gen/main/profile.txt"), "none\n").unwrap();
     let mut fake = Fake::default();
     fake.tools.push(("git", "false\n"));
     let mut seen = Vec::new();
@@ -127,6 +128,11 @@ fn incomplete_module_outputs_are_not_skipped() {
         std::fs::write(
             req.out.join("gen").join(module).join("table.cpp"),
             "// synthetic table",
+        )
+        .unwrap();
+        std::fs::write(
+            req.out.join("gen").join(module).join("profile.txt"),
+            "none\n",
         )
         .unwrap();
     }

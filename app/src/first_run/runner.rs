@@ -214,7 +214,11 @@ pub(super) fn run(
                     return Err(acnh_core::Error::Build("preparation cancelled".into()));
                 }
                 let launcher = prepare::read_settings(&dirs.config.join("launcher.ini"))?;
-                prepare::finish_local_build(dirs, &vars.home, &launcher, target, &out)?;
+                let (_player, warnings) =
+                    prepare::finish_local_build(dirs, &vars.home, &launcher, target, &out)?;
+                for warning in warnings {
+                    eprintln!("warning: {warning}");
+                }
                 prepare::save_game_folder(dirs, &path)?;
                 Ok(())
             })()

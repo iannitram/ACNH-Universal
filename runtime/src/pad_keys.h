@@ -1,5 +1,5 @@
-// The PC keyboard's keys on the pad (platform_sdl_wrapper.cpp, platform_linux_wrapper.cpp,
-// platform_mac_wrapper.cpp). No SDL calls here: tests/pad_keys_test.cpp.
+// The PC keyboard's keys on the pad (crates/runtime/src/platform/sdl/input.rs, which every SDL host uses). No SDL calls here:
+// tests/pad_keys_test.cpp.
 #pragma once
 #include <cstdint>
 

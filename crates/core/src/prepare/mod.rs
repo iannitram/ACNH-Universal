@@ -53,11 +53,28 @@ pub use tools::*;
 /// The file a packaged source holds at its root: the commit the tree was cut from.
 const SOURCE_FILE: &str = "SOURCE";
 
-/// Fan mod choices, off on a fresh install.
+/// Fan mod choices: pt-BR is off on a fresh install; SpeedFix is on by default on computers
+/// (Linux, Windows, macOS) and off on Android and iOS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FanMods {
     pub ptbr: bool,
     pub speedfix: bool,
+}
+
+impl FanMods {
+    /// The choices `config` gives `target`: pt-BR stays opt-in everywhere; SpeedFix is on by
+    /// default on a computer unless `mods.speedfix` says otherwise, and off by default on
+    /// Android and iOS.
+    pub fn for_target(config: &Config, target: Os) -> FanMods {
+        let speedfix = match config.get("mods.speedfix") {
+            Some(value) => matches!(value, "1" | "true" | "on"),
+            None => target.is_computer(),
+        };
+        FanMods {
+            ptbr: config.enabled("mods.ptbr"),
+            speedfix,
+        }
+    }
 }
 
 /// What a prepare is asked to do.
@@ -117,6 +134,7 @@ fn player_output(req: &Request) -> PathBuf {
 fn stage_complete(
     stage: Stage,
     req: &Request,
+    root: &Path,
     expected_recomp_hash: &str,
     expected_player_hash: &str,
 ) -> bool {
@@ -131,12 +149,18 @@ fn stage_complete(
                 .is_file()
         }),
         Stage::Recompile => {
-            MODULES
-                .iter()
-                .all(|module| req.out.join("gen").join(module).join("table.cpp").is_file())
-                && std::fs::read_to_string(recomp_hash_file(req))
-                    .ok()
-                    .is_some_and(|recorded| recorded.trim() == expected_recomp_hash)
+            std::fs::read_to_string(recomp_hash_file(req))
+                .ok()
+                .is_some_and(|recorded| recorded.trim() == expected_recomp_hash)
+                && MODULES.iter().all(|module| {
+                    let gen = req.out.join("gen").join(module);
+                    gen.join("table.cpp").is_file()
+                        && wanted_profile(req, root, module).is_ok_and(|wanted| {
+                            std::fs::read_to_string(gen.join("profile.txt"))
+                                .ok()
+                                .is_some_and(|profile| profile.trim() == wanted)
+                        })
+                })
         }
         Stage::Shaders => req.out.join("spirv").join("summary.txt").is_file(),
         Stage::Fonts => req
@@ -420,14 +444,20 @@ fn run_stages(
         || req.fan_mods.speedfix
         || ptbr_present
         || speedfix_present;
-    let expected_recomp_hash = recomp_hash(&runner.root())?;
+    let root = runner.root();
+    let expected_recomp_hash = recomp_hash(&root)?;
     let expected_player_hash = player_hash(&runner.root(), req.target)?;
     let player_stamp_current = std::fs::read_to_string(player_hash_file(req))
         .ok()
         .is_some_and(|recorded| recorded.trim() == expected_player_hash);
     let before = STAGES.map(|stage| {
-        stage_complete(stage, req, &expected_recomp_hash, &expected_player_hash)
-            && (stage != Stage::Tools || runner.tools_current())
+        stage_complete(
+            stage,
+            req,
+            &root,
+            &expected_recomp_hash,
+            &expected_player_hash,
+        ) && (stage != Stage::Tools || runner.tools_current())
             && !(recheck
                 && matches!(
                     stage,
@@ -443,7 +473,15 @@ fn run_stages(
         if stage == Stage::Build && matches!(req.target, Os::Ios | Os::Android) {
             continue;
         }
-        if was_there && stage_complete(stage, req, &expected_recomp_hash, &expected_player_hash) {
+        if was_there
+            && stage_complete(
+                stage,
+                req,
+                &root,
+                &expected_recomp_hash,
+                &expected_player_hash,
+            )
+        {
             continue;
         }
         if stage == Stage::Build && player_output(req).is_file() && !player_stamp_current {
@@ -520,6 +558,40 @@ mod tests {
             fan_mods: FanMods::default(),
             delivery: None,
             install: None,
+        }
+    }
+
+    #[test]
+    fn fan_mods_default_to_speedfix_on_computers_only() {
+        for target in [Os::Linux, Os::Windows, Os::Mac] {
+            let mods = FanMods::for_target(&Config::default(), target);
+            assert!(!mods.ptbr, "{target:?}: pt-BR stays opt-in");
+            assert!(
+                mods.speedfix,
+                "{target:?}: a computer's SpeedFix is on by default"
+            );
+        }
+        for target in [Os::Android, Os::Ios] {
+            let mods = FanMods::for_target(&Config::default(), target);
+            assert!(!mods.ptbr);
+            assert!(!mods.speedfix, "{target:?} keeps the SpeedFix off");
+        }
+    }
+
+    #[test]
+    fn explicit_fan_mod_settings_win_over_the_target_default() {
+        let mut config = Config::default();
+        config.set("mods.ptbr", "1");
+        config.set("mods.speedfix", "0");
+        for target in [Os::Linux, Os::Windows, Os::Mac, Os::Android, Os::Ios] {
+            let mods = FanMods::for_target(&config, target);
+            assert!(mods.ptbr);
+            assert!(!mods.speedfix, "{target:?}: the explicit off wins");
+        }
+        config.set("mods.speedfix", "on");
+        for target in [Os::Android, Os::Ios] {
+            let mods = FanMods::for_target(&config, target);
+            assert!(mods.speedfix, "{target:?}: an explicit on wins");
         }
     }
 

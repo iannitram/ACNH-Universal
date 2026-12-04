@@ -6,10 +6,8 @@ use crate::sync::LockExt;
 // ---- Module loading & linking ------------------------------------------------------------------
 
 pub(super) fn put_env(name: &str, value: &str) {
-    // SAFETY: Single-threaded during boot before game threads spawn.
-    unsafe {
-        std::env::set_var(name, value);
-    }
+    // Also updates the C++ runtime's `getenv` on Windows (`NX_PRESENT_INTERVAL=2` here).
+    crate::env::set(name, value);
 }
 
 pub(super) fn find_symbol_internal(name: &str) -> u64 {
@@ -64,7 +62,7 @@ pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &s
         let path = format!("{data_dir}/{mod_name}.bin");
         let mut f = match File::open(&path) {
             Ok(f) => f,
-            Err(_) => fatal_msg(&format!("missing {path} (run tools/nso2bin.py)")),
+            Err(_) => fatal_msg(&format!("missing {path} (run Prepare again)")),
         };
         let have = f.metadata().map(|m| m.len()).unwrap_or(0);
         if have != image {
@@ -391,7 +389,7 @@ pub(super) fn game_module(name: &str) -> Option<&'static AcnhModuleInfo> {
     }
 }
 
-pub(super) extern "C" fn hle_nn_main(c: *mut AcnhCpu) {
+pub(super) extern "C-unwind" fn hle_nn_main(c: *mut AcnhCpu) {
     if let Some(sdk) = game_module("sdk") {
         init_module(c, sdk);
     }
@@ -419,7 +417,7 @@ pub(super) extern "C" fn hle_nn_main(c: *mut AcnhCpu) {
     call_internal(c, real);
 }
 
-pub(super) extern "C" fn hle_long_jmp(c: *mut AcnhCpu) {
+pub(super) extern "C-unwind" fn hle_long_jmp(c: *mut AcnhCpu) {
     // SAFETY: `c` is a valid guest CPU context.
     let (buf, val) = unsafe { ((*c).x[0], ((*c).x[1] as u32) as u64) };
     if let Some(cb) = host().game_longjmp {
@@ -428,9 +426,9 @@ pub(super) extern "C" fn hle_long_jmp(c: *mut AcnhCpu) {
     fatal_msg("longjmp handler missing");
 }
 
-pub(super) extern "C" fn hle_rtld_noop(_: *mut AcnhCpu) {}
+pub(super) extern "C-unwind" fn hle_rtld_noop(_: *mut AcnhCpu) {}
 
-pub(super) extern "C" fn hle_process_return(_: *mut AcnhCpu) {
+pub(super) extern "C-unwind" fn hle_process_return(_: *mut AcnhCpu) {
     log_msg("nn::init::Start returned");
     if let Some(cb) = host().exit_process {
         cb(0);

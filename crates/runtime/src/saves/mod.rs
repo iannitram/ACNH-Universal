@@ -450,6 +450,23 @@ mod tests {
         reset_users_state();
     }
 
+    #[test]
+    fn non_ascii_users_line_is_skipped_instead_of_panicking() {
+        let _guard = test_mutex().lock_or_recover();
+        let _crate_lock = crate::test_lock::lock();
+        let tmp = TempRoot::new("users_utf8");
+        // The `é` starts at byte 15, so byte 16 falls inside it: the old `&line[..16]` panicked.
+        let malformed = format!("0123456789abcde\u{e9}{} Bad", "x".repeat(15));
+        let valid = format!("{:016x}{:016x} Valid", ACNH_FIRST_USER_HI, 5u64);
+        fs::write(users_path(&tmp.str()), format!("{malformed}\n{valid}\n")).unwrap();
+
+        let mut st = UsersState::default();
+        load_users_locked(&tmp.str(), &mut st);
+        assert_eq!(st.users.len(), 1);
+        assert_eq!(st.users[0].lo, 5);
+        assert_eq!(st.users[0].nickname, "Valid");
+    }
+
     fn reset_swap_fault() {
         SWAP_FAIL_AFTER_ASIDE.store(false, std::sync::atomic::Ordering::SeqCst);
     }

@@ -437,7 +437,7 @@ fn walk_dir_sorted(root: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) 
     Ok(())
 }
 
-/// Collect the Linux install (`acnh` + shared libraries) and prepared `root/` assets
+/// Collect the Linux install (`acnh` + shared libraries + `mods/`) and prepared `root/` assets
 /// (`romfs.pak`, `spirv.pak`, `analysis/`, `fonts/`, `aoc/`) for cloud staging.
 pub fn collect_linux_cloud_files(
     install_dir: &Path,
@@ -476,6 +476,8 @@ pub fn collect_linux_cloud_files(
     for dir in ["analysis", "fonts", "aoc"] {
         walk_dir_sorted(&prepared_dir.join(dir), &format!("root/{dir}"), &mut files)?;
     }
+    // The fan mods sit beside the player, where the runtime reads them (mods/bundle.txt).
+    walk_dir_sorted(&install_dir.join("mods"), "mods", &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
 }

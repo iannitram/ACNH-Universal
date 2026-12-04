@@ -85,9 +85,11 @@ say "the manifest writer refuses an empty ABI or build id"
 
 # Linux mode: the same manifest, written by the same writer.
 install=$work/install
-mkdir -p "$install"
+mkdir -p "$install/mods/speedfix60/romfs"
 printf 'acnh decoy' > "$install/acnh"
 printf 'lib decoy' > "$install/libfoo.so.1"
+printf 'mods decoy' > "$install/mods/bundle.txt"
+printf 'speedfix decoy' > "$install/mods/speedfix60/romfs/a.bin"
 stage --os linux --install "$install" "$prep" "$dest" > "$work/linux.log" 2>&1 || { cat "$work/linux.log" >&2; die "Linux staging failed"; }
 python3 - "$game/linux" "$build_id" "$abi" <<'PY' || die "the Linux manifest is not valid or its size or hash is wrong"
 import hashlib, json, os, sys
@@ -95,7 +97,9 @@ folder, build_id, abi = sys.argv[1:4]
 doc = json.load(open(os.path.join(folder, "manifest.json")))
 assert doc["build_id"] == build_id and doc["nx_game_abi"] == abi, doc
 names = sorted(f["path"] for f in doc["files"])
-assert names == ["acnh", "libfoo.so.1", "root/analysis/main.bin", "root/fonts/shared.ttf", "root/romfs.pak", "root/spirv.pak"], names
+want = ["acnh", "libfoo.so.1", "mods/bundle.txt", "mods/speedfix60/romfs/a.bin",
+        "root/analysis/main.bin", "root/fonts/shared.ttf", "root/romfs.pak", "root/spirv.pak"]
+assert names == want, names
 for f in doc["files"]:
     p = os.path.join(folder, f["path"])
     assert os.path.getsize(p) == f["size"] and hashlib.sha256(open(p, "rb").read()).hexdigest() == f["sha256"], f

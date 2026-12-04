@@ -91,13 +91,14 @@ uint64_t run_button() {
 }
 
 // Settings > Controls > Confirm / cancel buttons (input.layout), as on the other hosts
-// (platform_sdl_wrapper.cpp): "console" keeps the game's A on the right face button, "xbox" puts it on the
+// (platform_win_host.cpp): "console" keeps the game's A on the right face button, "xbox" puts it on the
 // bottom one, "auto" (the default) chooses by the controller in hand: the right one on Nintendo's own pads,
 // the bottom one on every other (Xbox, PlayStation, a Razer Kishi: their bottom button is the one labelled A or
 // cross). With "console" as the default, an Xbox-labelled pad's A was the game's B: it went through dialogue
-// (A or B) but chose nothing in a menu (A only).
+// (A or B) but chose nothing in a menu (A only). Under g_in (on_input): controller_kind() would lock it a second time,
+// and a key event (a volume key, a pad button) hung the input thread until Android's ANR.
 bool xbox_layout() {
-    return acnh_platform_xbox_layout(controller_kind().c_str());
+    return acnh_platform_xbox_layout(g_pad_kind.c_str());
 }
 
 uint64_t key_to_button(int32_t k) {

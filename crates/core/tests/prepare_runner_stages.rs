@@ -99,6 +99,9 @@ fn prepare_reaches_the_rust_shader_extraction() {
 fn make_completed_stage(out: &Path, stage: Stage, target: Os) {
     make(&outputs(out, stage));
     if stage == Stage::Recompile {
+        for module in ["main", "sdk", "subsdk0"] {
+            std::fs::write(out.join("gen").join(module).join("profile.txt"), "none\n").unwrap();
+        }
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let hash = recomp_hash(&root).unwrap();
         std::fs::write(out.join("gen/.recomp-hash"), format!("{hash}\n")).unwrap();

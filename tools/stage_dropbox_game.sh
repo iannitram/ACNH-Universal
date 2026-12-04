@@ -1,7 +1,8 @@
 #!/bin/bash
 # Puts the prepared Android game where the app's in-app download finds it (issue #230; SPEC M18 and the Dropbox
 # exception): <dest>/acnh-universal-game/android/ with the game library, romfs.pak, spirv.pak, analysis/, fonts/,
-# aoc/ and manifest.json (each file's path, size and SHA-256). <dest> is the local copy of save-relay's Dropbox app
+# aoc/ and manifest.json (each file's path, size and SHA-256). The Linux desktop stage also carries the player,
+# its libraries and the fan mods (mods/ beside the player). <dest> is the local copy of save-relay's Dropbox app
 # folder (Dropbox/Apps/<app>), which the Dropbox client uploads; the app signs in to that same app and reads only
 # that folder. Only for the owner's own Dropbox: never a shared or public link, never the repo or CI (M14).
 #
@@ -54,6 +55,14 @@ if [ "$OS" = "linux" ]; then
     copy "$lib" "$DEST.new/$(basename "$lib")"
   done
   for f in romfs.pak spirv.pak; do copy "$SRC/$f" "$DEST.new/root/$f"; done
+  # The fan mods (the pt-BR translation, the SpeedFix) sit beside the player, where the runtime
+  # reads them (mods/bundle.txt): a desktop PC staged here gets 60 FPS without a hub.
+  if [ -d "$INSTALL/mods" ]; then
+    (cd "$INSTALL" && find -L mods -type f ! -name .DS_Store) | while read -r f; do
+      mkdir -p "$DEST.new/$(dirname "$f")"
+      copy "$INSTALL/$f" "$DEST.new/$f"
+    done
+  fi
   for d in analysis fonts aoc; do
     [ -d "$SRC/$d" ] || continue
     (cd "$SRC" && find -L "$d" -type f ! -name .DS_Store) | while read -r f; do

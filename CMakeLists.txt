@@ -86,7 +86,29 @@ endif()
 string(SUBSTRING "${NX_X86_LEVEL}" 1 1 NX_X86_LEVEL_NUMBER)
 set(NX_X86_MARCH "x86-64-${NX_X86_LEVEL}")  # -march (Linux; clang-cl's /clang:-march)
 if(MSVC)
-    add_compile_options(/EHsc)  # /EHsc: the player catches C++ exceptions (nx::LongJmp); clang-cl has them off
+    # /EHs, not /EHsc: the player catches C++ exceptions (nx::LongJmp), and clang-cl has them off. The "c" would let the
+    # compiler assume an extern "C" function never throws, so it may drop the catch around a call such as
+    # acnh_loader_call, which throws the guest's longjmp (issue #682; tests/eh_extern_c_test.cpp).
+    # CMake's own default flags hold /EHsc (and clang-cl spells it -EHsc) for MSVC and clang-cl, and a later /EHs does
+    # not cancel it: it is replaced here, in the base flags and every configuration's (every target below, the player
+    # and the tests, takes the flags from this directory).
+    string(REGEX REPLACE "[-/]EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+        string(REGEX REPLACE "[-/]EHsc" "/EHs" CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+    endforeach()
+    add_compile_options(/EHs)
+    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        foreach(flags
+                CMAKE_CXX_FLAGS
+                CMAKE_CXX_FLAGS_DEBUG
+                CMAKE_CXX_FLAGS_RELEASE
+                CMAKE_CXX_FLAGS_RELWITHDEBINFO
+                CMAKE_CXX_FLAGS_MINSIZEREL)
+            if("${${flags}}" MATCHES "EHsc")
+                message(FATAL_ERROR "${flags} still contains EHsc (${${flags}}); it must be /EHs so the player can catch C++ exceptions (issue #682)")
+            endif()
+        endforeach()
+    endif()
     if(NX_X86_LEVEL STREQUAL "v3")
         add_compile_options(/arch:AVX2)
     endif()
@@ -136,6 +158,10 @@ endif()
 option(NX_TESTS "Build the standalone unit tests" OFF)
 if(NX_TESTS AND NOT ANDROID)
     enable_testing()
+    # A C++ exception ends in nx::fatal at the edge to Rust, not in an unwind through a Rust frame (issue #682).
+    add_executable(host_guard_test tests/host_guard_test.cpp)
+    target_include_directories(host_guard_test PRIVATE runtime/include runtime/src)
+    add_test(NAME host_guard COMMAND host_guard_test)
     add_executable(gpu_pick_test tests/gpu_pick_test.cpp runtime/src/nvn/nvn_gpu_pick.cpp)
     target_compile_definitions(gpu_pick_test PRIVATE NX_GPU_PICK_STANDALONE)
     target_include_directories(gpu_pick_test PRIVATE runtime/src/nvn)
@@ -143,15 +169,21 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(aspect_test tests/aspect_test.cpp runtime/src/nvn/nvn_aspect.cpp)
     target_include_directories(aspect_test PRIVATE runtime/src/nvn)
     add_test(NAME aspect COMMAND aspect_test)
+    add_executable(device_class_test tests/device_class_test.cpp)
+    target_include_directories(device_class_test PRIVATE runtime/src)
+    add_test(NAME device_class COMMAND device_class_test)
     add_executable(pacing_test tests/pacing_test.cpp)
     target_include_directories(pacing_test PRIVATE runtime/src runtime/src/nvn)
     add_test(NAME pacing COMMAND pacing_test)
     add_executable(pad_keys_test tests/pad_keys_test.cpp)
     target_include_directories(pad_keys_test PRIVATE runtime/src runtime/include)
     add_test(NAME pad_keys COMMAND pad_keys_test)
-    add_executable(pad_choice_test tests/pad_choice_test.cpp)
-    target_include_directories(pad_choice_test PRIVATE runtime/src)
-    add_test(NAME pad_choice COMMAND pad_choice_test)
+    if(WIN32)
+        # A LongJmp thrown through an extern "C" function reaches the caller's catch (needs /EHs, set above).
+        add_executable(eh_extern_c_test tests/eh_extern_c_test.cpp tests/eh_extern_c_thrower.cpp)
+        target_include_directories(eh_extern_c_test PRIVATE runtime/include)
+        add_test(NAME eh_extern_c COMMAND eh_extern_c_test)
+    endif()
     add_executable(budget_test tests/budget_test.cpp)
     target_include_directories(budget_test PRIVATE games/acnh)
     add_test(NAME budget COMMAND budget_test)
@@ -249,6 +281,11 @@ if(NX_TESTS AND NOT ANDROID)
         target_compile_options(layout_test PRIVATE -UNDEBUG)
         target_link_libraries(layout_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
         add_test(NAME compact_layout COMMAND layout_test)
+        # A C++ LongJmp (the static build's guest longjmp) crosses a Rust C-unwind frame (issue #682).
+        add_executable(loader_unwind_test tests/loader_unwind_test.cpp)
+        target_include_directories(loader_unwind_test PRIVATE runtime/include "${NX_RUNTIME_INCLUDE}")
+        target_link_libraries(loader_unwind_test PRIVATE "${NX_RUNTIME_ARCHIVE}")
+        add_test(NAME loader_unwind COMMAND loader_unwind_test)
         add_executable(desktop_layout_test tests/desktop_layout_test.cpp)
         target_include_directories(desktop_layout_test PRIVATE runtime/include)
         add_test(NAME desktop_layout COMMAND desktop_layout_test)
@@ -292,7 +329,10 @@ if(NX_TESTS AND NOT ANDROID)
         if(NX_RUNTIME_ARCHIVE)
             add_executable(memguard_test tests/memguard_test.cpp runtime/src/memory_wrapper.cpp)
             target_include_directories(memguard_test PRIVATE runtime/include runtime/src "${NX_RUNTIME_INCLUDE}")
-            target_link_libraries(memguard_test PRIVATE "${NX_RUNTIME_ARCHIVE}" psapi userenv ntdll ws2_32 bcrypt synchronization advapi32 dbghelp)  # what Rust std links on windows-msvc
+            # What Rust std links on windows-msvc, plus what the runtime's platform/windows.rs calls: dxgi (CreateDXGIFactory1,
+            # wait_vblank) and winmm (timeBeginPeriod, tune_process).
+            target_link_libraries(memguard_test PRIVATE "${NX_RUNTIME_ARCHIVE}" psapi userenv ntdll ws2_32 bcrypt synchronization advapi32 dbghelp
+                                  dxgi winmm)
         else()
             add_executable(memguard_test tests/memguard_test.cpp)
             target_link_libraries(memguard_test PRIVATE psapi)
@@ -650,15 +690,16 @@ elseif(IOS)
         message(FATAL_ERROR "MoltenVK not found at ${NX_IOS_MOLTENVK}: run tools/build_ios.sh <sdk>")
     endif()
     # save-relay in the player (issue #172): the Rust runtime library, built by tools/build_ios.sh
-    # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports acnh_relay_before_game and
-    # acnh_relay_after_game (platform_mac_wrapper.cpp calls them); the generic block below links it.
+    # (RUSTFLAGS="--cfg acnh_sdl_host" cargo build -p acnh-runtime --release --target aarch64-apple-ios[-sim]), exports
+    # acnh_relay_before_game and acnh_relay_after_game (crates/runtime/src/platform/unix_main.rs and the shared C++ host
+    # call them); the generic block below links it.
     if(NOT NX_RUNTIME_ARCHIVE)
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE is not set: run tools/build_ios.sh <sdk> (it builds libacnh_runtime.a)")
     endif()
     # The small .ipa's first-start download (issue #231): Objective-C++ beside the player, a background URLSession and
     # its screens; its plan, checks and Dropbox sign-in are in the Rust runtime library above (appgame_ios.rs).
     enable_language(OBJCXX)
-    add_executable(${NX_GAME} MACOSX_BUNDLE ${NX_RUNTIME_SOURCES} runtime/src/platform_mac_wrapper.cpp
+    add_executable(${NX_GAME} MACOSX_BUNDLE ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp
                    runtime/src/cpu_profile.cpp runtime/src/app_icon.cpp runtime/src/appgame_ios.mm)
     set_source_files_properties(runtime/src/appgame_ios.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-std=c++20")
     target_compile_definitions(${NX_GAME} PRIVATE NX_APPGAME_ABI="${NX_GAME_ABI}")
@@ -695,8 +736,8 @@ elseif(APPLE)
     # (brew install sdl3 vulkan-headers vulkan-loader molten-vk).
     find_package(SDL3 REQUIRED CONFIG)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS /opt/homebrew/include /usr/local/include)
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_mac_wrapper.cpp runtime/src/cpu_profile.cpp
-                   runtime/src/app_icon.cpp runtime/src/test_virtual_pad.cpp)
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp
+                   runtime/src/cpu_profile.cpp runtime/src/app_icon.cpp runtime/src/test_virtual_pad.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
     target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3)
     if(NX_GAME_FROM_FOLDER)
@@ -717,14 +758,15 @@ elseif(APPLE)
     endif()
     target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden)
     # The executable loads near 0x1_0000_0000, below the guest ranges (0x40_0000_0000 and up). The game runs on its
-    # own thread with a 64 MiB stack (platform_mac_wrapper.cpp), so the main thread's stack size does not matter.
+    # own thread with a 64 MiB stack (crates/runtime/src/platform/unix_main.rs), so the main thread's stack size does
+    # not matter.
 elseif(UNIX)
     # Linux: SDL3 (window, input, audio) and the system Vulkan loader, as on macOS. SDL3 from the distribution or a
     # local build (-DCMAKE_PREFIX_PATH=<its install prefix>).
     find_package(SDL3 REQUIRED CONFIG)
     find_package(Threads REQUIRED)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS "${NX_VULKAN_SDK}/include" /usr/include /usr/local/include)
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_linux_wrapper.cpp runtime/src/cpu_profile.cpp
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_unix_host.cpp runtime/src/cpu_profile.cpp
                    runtime/src/app_icon.cpp)
     target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_GAME_DIR}" "${NX_VULKAN_INCLUDE}")
     target_link_libraries(${NX_GAME} PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
@@ -750,14 +792,15 @@ elseif(UNIX)
         nx_add_soft_fma(${NX_GAME})
     endif()
     # The executable (PIE) loads near 0x55_5555_0000_0000, far above the guest ranges (0x40_0000_0000 and up). The
-    # game runs on its own thread with a 64 MiB stack (platform_linux_wrapper.cpp).
+    # game runs on its own thread with a 64 MiB stack (crates/runtime/src/platform/unix_main.rs).
 else()
-    # Windows: SDL3 (window, input, audio, pickers: platform_sdl_wrapper.cpp) from SDL's VC development package
-    # (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the OS part in platform_win_wrapper.cpp, and the
-    # Vulkan loader of the GPU driver. Vulkan headers: NX_VULKAN_INCLUDE (the setup's Vulkan-Headers) or the LunarG SDK.
+    # Windows: SDL3 (window, input, audio, pickers; the C++ host hooks in platform_win_host.cpp) from SDL's VC
+    # development package (-DCMAKE_PREFIX_PATH=<SDL3-x.y.z>, Prepare fetches it), the rest in Rust (platform/windows.rs,
+    # platform/windows_main.rs), and the Vulkan loader of the GPU driver. Vulkan headers: NX_VULKAN_INCLUDE (the setup's
+    # Vulkan-Headers) or the LunarG SDK.
     find_package(SDL3 REQUIRED CONFIG)
     find_path(NX_VULKAN_INCLUDE vulkan/vulkan.h HINTS "${NX_VULKAN_SDK}/Include")
-    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win_wrapper.cpp runtime/src/platform_sdl_wrapper.cpp
+    add_executable(${NX_GAME} ${NX_RUNTIME_SOURCES} runtime/src/platform_win_host.cpp
                    runtime/src/app_icon.cpp assets/acnhrecomp.manifest)
     nx_add_windows_rc(${NX_GAME} assets/acnhrecomp.rc)
     # Parsing these again took most of the runtime's compile time. Each file still includes what it uses: the other
@@ -835,7 +878,8 @@ endif()
 set(NX_RUNTIME_ARCHIVE "" CACHE FILEPATH "Rust runtime static library")
 set(NX_RUNTIME_INCLUDE "" CACHE PATH "Directory containing cbindgen's acnh_runtime.h")
 if(NX_RUNTIME_ARCHIVE OR NX_RUNTIME_INCLUDE)
-    # The header is optional on iOS, whose player declares the two relay functions itself (platform_mac_wrapper.cpp).
+    # The header is optional on iOS, whose player declares the relay functions it calls itself
+    # (crates/runtime/src/platform/unix_main.rs and platform_wrapper.cpp).
     if(NOT EXISTS "${NX_RUNTIME_ARCHIVE}" OR (NOT IOS AND NOT EXISTS "${NX_RUNTIME_INCLUDE}/acnh_runtime.h"))
         message(FATAL_ERROR "NX_RUNTIME_ARCHIVE and NX_RUNTIME_INCLUDE must name built runtime artifacts")
     endif()

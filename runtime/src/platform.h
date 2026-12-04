@@ -1,5 +1,6 @@
-// What the runtime needs from the host OS. platform_mac_wrapper.cpp, platform_linux_wrapper.cpp,
-// platform_android_wrapper.cpp and, on Windows, platform_win_wrapper.cpp with platform_sdl_wrapper.cpp implement it.
+// What the runtime needs from the host OS. The Linux, macOS and iOS hosts are Rust
+// (crates/runtime/src/platform/unix.rs and unix_main.rs); platform_android_wrapper.cpp and, on Windows,
+// platform_win_host.cpp (with crates/runtime/src/platform/windows.rs and windows_main.rs) implement it.
 #pragma once
 
 #include <cstddef>
@@ -101,6 +102,9 @@ void* create_window();       // native window handle for the Vulkan surface (HWN
 // Blocks until the next vertical blank of the display that shows the window (Windows: DXGI), and returns its time
 // (monotonic_ns); 0 when there is none to wait on, at once.
 uint64_t wait_vblank();
+#if defined(_WIN32)
+void tune_process();  // 1 ms timer resolution, no EcoQoS power throttling (platform/windows.rs)
+#endif
 // Changes when the window is on another display, or its display's mode or refresh rate is another (where wait_vblank
 // has vblanks to wait on; else always the same).
 uint64_t display_generation();
@@ -121,6 +125,8 @@ void window_size(uint32_t& w, uint32_t& h);  // client size in pixels
 void screen_size(uint32_t& w, uint32_t& h);  // the display's own size, landscape (Android; the window on PC)
 // The render scale to use when the player sets none: 1 on fast GPUs, less on slower ones (Android).
 float default_render_scale();
+// video.mode's default: "docked" (1080p) or "handheld" (720p). Android picks it by device class (#670); "docked" elsewhere.
+std::string default_video_mode();
 // The Saves page's Sync now (issue #260): save sync inside the game (Save Relay; crates/runtime relay.rs) on Android
 // and iOS. Elsewhere the launcher syncs, and `offered` is false. The codes are relay.rs's SyncReady and SyncNow.
 enum SaveSyncReady { kSyncReady = 0, kSyncOff, kSyncStartedOff, kSyncBusy, kSyncSignedOut, kSyncNotBooted };
@@ -170,17 +176,25 @@ float dynamic_render_scale();
 // The settings' defaults that differ on phones: there the 3D picture's rows follow the GPU ("auto", above) and FSR
 // brings it to the screen's size.
 #if defined(__ANDROID__)
+inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "auto";
 inline constexpr const char* kDefaultUpscaler = "fsr";
 inline constexpr const char* kDefaultAspect = "auto";  // the whole phone screen (20:9 ...), no side bars
+inline constexpr const char* kDefaultFullscreen = "0";  // the phone's game is always the screen; kept as before
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
+inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "native";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "auto";  // iPad / iPhone screen's own shape
+inline constexpr const char* kDefaultFullscreen = "0";  // the iPad's game is always the screen; kept as before
 #else
-inline constexpr const char* kDefaultResolution = "native";
+inline constexpr bool kComputer = true;
+// Computers render at 1080 rows unless config.ini or a preset chooses another resolution (#669).
+inline constexpr const char* kDefaultResolution = "1080";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "16:9";
+// A computer opens borderless fullscreen unless config.ini or NX_FULLSCREEN chooses a window (#710).
+inline constexpr const char* kDefaultFullscreen = "1";
 #endif
 
 // NpadButton bits (console layout: A is the right face button, B the bottom one).
@@ -199,8 +213,8 @@ struct PadState {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
-// Players 2.. (index 1..kMaxPlayers-1): one more controller each (platform_mac_wrapper.cpp,
-// platform_linux_wrapper.cpp). false while that player has none, and on hosts that only drive player 1.
+// Players 2.. (index 1..kMaxPlayers-1): one more controller each (the shared SDL host). false
+// while that player has none, and on hosts that only drive player 1.
 constexpr int kMaxPlayers = 4;
 bool read_player_pad(int index, PadState& p);
 void rumble(float low_freq, float high_freq, uint32_t duration_ms);
@@ -263,6 +277,7 @@ void thermal_frame(uint64_t interval_ns);  // one of the game's frames shown, th
 // role 0: the thread that replays and presents (frame_presented ticks it); 1: the game's main thread.
 void frame_thread_tick(int role);
 void frame_helper_tick();  // a helper thread of the frame, placed with the game main thread (NX_AFFINITY)
+void frame_game_main_thread();  // the game main thread at its start: placed by the presenter (NX_AFFINITY, #676)
 // The host thread id of a role (0 replay+present, 1 game main) as last seen by frame_thread_tick, 0 before (sampler.cpp).
 uint64_t frame_thread_id(int role);
 void frame_presented();  // after each present to the display
