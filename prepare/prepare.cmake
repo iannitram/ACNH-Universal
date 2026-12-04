@@ -2,9 +2,11 @@
 # recomp/recomp.cmake (nx_recomp) and with NX_GAME_ABI computed:
 #   nx_gamelib    the game's library for each platform, compiled with zig from the recompiled code (gamelib/)
 #   nx_prepare    the stages on a worker thread (prepare.h: prep::start / status / cancel)
-#   acnh_prepare  the command line (prepare_cli.cpp), on desktop
-#   nx_prepare_jni  Android: libacnh_prepare.so, the app's preparation (prepare_jni.cpp; android/java Prepare)
-# nx_gamelib and nx_prepare are plain C++20 and the OS's process calls: they build for Android too.
+#   acnh_prepare  the command line (prepare_cli.cpp)
+# Desktop only: the APK carries no on-phone preparation (#721).
+if(ANDROID)
+    return()
+endif()
 if(NOT TARGET nx_prepare_io)
     include(${CMAKE_CURRENT_LIST_DIR}/io/io.cmake)
 endif()
@@ -81,23 +83,12 @@ target_compile_definitions(nx_prepare PRIVATE NX_RECOMP_SOURCE="${NX_RECOMP_SOUR
 target_link_libraries(nx_prepare PUBLIC nx_prepare_io nx_recomp nx_gamelib Threads::Threads)
 set_target_properties(nx_prepare PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-if(ANDROID)
-    # The phone's own preparation, apart from the player's libacnh.so (preparing loads no runtime and no game): JNI
-    # calls for PrepareNative.java, the static libraries' symbols kept inside. 16 KB page alignment, as the app's other
-    # libraries.
-    add_library(nx_prepare_jni SHARED "${NX_PREPARE_DIR}/prepare_jni.cpp")
-    set_target_properties(nx_prepare_jni PROPERTIES OUTPUT_NAME acnh_prepare CXX_VISIBILITY_PRESET hidden)
-    target_link_libraries(nx_prepare_jni PRIVATE nx_prepare log)
-    target_link_options(nx_prepare_jni PRIVATE -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL)
-    set(NX_PREPARE_TARGETS nx_gamelib nx_prepare nx_prepare_jni)
-else()
-    add_executable(acnh_prepare "${NX_PREPARE_DIR}/prepare_cli.cpp")
-    target_link_libraries(acnh_prepare PRIVATE nx_prepare)
-    if(WIN32)
-        target_link_libraries(acnh_prepare PRIVATE shell32)  # CommandLineToArgvW (io/args_utf8.h)
-    endif()
-    set(NX_PREPARE_TARGETS nx_gamelib nx_prepare acnh_prepare)
+add_executable(acnh_prepare "${NX_PREPARE_DIR}/prepare_cli.cpp")
+target_link_libraries(acnh_prepare PRIVATE nx_prepare)
+if(WIN32)
+    target_link_libraries(acnh_prepare PRIVATE shell32)  # CommandLineToArgvW (io/args_utf8.h)
 endif()
+set(NX_PREPARE_TARGETS nx_gamelib nx_prepare acnh_prepare)
 
 foreach(t ${NX_PREPARE_TARGETS})
     if(MSVC)

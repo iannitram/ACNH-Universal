@@ -80,30 +80,17 @@ From the Importer's `src/gamelib/` (its runtime copies were identical to `runtim
 
 - zig 0.17.0: `acnh-universal dev fetch-zig <host> <dest>` (x86_64-linux, aarch64-linux, x86_64-windows, aarch64-macos), checked
   against ziglang.org's SHA-256 and trimmed to the four targets (about 335 MB, 12,000 files). The release carries it
-  as `tools/zig/` beside the launcher and `acnh_prepare` (in ACNHRecomp.app: `Contents/Resources/tools/zig/`; Android:
-  `libzig.so` in the APK's native libraries, `--android` trimming its lib folder to the phone's own platform, about
-  75 MB, unpacked from the APK's `assets/zig-lib.zip` with its `sizes.txt`: `--zig-lib`).
+  as `tools/zig/` beside the launcher and `acnh_prepare` (in ACNHRecomp.app: `Contents/Resources/tools/zig/`).
 - The shader tool: `acnh-universal dev shader-tool <rid> <dest>` builds `tools/maxwell/spirv_harness` NativeAOT (one
   executable of about 5 MB, no .NET needed where it runs; .NET 10 SDK to build it), carried as `tools/shaders/`
-  (in ACNHRecomp.app: `Contents/Resources/tools/shaders/`; Android: `linux-bionic-arm64`, `libspirv_harness.so` in the
-  APK). Upstream's retired release scripts put both there.
-
-## On Android (`prepare_jni.cpp`)
-
-The app prepares the game folder on the phone itself: `libacnh_prepare.so` (`nx_prepare_jni`, apart from the
-player's `libacnh.so`) gives `android/java/io/github/acnhrecomp/PrepareNative.java` the probe, `prep::start`,
-`status` (with the log lines numbered, so the screen and the notification both read them) and `cancel`, as UTF-8
-requests and JSON answers. `Prepare.java` is the screen (the check translated, the game folder, the add-on, the
-stages), `PrepareService.java` the foreground service that runs it (wake lock, notification, the tools made ready);
-`tools/build_android.sh` builds the library and carries the tools. The log goes to `.import/prepare.log` in the game
-folder once it ends.
+  (in ACNHRecomp.app: `Contents/Resources/tools/shaders/`). Upstream's retired release scripts put both there.
 
 ## recomp/
 
 `recomp/*.py` (`python -m recomp`) ported to C++. Taken from ACNHRecomp-Importer v1.0.7 (`src/recomp/`, MIT, same
 author) unchanged, except for the include paths and the command line's name.
 
-- `nx_recomp`: static library, C++20 with no desktop-only code (it builds for Android too). `rc::recompile()`
+- `nx_recomp`: static library, C++20 with no desktop-only code. `rc::recompile()`
   (`recomp.h`); `rc::acnh_data()` (`acnh_data.h`): `games/acnh/versions.txt`, `games/acnh/hooks*.txt` and the
   SpeedFix, embedded at build time.
 - `acnh_recomp`: the command line, with `python -m recomp`'s arguments:
@@ -112,8 +99,9 @@ author) unchanged, except for the include paths and the command line's name.
   text, so a Capstone version bump changes the output. The Rust recompiler uses Capstone 5.0.6 (`capstone-sys`), this copy 5.0.7 (ADR 0007).
 - `acnh/speedfix-*.pchtxt`: tmouh's SpeedFix for main, CC BY-NC 4.0 (`acnh/SPEEDFIX.md`).
 
-`recomp/recomp.cmake` and `prepare.cmake` build them; the top `CMakeLists.txt` includes them on desktop, except in a
-build of the generated code (`NX_GEN_PROBE`), and always on Android (`libacnh_prepare.so`). `io/`, `gamelib/` and `prepare.cpp` are plain C++20 too.
+`recomp/recomp.cmake` and `prepare.cmake` build them; the top `CMakeLists.txt` includes them on desktop only, except in
+a build of the generated code (`NX_GEN_PROBE`). `prepare.cmake` returns early on Android, so the APK carries no
+preparation (#721). `io/`, `gamelib/` and `prepare.cpp` are plain C++20 too.
 
 ## The source guard
 

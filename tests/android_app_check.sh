@@ -4,7 +4,7 @@
 # 2. android/res/xml/data_extraction_rules.xml excludes game/ from both cloud-backup and device-transfer.
 # 3. Home is the only MAIN/LAUNCHER activity and holds the app shortcuts; LauncherActivity (Slint) is not exported (#363).
 # 4. Home takes nothing from outside beyond the icon (#364): NativeActivity is not exported, only SignInReturn holds the
-#    acnhrecomp filter, and Home takes the game folder from Prepare in-process, never from an intent extra.
+#    acnhrecomp filter, and no install_from extra is read or written. The on-phone Prepare is gone (#721).
 # 5. runtime/src/platform_android_wrapper.cpp (and the Rust platform module) does not reference data_root.txt or /storage/emulated/0/.
 set -euo pipefail
 
@@ -115,12 +115,30 @@ def src(n):
 sir = src("SignInReturn")
 if "getData()" not in sir or re.search(r"getExtras|get[A-Za-z]*Extra\(|putExtras|new Intent\(getIntent", sir):
     sys.exit("SignInReturn.java: must forward the Uri only, no extras (#364)")
-home, prepare = src("Home"), src("Prepare")
-if '"install_from"' in home + prepare:
+home = src("Home")
+if '"install_from"' in home:
     sys.exit("install_from must not travel in an intent extra: Home is exported (#364)")
-if "pendingInstall" not in home or "Home.pendingInstall" not in prepare:
-    sys.exit("Home.java/Prepare.java: the prepared folder must be handed over in-process (Home.pendingInstall) (#364)")
 PY
+
+# The on-phone Prepare left the app in #721: no Prepare screen, service or native library remains.
+for gone in Prepare.java PrepareService.java PrepareNative.java; do
+    if [ -e "$root/android/java/io/github/acnhrecomp/$gone" ]; then
+        printf 'android_app_check: %s must be gone with the on-phone Prepare (#721)\n' "$gone" >&2
+        exit 1
+    fi
+done
+set +e
+left=$(grep -rnE 'PrepareService|PrepareNative|acnh_prepare' "$root/android")
+rc=$?
+set -e
+if [ "$rc" -gt 1 ]; then
+    printf 'android_app_check: grep failed (%s) looking for the on-phone Prepare\n' "$rc" >&2
+    exit 1
+fi
+if [ "$rc" -eq 0 ]; then
+    printf 'android_app_check: the on-phone Prepare still appears in android/ (#721):\n%s\n' "$left" >&2
+    exit 1
+fi
 
 for path in "$plat" "$plat_rs"; do
     [ -e "$path" ] || { printf 'android_app_check: %s is missing; point check 5 at where it moved\n' "$path" >&2; exit 1; }
@@ -139,4 +157,4 @@ if [ "$rc" -eq 0 ]; then
     exit 1
 fi
 
-printf 'android_app_check: private storage manifest, Home as launcher, no outside install_from or sign-in filter on Home, rules, and platform_android_wrapper.cpp OK\n'
+printf 'android_app_check: private storage manifest, Home as launcher, no outside install_from or sign-in filter on Home, no on-phone Prepare, rules, and platform_android_wrapper.cpp OK\n'

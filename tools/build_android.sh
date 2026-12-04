@@ -11,13 +11,8 @@
 # The first build that finds none there takes this checkout's old private/android-debug.keystore (the key the phone
 # already has), else makes a new one, and says so: back that file up, a lost key means an uninstall. Its password and
 # alias: ACNH_ANDROID_KEYSTORE_PASS (default android) and ACNH_ANDROID_KEY_ALIAS (default debug).
-# The APK also prepares the game folder on the phone (Prepare.java, prepare/prepare_jni.cpp: lib<game>_prepare.so)
-# with the tools it carries as native libraries, the only files Android lets an app run: libzig.so (zig for
-# aarch64-linux, acnh-universal dev fetch-zig --android) with its lib folder as assets/zig-lib.zip, and
-# libspirv_harness.so (the shader tool built NativeAOT for linux-bionic-arm64, acnh-universal dev shader-tool: the
-# .NET 10 SDK, on Linux). Made
-# once into private/android-tools/ (PREPARE_TOOLS= another folder; a spirv_harness put in its shaders/ is used as it
-# is).
+# The APK carries no on-phone preparation (#721): the game folder is prepared on a computer (or a hub) and gets to
+# the phone from a paired hub, the in-app Dropbox download (#230), or a copy on the device.
 #
 # usage: tools/build_android.sh [--install] [--jobs N] [--no-game] [--launcher] [--gen DIR] [--build DIR] [--out DIR]
 #   --gen DIR: the game's recompiled code (default private/<game>/gen). Prepare passes the folder it just recompiled.
@@ -27,9 +22,7 @@
 #   --launcher: also build and pack the Slint launcher (libacnh_app.so, LauncherActivity). Off by default: the icon
 #   opens Home, and the Slint app cannot yet download, prepare or start the game on Android (#363).
 #   --no-game: the app only, without the game set up here (what a release carries)
-#   --no-phone-prepare: leave out the on-phone Prepare's tools (zig, the shader tool, which builds only on Linux); the
-#   app then says on its Prepare screen that this build does not carry them. For an APK whose game comes prepared
-#   from a computer (a hub, or the in-app Dropbox download, issue #230).
+#   --no-phone-prepare: accepted and ignored, for old callers: the on-phone Prepare left the app (#721).
 #   the Vulkan headers: private/third_party/Vulkan-Headers-1.4.357 (tools/setup_acnh.sh; the NDK's are older than
 #   what the runtime calls)
 #   libvpx (the movies, #253): private/third_party/libvpx-android (NX_VPX_DIR= another folder), built by
@@ -77,7 +70,7 @@ while [ $# -gt 0 ]; do
     --jobs) JOBS=$2; shift ;;
     --no-game) GAMELIB=0 ;;
     --launcher) LAUNCHER=1 ;;
-    --no-phone-prepare) PHONE_PREPARE=0 ;;
+    --no-phone-prepare) ;;  # accepted and ignored: the on-phone Prepare left the app (#721)
     --gen) [ $# -ge 2 ] || { echo "--gen needs a folder"; exit 1; }; GEN_ARG=$(absolute "$2"); shift ;;
     --build) [ $# -ge 2 ] || { echo "--build needs a folder"; exit 1; }; BUILD=$(absolute "$2"); shift ;;
     --out) [ $# -ge 2 ] || { echo "--out needs a folder"; exit 1; }; OUT=$(absolute "$2"); shift ;;
@@ -142,39 +135,6 @@ if [ -f private/android-debug.keystore ] && ! cmp -s private/android-debug.keyst
   echo "note: private/android-debug.keystore is not the signing key ($KEY) and is not used"
 fi
 
-# The preparation's tools (prepare/README.md "The tools it runs"), made once.
-TOOLS=${PREPARE_TOOLS:-private/android-tools}
-if [ "${PHONE_PREPARE:-1}" = 1 ]; then
-if [ ! -f "$TOOLS/zig/zig" ] || [ ! -f "$TOOLS/zig/sizes.txt" ]; then
-  echo "== zig for the phone (acnh-universal dev fetch-zig aarch64-linux --android)"
-  cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev fetch-zig aarch64-linux "$TOOLS/zig" --android ||
-    { echo "zig could not be downloaded into $TOOLS/zig (no network?): the APK carries it to prepare the game"; exit 1; }
-fi
-# Built again when .NET's licence texts are not beside it (one built before they were copied): the APK needs them.
-if [ ! -f "$TOOLS/shaders/spirv_harness" ] || [ ! -s "$TOOLS/shaders/LICENSE-dotnet.txt" ] ||
-   [ ! -s "$TOOLS/shaders/THIRD-PARTY-NOTICES-dotnet.txt" ]; then
-  echo "== the shader tool for the phone (acnh-universal dev shader-tool linux-bionic-arm64)"
-  if [ "$(uname)" != Linux ] || ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then
-    echo "The shader tool the APK carries (spirv_harness, NativeAOT for linux-bionic-arm64) is built with the .NET 10"
-    echo "SDK on Linux: not found here ($(uname); dotnet SDKs: $(dotnet --list-sdks 2>/dev/null | cut -d' ' -f1 | tr '\n' ' '))."
-    echo "Install it (https://dotnet.microsoft.com/download/dotnet/10.0) and run this again, or put a spirv_harness"
-    echo "built on Linux with acnh-universal dev shader-tool linux-bionic-arm64 <dest> into $TOOLS/shaders/, with the two"
-    echo "licence texts it leaves beside it (LICENSE-dotnet.txt, THIRD-PARTY-NOTICES-dotnet.txt)."
-    exit 1
-  fi
-  ANDROID_NDK_ROOT=$NDK PATH="$NDK/toolchains/llvm/prebuilt/$HOST/bin:$PATH" \
-    cargo run -q --release --locked -p acnh-cli --bin acnh-universal -- dev shader-tool linux-bionic-arm64 "$TOOLS/shaders" > "$TOOLS/shaders.log" 2>&1 ||
-    { tail -20 "$TOOLS/shaders.log"; echo "the shader tool did not build (log: $TOOLS/shaders.log)"; exit 1; }
-fi
-# zig's lib folder with its sizes.txt at its top, as the asset the app unpacks (PrepareService.java); zipped again
-# when zig changes
-if [ ! -f "$TOOLS/zig-lib.zip" ] || [ "$TOOLS/zig/sizes.txt" -nt "$TOOLS/zig-lib.zip" ]; then
-  rm -f "$TOOLS/zig-lib.zip.tmp"
-  (cd "$TOOLS/zig/lib" && zip -q -r -9 ../../zig-lib.zip.tmp .)
-  (cd "$TOOLS/zig" && zip -q -9 ../zig-lib.zip.tmp sizes.txt)
-  mv "$TOOLS/zig-lib.zip.tmp" "$TOOLS/zig-lib.zip"
-fi
-fi  # PHONE_PREPARE
 GEN=${GEN_ARG:-$PWD/private/$GAME/gen}
 if [ $GAMELIB = 0 ]; then
   BUILD=private/$GAME/build-android-app
@@ -234,7 +194,7 @@ cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 grep -q 'NX_NO_VPX' "$BUILD/build.ninja" &&
   { echo "error: the app is configured without libvpx (NX_NO_VPX; $VPX): the movies would be black" >&2; exit 1; }
 
-TARGETS="$GAME nx_prepare_jni"
+TARGETS="$GAME"
 # (NX_ANDROID_GAME_IN_APP=ON in the build's cache, for comparisons: no separate game library)
 [ $GAMELIB = 1 ] && ninja -C "$BUILD" -t targets all | grep -q "^lib${GAME}_game.so:" && TARGETS="$TARGETS ${GAME}_game"
 echo "== build $TARGETS with $JOBS jobs (the first time compiles the whole game: ~$(( 300 / JOBS + 5 )) min)"
@@ -247,14 +207,8 @@ echo "== package"
 STRIP=$NDK/toolchains/llvm/prebuilt/$HOST/bin/llvm-strip
 rm -rf "$OUT"; mkdir -p "$OUT/lib/arm64-v8a"
 "$STRIP" --strip-unneeded -o "$OUT/lib/arm64-v8a/lib$GAME.so" "$BUILD/lib$GAME.so"
-"$STRIP" --strip-unneeded -o "$OUT/lib/arm64-v8a/lib${GAME}_prepare.so" "$BUILD/lib${GAME}_prepare.so"
 [ $LAUNCHER = 1 ] && "$STRIP" --strip-unneeded -o "$OUT/lib/arm64-v8a/libacnh_app.so" "$LAUNCHER_LIB"
 cp "$NDK/toolchains/llvm/prebuilt/$HOST/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/lib/arm64-v8a/"
-# The preparation's tools, run from the app's native library folder (extractNativeLibs in the manifest)
-if [ "${PHONE_PREPARE:-1}" = 1 ]; then
-  cp "$TOOLS/zig/zig" "$OUT/lib/arm64-v8a/libzig.so"
-  cp "$TOOLS/shaders/spirv_harness" "$OUT/lib/arm64-v8a/libspirv_harness.so"
-fi
 # The game's code, for the game folder on the phone: beside the APK, not in it.
 [[ " $TARGETS " == *" ${GAME}_game "* ]] && "$STRIP" --strip-unneeded -o "$OUT/lib${GAME}_game.so" "$BUILD/lib${GAME}_game.so"
 # Home.java: javac, then d8 to classes.dex.
@@ -288,33 +242,21 @@ if [ -f "$VPX/lib/libvpx.a" ]; then
   cp "$VPX/LICENSE" "$OUT/assets/licenses/LICENSE-libvpx.txt"
   cp "$VPX/PATENTS" "$OUT/assets/licenses/PATENTS-libvpx.txt"
 fi
-# Capstone (BSD 3-clause, LLVM's licence for its tables) and tmouh's SpeedFix (CC BY-NC 4.0: its attribution) are built
-# into libacnh_prepare.so (the recompiler): their notices
-cp third_party/capstone/LICENSE.TXT "$OUT/assets/licenses/LICENSE-capstone.txt"
-cp third_party/capstone/LICENSE_LLVM.TXT "$OUT/assets/licenses/LICENSE-capstone-llvm.txt"
+# tmouh's SpeedFix (CC BY-NC 4.0: its attribution) can be in the recompiled game code: its notice
 cp prepare/recomp/acnh/SPEEDFIX.md "$OUT/assets/licenses/SPEEDFIX.txt"
-# zig's licence (MIT; LLVM's and the libraries' own are in its lib folder) and that folder, unpacked on the phone
-if [ "${PHONE_PREPARE:-1}" = 1 ]; then
-  cp "$TOOLS/zig/LICENSE" "$OUT/assets/licenses/LICENSE-zig.txt"
-  cp "$TOOLS/zig-lib.zip" "$OUT/assets/zig-lib.zip"
-fi
 # The fonts built into libacnh.so (the menus'): their licences ask for their text in the package
 cp assets/fonts/*.txt "$OUT/assets/licenses/"
-# This project's and SuperMarioWonderRecomp's; the shader tool's (and a part of libacnh.so); what is linked into
-# libacnh.so (Dear ImGui, when it is, and zstd); libadrenotools' and its linkernsbypass'; the NDK's (libc++_shared.so)
+# This project's and SuperMarioWonderRecomp's; Ryujinx's (a part of libacnh.so: the shaders' SupportBuffer layout);
+# what is linked into libacnh.so (Dear ImGui, when it is, and zstd); libadrenotools' and its linkernsbypass'; the
+# NDK's (libc++_shared.so)
 cp LICENSE "$OUT/assets/licenses/LICENSE.txt"
-cp third_party/licenses/*.txt "$OUT/assets/licenses/"
+cp third_party/licenses/LICENSE-Ryubing.txt "$OUT/assets/licenses/"
 IMGUI=private/third_party/imgui
 [ ! -f "$IMGUI/imgui.cpp" ] || cp "$IMGUI/LICENSE.txt" "$OUT/assets/licenses/LICENSE-imgui.txt"
 cp "$BUILD/_deps/zstd-src/LICENSE" "$OUT/assets/licenses/LICENSE-zstd.txt"
 cp "$BUILD/_deps/adrenotools-src/LICENSE" "$OUT/assets/licenses/LICENSE-adrenotools.txt"
 cp "$BUILD/_deps/adrenotools-src/lib/linkernsbypass/LICENSE" "$OUT/assets/licenses/LICENSE-linkernsbypass.txt"
 cp "$NDK/NOTICE.toolchain" "$OUT/assets/licenses/NOTICE-ndk-toolchain.txt"
-# .NET's, from the runtime package the shader tool was built with (acnh-universal dev shader-tool leaves them beside it)
-for f in LICENSE-dotnet.txt THIRD-PARTY-NOTICES-dotnet.txt; do
-  [ -s "$TOOLS/shaders/$f" ] && cp "$TOOLS/shaders/$f" "$OUT/assets/licenses/" ||
-    { echo "ERROR: no $f beside the shader tool in $TOOLS/shaders"; exit 1; }
-done
 # Turnip: Mesa's own licence documents, of the release the driver says it is (no list of what each of its files has)
 if [ -f "$OUT/lib/arm64-v8a/libvulkan_freedreno.so" ]; then
   MESA_VER=$(sed -n 's/^TAG=mesa-//p' tools/build_turnip.sh)

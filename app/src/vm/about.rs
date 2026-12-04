@@ -117,12 +117,12 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
     ProjectCredit {
         name: "zig",
         licence: "MIT",
-        role: "Toolchain the Android app carries for the on-phone Prepare",
+        role: "Toolchain the desktop preparation runs",
     },
     ProjectCredit {
         name: "Ryujinx/Ryubing",
         licence: "MIT",
-        role: "Shader translator behind the APK's shader tool",
+        role: "Shader translator behind the desktop shader tool",
     },
     ProjectCredit {
         name: "Rust crates",

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Home (android/java) asks for the game folder, then NativeActivity runs lib<game>.so (platform_android.cpp), which
-     loads the game's code from that folder: the APK holds nothing of the game. Prepare (lib<game>_prepare.so) makes
-     that folder on the phone from the ExeFS and RomFS the player extracted from their own copy. -->
+     loads the game's code from that folder: the APK holds nothing of the game. The folder is prepared on a computer
+     and comes from a paired hub, the in-app Dropbox download, or a copy on the device. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="io.github.acnhrecomp"
           android:versionCode="1" android:versionName="dev">
@@ -14,13 +14,11 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Local Play's searches are broadcasts: Wi-Fi's multicast lock (platform_android.cpp wifi_multicast) lets them in -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
-    <!-- Preparing the game folder on the phone (Prepare, PrepareService): an hour or more in a foreground service, with
-         its progress in a notification and the CPU kept awake -->
+    <!-- The in-app game download from the owner's own Dropbox (GameDownload, DropboxAuth; issue #230): a foreground
+         service with its progress in a notification and the CPU kept awake -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <!-- The in-app game download from the owner's own Dropbox (GameDownload, DropboxAuth; issue #230) -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS"/>
@@ -49,7 +47,7 @@
         <activity android:name="io.github.acnhrecomp.Home" android:exported="true" android:launchMode="singleTask"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation">
-            <!-- The icon: Home asks for the game folder, downloads or prepares the game and starts it -->
+            <!-- The icon: Home asks for the game folder, downloads or pulls the game and starts it -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -67,18 +65,6 @@
                 <data android:scheme="acnhrecomp" android:host="signed-in"/>
             </intent-filter>
         </activity>
-        <!-- The game folder prepared on the phone from the player's extracted ExeFS and RomFS: Home opens it for such a
-             folder, the preparation's notification too (singleTop: brought back, not opened twice) -->
-        <activity android:name="io.github.acnhrecomp.Prepare" android:exported="false" android:launchMode="singleTop"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
-                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation"/>
-        <!-- The preparation itself (libacnh_prepare.so and the tools it runs: zig, the shader tool), which no other
-             service type covers: recompiling and compiling the player's own game on the phone -->
-        <service android:name="io.github.acnhrecomp.PrepareService" android:exported="false"
-                 android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                      android:value="Prepares the game folder from the player's own extracted game files: recompiling and compiling the game's code on the device, an hour or more"/>
-        </service>
         <!-- The settings screen's folder picker (Saves: import, export, open folder): platform_android.cpp starts it -->
         <activity android:name="io.github.acnhrecomp.Picker" android:exported="false"
                   android:theme="@android:style/Theme.Translucent.NoTitleBar"

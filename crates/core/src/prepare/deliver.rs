@@ -449,8 +449,8 @@ pub(super) fn android_apk_folder(out: &Path) -> PathBuf {
 
 /// The arguments of `tools/build_android.sh`: `NX_VPX_DIR` for libvpx (persisted under the
 /// prepared folder so it is not rebuilt on every run), the recompiled code in `gen`, the CMake
-/// build folder and the output folder, all under the prepared folder; no on-phone Prepare tools
-/// (the game comes prepared from this computer, not from the phone).
+/// build folder and the output folder, all under the prepared folder. `--no-phone-prepare` is
+/// passed for old callers; the script accepts and ignores it (#721).
 pub(super) fn build_android_args(gen: &Path, build: &Path, apk: &Path, vpx: &Path) -> Vec<String> {
     vec![
         "env".to_owned(),
