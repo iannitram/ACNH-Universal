@@ -768,3 +768,6 @@ extern "C" const char* nx_appgame_game_dir() try {
 extern "C" bool nx_appgame_game_matches() try {
     return acnh_appgame_installed_ok(support_root().UTF8String, kAbi, kBuilds);
 } NX_HOST_GUARD_CATCH("nx_appgame_game_matches")
+
+// Whether this is an iPad; called on the main thread, where SDL_main runs on UIKit (#693).
+extern "C" bool nx_ios_is_ipad() { return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad; }
