@@ -34,8 +34,8 @@ builds = dict((v, b) for b, v in re.findall(r'\{"([0-9A-F]{32})", "([0-9.]+)"\}'
 check(m["inputs"][0]["check"]["nup_build_id"] == builds["3.0.3"], "the copy's build id is 3.0.3's")
 
 # RecompLauncher copies what is in "saves" and "config", to the player's account too: the saves and the player's
-# identity, never the folder that holds the Nextendo account's tokens and keys. Their order stays the same from one
-# release to the next (its copies are restored by position): only add at the end.
+# identity. Their order stays the same from one release to the next (its copies are restored by position): only add
+# at the end.
 saves = ["{data}/game/user/" + s for s in ("device_save", "device_save.size", "profiles", "save")]
 saves.append("{data}/game/users.txt")
 # players 2 to 8 (users.cpp user_create, user_save_dir): one folder each, and "*" names files only there
@@ -45,8 +45,7 @@ count = int(re.search(r"kMaxUsers = (\d+)", text("runtime/src/users.h")).group(1
 check('"save_" + hex_uid(lo, hi)' in users and '"%016llx%016llx"' in users and int(first.group(1), 16) == 1, "players")
 saves += [f"{{data}}/game/user/save_{int(first.group(2), 16):016x}{k:016x}" for k in range(2, count + 1)]
 check(m["saves"] == saves, "saves")
-secret = text("runtime/src/nextendo.cpp") + users
-check('"/nextendo_account.json"' in secret and '"users.txt"' in secret, "where the account and the players are kept")
+check('"users.txt"' in users, "where the players are kept")
 check([c["file"] for c in m["config"]] == [[{"path": "{data}/game/config.ini"}]], "config: config.ini alone")
 check(not any(m.get(k) for k in ("actions", "mods", "looks")), "nothing that clears or replaces files")
 

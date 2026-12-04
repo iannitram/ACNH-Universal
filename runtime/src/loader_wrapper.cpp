@@ -114,10 +114,6 @@ std::atomic<uint64_t> g_frame{0};
 void backtrace(CPU& c);
 void discord_presence_start();
 void cpu_profile_register(const char* name);
-namespace nextendo {
-void load_account();
-void presence_start();
-}  // namespace nextendo
 namespace save_unlink {
 void run_if_requested();
 }  // namespace save_unlink
@@ -192,8 +188,6 @@ void host_after_init() {
     }
     save_unlink::run_if_requested();
     discord_presence_start();
-    nextendo::load_account();
-    nextendo::presence_start();
     cpu_profile_register("main");
 }
 

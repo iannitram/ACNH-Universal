@@ -25,7 +25,6 @@
 #include <acnh_runtime.h>
 
 #include "ipc.h"
-#include "nextendo.h"
 #include "platform.h"
 
 namespace nx {
@@ -215,35 +214,14 @@ std::shared_ptr<Service> manager_for_application() {
     auto s = std::make_shared<Service>("IManagerForApplication");
     s->cmds[0] = [](IpcCtx&) { return 0u; };
     s->cmds[1] = [](IpcCtx& c) {
-        c.push<uint64_t>(nextendo::network_service_account_id());
+        c.push<uint64_t>(0x1234ABCD5678EF90ull);  // the offline placeholder id, as before online play left (#720)
         return 0u;
     };
     s->cmds[2] = [](IpcCtx& c) {
-        c.push_object(async_context([] {
-            if (!nextendo::online_services_active()) return kNsaUnavailable;
-            if (!nextendo::ensure_online_identity()) {
-                log("account: Nextendo token renewal failed: %s", nextendo::last_error().c_str());
-                return kNsaUnavailable;
-            }
-            return 0u;
-        }));
+        c.push_object(async_context([] { return kNsaUnavailable; }));
         return 0u;
     };
-    s->cmds[3] = [](IpcCtx& c) {
-        if (!nextendo::online_services_active()) return kNsaUnavailable;
-        const std::string tok = nextendo::baas_id_token(nextendo::game_version_string());
-        if (tok.empty()) return kNsaUnavailable;
-        Buffer out = c.out_buf(0);
-        if (!out.addr || out.size <= tok.size()) {
-            log("account: id_token (%zu bytes) does not fit the game's buffer (%llu)", tok.size(),
-                (unsigned long long)out.size);
-            return kNsaUnavailable;
-        }
-        std::memset(reinterpret_cast<void*>(out.addr), 0, out.size);
-        std::memcpy(reinterpret_cast<void*>(out.addr), tok.data(), tok.size());
-        c.push<uint32_t>(uint32_t(tok.size()));
-        return 0u;
-    };
+    s->cmds[3] = [](IpcCtx&) { return kNsaUnavailable; };
     s->cmds[4] = s->cmds[3];
     return s;
 }

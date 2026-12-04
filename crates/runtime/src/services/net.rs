@@ -7,51 +7,26 @@ use super::*;
 
 pub(crate) static NET_LAST_AVAIL: AtomicI32 = AtomicI32::new(-1);
 
+/// The network is never up: online play is not supported in this build (#720).
 pub(crate) fn net_up() -> bool {
-    with_host(|h| {
-        h.nextendo_online_active
-            // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-            .map(|f| unsafe { f() })
-            .unwrap_or(false)
-    })
-    .unwrap_or(false)
+    false
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_net_is_network_available() -> u64 {
-    let up = net_up();
-    let up_i = i32::from(up);
-    if NET_LAST_AVAIL.swap(up_i, Ordering::Relaxed) != up_i {
+    if NET_LAST_AVAIL.swap(0, Ordering::Relaxed) != 0 {
         if let Some(Some(f)) = with_host(|h| h.time_refresh_clocks) {
             // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
             unsafe { f() };
         }
-        // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-        let nextendo = with_host(|h| h.nextendo_is_nextendo.map(|f| unsafe { f() }))
-            .flatten()
-            .unwrap_or(false);
-        // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-        let signed = with_host(|h| h.nextendo_signed_in.map(|f| unsafe { f() }))
-            .flatten()
-            .unwrap_or(false);
-        // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-        let ver_ok = with_host(|h| h.nextendo_version_ok.map(|f| unsafe { f() }))
-            .flatten()
-            .unwrap_or(false);
-        host_log(&format!(
-            "nifm: network {} (Nextendo mode {}, signed in {}, version ok {})",
-            if up { "available" } else { "unavailable" },
-            i32::from(nextendo),
-            i32::from(signed),
-            i32::from(ver_ok)
-        ));
+        host_log("nifm: network unavailable");
     }
-    u64::from(up)
+    0
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_net_is_any_internet_request_accepted() -> u64 {
-    u64::from(net_up())
+    0
 }
 
 #[no_mangle]
@@ -59,23 +34,13 @@ pub extern "C" fn acnh_net_is_any_internet_request_accepted() -> u64 {
 /// # Safety
 /// Called only by the C++ runtime. Every pointer argument must be null (where the function checks) or valid
 /// for the reads and writes the function makes, and every `u64` address must lie in mapped guest memory.
-pub unsafe extern "C" fn acnh_net_get_current_proxy_setting(out_ptr: u64) -> u32 {
-    if !net_up() {
-        return NIFM_ERR_NO_NETWORK;
-    }
-    if out_ptr != 0 {
-        std::ptr::write_bytes(out_ptr as *mut u8, 0, 0xAA);
-    }
-    SVC_OK
+pub unsafe extern "C" fn acnh_net_get_current_proxy_setting(_out_ptr: u64) -> u32 {
+    NIFM_ERR_NO_NETWORK
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_net_handle_request_error() -> u32 {
-    if net_up() {
-        SVC_OK
-    } else {
-        NIFM_ERR_NO_NETWORK
-    }
+    NIFM_ERR_NO_NETWORK
 }
 
 pub fn expand_nsd_fqdn(input: &str) -> String {
@@ -98,18 +63,8 @@ pub fn expand_nsd_fqdn(input: &str) -> String {
 /// # Safety
 /// Called only by the C++ runtime. Every pointer argument must be null (where the function checks) or valid
 /// for the reads and writes the function makes, and every `u64` address must lie in mapped guest memory.
-pub unsafe extern "C" fn acnh_net_resolve_ex(out_ptr: u64, in_ptr: u64) -> u32 {
-    if !net_up() || in_ptr == 0 || out_ptr == 0 {
-        return NET_ERR_GENERIC_FAIL;
-    }
-    let input = CStr::from_ptr(in_ptr as *const c_char).to_string_lossy();
-    let fqdn = expand_nsd_fqdn(&input);
-    let dst = std::slice::from_raw_parts_mut(out_ptr as *mut u8, 0x100);
-    let bytes = fqdn.as_bytes();
-    let n = bytes.len().min(0xFF);
-    dst[..n].copy_from_slice(&bytes[..n]);
-    dst[n] = 0;
-    SVC_OK
+pub unsafe extern "C" fn acnh_net_resolve_ex(_out_ptr: u64, _in_ptr: u64) -> u32 {
+    NET_ERR_GENERIC_FAIL
 }
 
 #[no_mangle]
@@ -117,21 +72,8 @@ pub unsafe extern "C" fn acnh_net_resolve_ex(out_ptr: u64, in_ptr: u64) -> u32 {
 /// # Safety
 /// Called only by the C++ runtime. Every pointer argument must be null (where the function checks) or valid
 /// for the reads and writes the function makes, and every `u64` address must lie in mapped guest memory.
-pub unsafe extern "C" fn acnh_net_get_current_primary_ip(out_ptr: u64) -> u32 {
-    let ip = if net_up() {
-        with_host(|h| h.hostnet_local_ip.map(|f| f()))
-            .flatten()
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    if ip == 0 {
-        return NIFM_ERR_NO_NETWORK;
-    }
-    if out_ptr != 0 {
-        std::ptr::write_unaligned(out_ptr as *mut u32, ip);
-    }
-    SVC_OK
+pub unsafe extern "C" fn acnh_net_get_current_primary_ip(_out_ptr: u64) -> u32 {
+    NIFM_ERR_NO_NETWORK
 }
 
 #[no_mangle]
@@ -140,32 +82,13 @@ pub unsafe extern "C" fn acnh_net_get_current_primary_ip(out_ptr: u64) -> u32 {
 /// Called only by the C++ runtime. Every pointer argument must be null (where the function checks) or valid
 /// for the reads and writes the function makes, and every `u64` address must lie in mapped guest memory.
 pub unsafe extern "C" fn acnh_net_get_current_ip_config_info(
-    out0: u64,
-    out1: u64,
-    out2: u64,
-    out3: u64,
-    out4: u64,
+    _out0: u64,
+    _out1: u64,
+    _out2: u64,
+    _out3: u64,
+    _out4: u64,
 ) -> u32 {
-    let ip = if net_up() {
-        with_host(|h| h.hostnet_local_ip.map(|f| f()))
-            .flatten()
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    if ip == 0 {
-        return NIFM_ERR_NO_NETWORK;
-    }
-    let mask = 0xFFFF_FF00u32.to_be();
-    let gw = (ip & mask) | 1u32.to_be();
-    let outs = [out0, out1, out2, out3, out4];
-    let vals = [ip, mask, gw, gw, gw];
-    for (o, v) in outs.into_iter().zip(vals) {
-        if o != 0 {
-            std::ptr::write_unaligned(o as *mut u32, v);
-        }
-    }
-    SVC_OK
+    NIFM_ERR_NO_NETWORK
 }
 
 pub(crate) const ACNH_TITLE_ID: u64 = 0x0100_6F80_0232_6000;
@@ -231,39 +154,9 @@ pub(crate) unsafe fn friend_passes_filter(filter: u64, f: &AcnhFriendInfo) -> bo
     true
 }
 
+/// Online play is gone, so there are no friends and no own account.
 pub(crate) fn collect_friends() -> (u64, Vec<AcnhFriendInfo>) {
-    // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-    let own_nsa = with_host(|h| h.nextendo_account_nsa.map(|f| unsafe { f() }))
-        .flatten()
-        .unwrap_or(0);
-    // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-    let count = with_host(|h| h.nextendo_friends_count.map(|f| unsafe { f() }))
-        .flatten()
-        .unwrap_or(0);
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let mut info = AcnhFriendInfo {
-            nsa: 0,
-            pid: 0,
-            status: 0,
-            favorite: 0,
-            _pad: [0; 3],
-            app_id: [0; 32],
-            name: [0; 33],
-            _pad2: [0; 7],
-        };
-        let ok = with_host(|h| {
-            h.nextendo_friends_get
-                // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-                .map(|f| unsafe { f(i, &mut info) })
-                .unwrap_or(false)
-        })
-        .unwrap_or(false);
-        if ok {
-            out.push(info);
-        }
-    }
-    (own_nsa, out)
+    (0, Vec::new())
 }
 
 #[no_mangle]
@@ -344,31 +237,16 @@ pub unsafe extern "C" fn acnh_hle_friends_update_info(
 
 #[no_mangle]
 pub extern "C" fn acnh_hle_friends_ensure_available() -> u32 {
-    if !net_up() {
-        return FRIENDS_ERR_NOT_LINKED;
-    }
-    if let Some(Some(f)) = with_host(|h| h.nextendo_friends_refresh) {
-        // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-        unsafe { f() };
-    }
-    SVC_OK
+    FRIENDS_ERR_NOT_LINKED
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_hle_friends_online_ok() -> u32 {
-    if net_up() {
-        SVC_OK
-    } else {
-        FRIENDS_ERR_NOT_LINKED
-    }
+    FRIENDS_ERR_NOT_LINKED
 }
 
 #[no_mangle]
-pub extern "C" fn acnh_hle_friends_declare_playing(playing: bool) -> u32 {
-    if let Some(Some(f)) = with_host(|h| h.nextendo_presence_playing) {
-        // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
-        unsafe { f(playing) };
-    }
+pub extern "C" fn acnh_hle_friends_declare_playing(_playing: bool) -> u32 {
     SVC_OK
 }
 
@@ -377,8 +255,7 @@ pub extern "C" fn acnh_hle_friends_declare_playing(playing: bool) -> u32 {
 /// The last code the game showed while online ("2618-0513"); empty without one.
 pub(crate) static NET_LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 
-/// An error code the game shows, "2618-0513": its two numbers, else "" when they are not a code's
-/// (`online_diag.h`'s `error_code_text`).
+/// An error code the game shows, "2618-0513": its two numbers, else "" when they are not a code's.
 pub(crate) fn error_code_text(category: u32, number: u32) -> String {
     if !(2000..=9999).contains(&category) || number > 9999 {
         return String::new();
@@ -466,7 +343,7 @@ pub unsafe extern "C" fn acnh_net_set_online_error(code: *const c_char) {
     *NET_LAST_ERROR.lock_or_recover() = code;
 }
 
-/// The last code the game showed while online, "" without one (`online_diag.h`'s `online_last_error`).
+/// The last code the game showed while online, "" without one.
 #[no_mangle]
 pub extern "C" fn acnh_net_online_last_error(
     cb: Option<extern "C" fn(*const c_char, usize, *mut c_void)>,

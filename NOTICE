@@ -77,8 +77,10 @@ SOFTWARE.
 - `libvpx`: [webm/libvpx](https://github.com/webm/libvpx), BSD-3-Clause; VP8 and VP9 decoding for the opening movie
   (built by tools/build_libvpx.sh, or taken from the system).
 - `libvorbis`: [xiph/vorbis](https://github.com/xiph/vorbis), BSD-3-Clause; Vorbis audio for the movies.
-- `mbedTLS`: [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls), Apache-2.0 or GPL-2.0-or-later (dual-licensed;
-  the Apache-2.0 text is shipped with the Android app); the network stack of the Nextendo Online player.
+- `aes`: [RustCrypto/block-ciphers](https://github.com/RustCrypto/block-ciphers), MIT OR Apache-2.0; AES block
+  cipher for the save unlinker.
+- `ctr`: [RustCrypto/block-modes](https://github.com/RustCrypto/block-modes), MIT OR Apache-2.0; CTR mode for the
+  save unlinker.
 - `libadrenotools`: [bylaws/libadrenotools](https://github.com/bylaws/libadrenotools), BSD-2-Clause; loads the
   Turnip GPU driver on Android. Built with two open pull requests of other people's applied to it, copied unchanged with
   their credit: bylaws/libadrenotools pull 27 and bylaws/liblinkernsbypass pull 6 (Henrik Rydgard), in

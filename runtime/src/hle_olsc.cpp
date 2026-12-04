@@ -1,7 +1,7 @@
 // olsc:u — Island Backup (nn::olsc, "save data backup"), kept on this computer.
 //
-// Nextendo's cloud saves are reserved to its official applications (and limited to Splatoon 3, 5 MB), so the backup
-// the game makes is a local one: <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the
+// The online cloud-save service is reserved to its official applications (and limited to Splatoon 3, 5 MB), so the
+// backup the game makes is a local one: <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the
 // settings screen with the others (saves/mod.rs: the 3 newest automatic ones of each island are kept, apart from the
 // player's own, so automatic backups never push those out). ACNH keeps one island per console, so each
 // island (save profile) has one Island Backup, whatever user the game names; only the island being played is backed up.

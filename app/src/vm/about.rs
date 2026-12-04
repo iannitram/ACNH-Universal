@@ -70,9 +70,14 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
         role: "Vorbis audio for the movies",
     },
     ProjectCredit {
-        name: "Mbed-TLS/mbedtls",
-        licence: "Apache-2.0 or GPL-2.0-or-later",
-        role: "TLS for the network",
+        name: "RustCrypto/block-ciphers",
+        licence: "MIT OR Apache-2.0",
+        role: "AES (the aes crate) for the save unlinker",
+    },
+    ProjectCredit {
+        name: "RustCrypto/block-modes",
+        licence: "MIT OR Apache-2.0",
+        role: "CTR mode (the ctr crate) for the save unlinker",
     },
     ProjectCredit {
         name: "bylaws/libadrenotools",

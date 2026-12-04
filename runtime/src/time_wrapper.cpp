@@ -13,7 +13,6 @@
 #include <acnh_runtime.h>
 
 #include "ipc.h"
-#include "nextendo.h"
 #include "platform.h"
 
 namespace nx {
@@ -59,7 +58,6 @@ long gmt_offset(const std::tm& tm, int64_t t) {
 #endif
 }
 
-bool host_online_services_active() { return nextendo::online_services_active(); }
 uint64_t host_monotonic_ns() { return plat::monotonic_ns(); }
 uint64_t host_steady_ticks() { return system_tick(); }
 
@@ -118,7 +116,6 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhTimeHost host{};
-        host.online_services_active = nx::guarded<host_online_services_active>;
         host.monotonic_ns = nx::guarded<host_monotonic_ns>;
         host.steady_ticks = nx::guarded<host_steady_ticks>;
         host.local_from_posix = nx::guarded<host_local_from_posix>;
@@ -145,7 +142,6 @@ void network_time(CPU& c) {
 }
 
 bool sdk_libc(CPU& c, const char* name) {
-    if (nextendo::online_services_active()) return false;
     const uint64_t fn = find_symbol(name);
     if (!fn) return false;
     call(c, fn);
@@ -178,7 +174,7 @@ void clock_(CPU& c) {
     c.x[0] = acnh_time_clock_us();
 }
 
-void network_accurate(CPU& c) { c.x[0] = nextendo::online_services_active() ? 1 : 0; }
+void network_accurate(CPU& c) { c.x[0] = 0; }
 
 void GetDeviceLocationName(CPU& c) {
     ensure_host();

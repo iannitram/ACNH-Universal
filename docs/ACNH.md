@@ -89,9 +89,8 @@ Result of `spirv_harness --batch`: **6,200 distinct blocks (23,455 stages), 6,17
   so naming the island and the player does not go through the system's swkbd applet.
 - **Clock:** the game's day and season come from `nn::time` (the user system clock). The runtime answers it from the
   host clock (`runtime/src/svc_time.cpp`), so the island follows the computer's date and time.
-- **Online:** by default Nextendo mode can enable nifm/sockets/DNS redirects and account tokens for Dodo / Search
-  ([docs/NEXTENDO.md](NEXTENDO.md)). Local mode keeps NEX/Pia/friends offline and uses LDN peer play
-  ([docs/LOCAL_PLAY.md](LOCAL_PLAY.md)). Nintendo servers are never contacted.
+- **Online:** online play is not part of this build. **Local** play uses LDN peer visits
+  ([docs/LOCAL_PLAY.md](LOCAL_PLAY.md)), and Nintendo servers are never contacted.
 - **Touch / mouse:** the left mouse button over the picture is the touch screen (`runtime/src/hle_hid.cpp`; at another
   aspect its 1280x720 are the 16:9 UI in the middle, and positions beside it go past them), and a click is answered by
   the game's two UI systems (`games/acnh/pointer.cpp`):

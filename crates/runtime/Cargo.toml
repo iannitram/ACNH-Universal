@@ -26,6 +26,9 @@ player = ["dep:cmake"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(acnh_sdl_host)'] }
 
 [dependencies]
+# AES-128 in CTR mode for the save unlinker (src/aes_ctr.rs), the RustCrypto family already in the lock (cipher 0.5).
+aes = "0.9"
+ctr = "0.10"
 
 # The plain POSIX and Mach calls of the Linux and macOS hosts (src/platform/unix.rs). Android has
 # its own host and does not use it.
