@@ -27,7 +27,7 @@
 </p>
 
 **Project Dodo** (formerly ACNHRecomp) turns the Switch code of *Animal Crossing: New Horizons* (title ID
-`01006F8002326000`; version 3.0.3 recommended, which Nextendo Online needs; 3.0.2, 2.0.7 and 1.0.0 supported) into
+`01006F8002326000`; version 3.0.3 recommended; 3.0.2, 2.0.7 and 1.0.0 supported) into
 native code for your computer. It is not an emulator: the game's AArch64 machine code is translated ahead of time into C++ and compiled for the host, the system services the game calls are reimplemented
 natively, and the game's NVN graphics calls are translated to **Vulkan**. It is built on the framework of
 [SuperMarioWonderRecomp](https://github.com/BelmanteGu/SuperMarioWonderRecomp).
@@ -142,7 +142,7 @@ GPU; see [docs/STATUS.md](docs/STATUS.md) for the full, regularly updated log.
 | First save (written at the end of the first day) | Not yet verified in a full playthrough |
 | 60 fps | Native: the launcher's *Native 60 FPS* when preparing (or a folder from ACNHRecomp-Importer 1.0.6+) ([credits](#credits-and-references)) |
 | Online features through Nintendo | Unavailable (never contacted) |
-| Online via Nextendo (Dodo Codes, Search for a friend) | Supported on 3.0.3; [docs/NEXTENDO.md](docs/NEXTENDO.md) |
+| Online play | Not part of this build; use Local Play below |
 | Visits between PCs and Switches with ldn_mitm (airport, Local Play), over LAN or a virtual LAN | New: PC ↔ Switch (ldn_mitm) tested on Windows; PC ↔ PC, Linux and macOS not yet; [docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md) |
 
 **Known issues**
@@ -152,8 +152,8 @@ GPU; see [docs/STATUS.md](docs/STATUS.md) for the full, regularly updated log.
 - The first save only happens at the end of the first in-game day, and that path has not been verified end to end
   in a full playthrough. Back up and be prepared for surprises.
 - 60 fps - When shooting down a balloon game will fatal crash, fix is to switch to 30fps for any balloon challenges or DIYs.
-- Nintendo's online services are not available. Use **Nextendo Online** (default) for Dodo Codes / Search for a friend
-  ([docs/NEXTENDO.md](docs/NEXTENDO.md)), or **Local** peer visits ([docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md)).
+- Nintendo's online services are not available, and online play is not part of this build. Use **Local** peer visits
+  ([docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md)).
 
 **Platforms**
 
@@ -207,8 +207,7 @@ The folder's layout:
 | `game/<platform>/`, `analysis/`, `spirv.pak` | The game's code compiled for each platform chosen, the executables as the loader maps them, the converted shaders | Yes (a release's player) |
 | `gen/` | The game's code recompiled to C++ (ACNHRecomp-Importer's folders; the launcher removes it once compiled). When it was made by the same recompiler as this repository's `recomp/`, the setup uses it instead of recompiling | Optional |
 
-Version 3.0.3 (or 3.0.2) gets every fix of the port (native 60 FPS, wide screens, the mouse), and 3.0.3 plays online
-with Nextendo; 2.0.7 and 1.0.0 play
+Version 3.0.3 (or 3.0.2) gets every fix of the port (native 60 FPS, wide screens, the mouse); 2.0.7 and 1.0.0 play
 with picture, sound and the mouse; any other version is built as it is ([docs/VERSIONS.md](docs/VERSIONS.md)). The
 setup links to this folder instead of copying it: keep it where it is.
 
@@ -370,14 +369,14 @@ XCI) and keys are never asked for.** This has not been tried with RecompLauncher
   have is not in it. Use **Back up now** or **Export** in the old game's *Saves* page, then **Import** it in the new
   one. Keep the old game folder until your island is there.
 - **Saves:** RecompLauncher makes its own copies of your saves and profiles, this computer's list of players
-  (`users.txt`) and `config.ini`, and of the saves in its cloud too when you sign in to it. Your Nextendo account's file
-  and keys are not in what it is given to copy. Before you uninstall the game in RecompLauncher, copy
+  (`users.txt`) and `config.ini`, and of the saves in its cloud too when you sign in to it. Before you uninstall the game
+  in RecompLauncher, copy
   `recompdata/game/user` somewhere else, and choose to keep your saves: its copies don't include the backups
   (`user/backups`).
 - **Keep your extracted files.** After the preparation, RecompLauncher's *Free Up Space* can move the folders you chose
   for your copy and the add-on **to the trash, whole**. A later version may need them again (to convert the shaders).
 - **Privacy:** `users.txt` can hold the first 10 characters of your account name on this computer. The game's log can
-  hold that name, folder names and your Nextendo user name. A report that you send from RecompLauncher can include the
+  hold that name and folder names. A report that you send from RecompLauncher can include the
   log by itself, and more of it than its window shows. Look at `recompdata/game/nx_play.log` before you send one.
 - **Updates:** when RecompLauncher starts Project Dodo's own launcher, that one leaves updates to it.
 
@@ -817,7 +816,7 @@ Some GNOME setups make libdecor/GTK abort the process; the runtime prefers X11/X
 `private/acnh/nx_play.log`.
 
 **Can I visit friends or use Nook Link?**
-Visiting friends: **Nextendo Online** (Dodo / Search, [docs/NEXTENDO.md](docs/NEXTENDO.md)) or **Local** play at the
+Visiting friends: online play is not part of this build. Use **Local** play at the
 airport, on a LAN or a virtual LAN, with PCs or a Switch running ldn_mitm ([docs/LOCAL_PLAY.md](docs/LOCAL_PLAY.md)).
 Nintendo's own online services (including Nook Link) are never used.
 

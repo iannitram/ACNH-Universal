@@ -275,8 +275,6 @@ echo "APK version $VNAME ($VCODE)"
 # The pt-BR translation and the SpeedFix files as assets, which the app copies into the game folder (mod_fetch.cpp).
 rm -rf "${OUT:?}/assets"
 tools/bundle_mods.sh "$OUT/assets"
-# Mbed TLS is linked into the game library (Nextendo Online): Apache 2.0 asks for its licence text in the package.
-mkdir -p "$OUT/assets/licenses" && cp "$BUILD/_deps/mbedtls-src/LICENSE" "$OUT/assets/licenses/LICENSE-mbedtls.txt"
 # save-relay (MIT: its C interface and JNI glue in lib<game>.so, its Java wrapper ported in android/java/org/saverelay)
 # and the Rust crates linked into lib<game>.so with the runtime library: the list (crate, version, licence) and each
 # crate's own licence texts (acnh-universal dev rust-licenses: offline, no local paths; it fails rather than ship

@@ -52,8 +52,8 @@ public class Home extends Activity {
     // Only "atomics" is asked of /proc/cpuinfo: kernels report it (Linux 4.4, 4.9, 4.14 and 4.19 looked at), and
     // no ARMv8.0 processor has it. That list is what the kernel knows of, not what the processor has: 4.9 ones never
     // say lrcpc, which the Snapdragon 845, 710 and 670 have and the game's code (cortex_a76) uses, and others stay out
-    // for the same reason. ARMv8.1 has CRC32, and mbedtls looks for AES and PMULL before it uses them. A list that
-    // cannot be read, or is none of a 64-bit ARM's, refuses no phone.
+    // for the same reason. ARMv8.1 has CRC32, and the app's own crypto looks for AES and PMULL before it uses them. A
+    // list that cannot be read, or is none of a 64-bit ARM's, refuses no phone.
     private static String cpuMissing() {
         try (BufferedReader r = new BufferedReader(new FileReader("/proc/cpuinfo"))) {
             for (String line; (line = r.readLine()) != null; ) {

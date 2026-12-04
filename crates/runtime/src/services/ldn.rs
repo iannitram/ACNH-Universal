@@ -223,7 +223,7 @@ pub extern "C" fn acnh_ldn_is_own(ip: u32) -> bool {
 
 pub(crate) fn ldn_wanted() -> bool {
     with_host(|h| {
-        h.nextendo_ldn_wanted
+        h.ldn_wanted
             // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and every argument is a plain value or a live local buffer sized as passed.
             .map(|f| unsafe { f() })
             .unwrap_or(false)

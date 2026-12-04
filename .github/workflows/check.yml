@@ -140,7 +140,7 @@ jobs:
       - name: Configure
         run: cmake -B build -G Ninja -DNX_TESTS=ON -DNX_GAME=acnh -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        # Every *_test target ctest runs, ours and upstream's (nextendo, ldn_net, recomp, prepare_io, prepare_e2e, ...),
+        # Every *_test target ctest runs, ours and upstream's (ldn_net, recomp, prepare_io, prepare_e2e, ...),
         # except shader_cache_test (its ctest entry needs another game's shader folder) and the zig run of the
         # end-to-end prepare (prepare_e2e_zig), which needs a fetched tool chain.
         run: |

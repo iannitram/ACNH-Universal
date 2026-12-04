@@ -14,6 +14,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 // The design follows MHGURecomp (morerokk, MIT): runtime/net/ldn.c and vsock.c, docs/STATUS.md "Local Play over IP".
@@ -21,11 +22,10 @@
 #include <nx/guest.h>
 #include <nx/runtime.h>
 
-#include "hle_hostnet.h"
 #include "hle_ldn.h"
 #include "kernel.h"
 #include "ldn_net.h"
-#include "online_diag.h"
+#include "types/socket.h"
 
 namespace nx {
 
@@ -83,6 +83,24 @@ Seen& seen(uint32_t ip) {
 }
 
 std::string at(uint32_t ip, uint16_t port) { return addr_text(ipv4(ip, port)); }
+
+// A stranger's address for the log, never whole: "203.0.x.x (public)".
+const char* address_class(uint32_t ip) {
+    const uint32_t a = ip >> 24, b = (ip >> 16) & 255;
+    if (!ip) return "none";
+    if (a == 127) return "loopback";
+    if (a == 10 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168)) return "private";
+    if (a == 169 && b == 254) return "link-local";
+    if (a == 100 && b >= 64 && b < 128) return "CGNAT";
+    if (a == 192 && b == 0 && ((ip >> 8) & 255) == 0) return "IPv6-only network";
+    if (a >= 224) return "multicast or broadcast";
+    return "public";
+}
+std::string masked_address(uint32_t ip) {
+    char b[64];
+    std::snprintf(b, sizeof b, "%u.%u.x.x (%s)", ip >> 24, (ip >> 16) & 255, address_class(ip));
+    return b;
+}
 
 bool recv_timed_out(int e) {
 #ifdef _WIN32
@@ -210,7 +228,6 @@ void trace(const char* what, int fd, uint64_t a, uint64_t b) {
 }
 
 void Socket_(CPU& c) {
-    if (hostnet_active()) return hostnet_Socket(c);
     const int type = int(c.x[1]) & 0xFF;
     log("vsock: Socket(family %d, type %d, protocol %d)", int(c.x[0]), int(c.x[1]), int(c.x[2]));
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
@@ -226,7 +243,6 @@ void Socket_(CPU& c) {
 }
 
 void Close_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0])) || (hostnet_active() && !ldn_enabled())) return hostnet_Close(c);
     trace("Close", int(c.x[0]), 0, 0);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     std::lock_guard lk(g_mu);
@@ -239,7 +255,6 @@ void Close_(CPU& c) {
 }
 
 void Bind_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0])) || (hostnet_active() && !ldn_enabled())) return hostnet_Bind(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     uint32_t ip;
     uint16_t port;
@@ -256,7 +271,6 @@ void Bind_(CPU& c) {
 }
 
 void Connect_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0])) || (hostnet_active() && !ldn_enabled())) return hostnet_Connect(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     uint32_t ip;
     uint16_t port;
@@ -361,27 +375,22 @@ int do_recv(int fd, void* buf, uint64_t len, int flags, uint64_t from, uint64_t 
 }
 
 void Send_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_Send(c);
     trace("Send", int(c.x[0]), c.x[2], 0);
     ret(c, do_send(int(c.x[0]), reinterpret_cast<const void*>(c.x[1]), c.x[2], 0, 0));
 }
 void SendTo_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_SendTo(c);
     trace("SendTo", int(c.x[0]), c.x[2], c.x[4]);
     ret(c, do_send(int(c.x[0]), reinterpret_cast<const void*>(c.x[1]), c.x[2], c.x[4], c.x[5]));
 }
 void Recv_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_Recv(c);
     ret(c, do_recv(int(c.x[0]), reinterpret_cast<void*>(c.x[1]), c.x[2], int(c.x[3]), 0, 0));
 }
 void RecvFrom_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_RecvFrom(c);
     ret(c, do_recv(int(c.x[0]), reinterpret_cast<void*>(c.x[1]), c.x[2], int(c.x[3]), c.x[4], c.x[5]));
 }
 
 // Poll(PollFd*, count, timeout ms)
 void Poll_(CPU& c) {
-    if (hostnet_active() && !ldn_enabled()) return hostnet_Poll(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     auto* fds = as<PollFd>(c.x[0]);
     const uint64_t n = c.x[1];
@@ -414,7 +423,6 @@ void Poll_(CPU& c) {
 }
 
 void Fcntl_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_Fcntl(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     std::lock_guard lk(g_mu);
     Sock* s = get(int(c.x[0]));
@@ -429,7 +437,6 @@ void Fcntl_(CPU& c) {
 }
 
 void SetSockOpt_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_SetSockOpt(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     const int level = int(c.x[1]), name = int(c.x[2]);
     const uint64_t len = c.x[4];
@@ -453,7 +460,6 @@ void SetSockOpt_(CPU& c) {
 }
 
 void GetSockOpt_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_GetSockOpt(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     const int level = int(c.x[1]), name = int(c.x[2]);
     std::lock_guard lk(g_mu);
@@ -477,7 +483,6 @@ void GetSockOpt_(CPU& c) {
 }
 
 void GetSockName_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_GetSockName(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     std::lock_guard lk(g_mu);
     const Sock* s = get(int(c.x[0]));
@@ -487,7 +492,6 @@ void GetSockName_(CPU& c) {
 }
 
 void GetPeerName_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_GetPeerName(c);
     if (!ldn_enabled()) return ret(c, fail(kENETDOWN));
     std::lock_guard lk(g_mu);
     const Sock* s = get(int(c.x[0]));
@@ -498,7 +502,6 @@ void GetPeerName_(CPU& c) {
 }
 
 void Shutdown_(CPU& c) {
-    if (hostnet_owns_fd(int(c.x[0]))) return hostnet_Shutdown(c);
     trace("Shutdown", int(c.x[0]), c.x[1], 0);
     ret(c, ldn_enabled() ? 0 : fail(kENETDOWN));
 }
@@ -511,11 +514,9 @@ void missing(CPU& c) {
 }
 
 void GetLastError_(CPU& c) {
-    if (hostnet_active() && !ldn_enabled()) return hostnet_GetLastErrno(c);
     c.x[0] = uint64_t(uint32_t(t_errno ? t_errno : (ldn_enabled() ? 0 : kENETDOWN)));
 }
 void SetLastError_(CPU& c) {
-    if (hostnet_active() && !ldn_enabled()) return hostnet_SetLastErrno(c);
     t_errno = int(c.x[0]);
 }
 

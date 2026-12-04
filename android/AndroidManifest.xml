@@ -33,8 +33,7 @@
     <application android:label="ACNH Universal" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:hasCode="true" android:extractNativeLibs="true"
                  android:isGame="true" android:appCategory="game" android:largeHeap="true"
                  android:requestLegacyExternalStorage="true"
-                 android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules"
-                 android:networkSecurityConfig="@xml/network_security_config">
+                 android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules">
         <!-- Android Game Mode: performance and battery modes, no OS downscaling or FPS override (#681) -->
         <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config"/>
         <!-- The Slint launcher (libacnh_app.so, built only when tools/build_android.sh is given the launcher option): not the icon's
@@ -90,12 +89,6 @@
         <service android:name="io.github.acnhrecomp.GameDownloadJob"
                  android:permission="android.permission.BIND_JOB_SERVICE"
                  android:exported="false"/>
-        <!-- Nextendo's sign-in page (Online settings), in a WebView so the app stays in front: platform_android.cpp
-             open_sign_in starts it. The return to 127.0.0.1 is the one plain-HTTP address (networkSecurityConfig). -->
-        <activity android:name="io.github.acnhrecomp.SignIn" android:exported="false"
-                  android:theme="@android:style/Theme.Material.NoActionBar"
-                  android:windowSoftInputMode="adjustResize"
-                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation"/>
         <!-- windowSoftInputMode: the keyboard for the settings screen's text fields (TextInput.java) goes over the game,
              which keeps its window size, and comes up only when asked for -->
         <activity android:name="android.app.NativeActivity" android:exported="false"

@@ -5,7 +5,7 @@
 // split into regions, each led by the Murmur3-32 hash of the bytes after it; the game rejects a file whose hashes do
 // not match. Layout facts for 3.0.x (file sizes, hash regions) are the public ones the save editors use.
 //
-// The link itself, as found in saves linked under three accounts (Nextendo, Rustendo, none): personal.dat holds a
+// The link itself, as found in saves linked under different accounts: personal.dat holds a
 // 0x58-byte record at 0x66690 {u64; char[32] account string; zeros; u64 network service account id @+0x50}, all zero
 // when the resident was never linked; main.dat keeps a copy of each resident's record in its last region. The record's
 // u64 and string are also the resident's NookLink sign-in (its user id and password on the island server).
@@ -30,13 +30,14 @@
 #include <mutex>
 #include <vector>
 
-#include <mbedtls/aes.h>
-
 #include <nx/runtime.h>
 
 #include "platform.h"
 #include "save_storage.h"
 #include "saves.h"
+
+// crates/runtime/src/aes_ctr.rs: AES-128 in CTR mode, big-endian 128-bit counter, as before.
+extern "C" void acnh_aes128_ctr_xor(const uint8_t* key, const uint8_t* iv, uint8_t* data, size_t len);
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -118,14 +119,9 @@ std::array<uint8_t, 16> param(const uint8_t* words, uint32_t index) {
 // AES-128-CTR in place (the same call encrypts and decrypts).
 bool crypt(const Bytes& header, Bytes& data) {
     const uint8_t* words = header.data() + 0x100;
-    std::array<uint8_t, 16> key = param(words, 0), ctr = param(words, 2), stream{};
-    mbedtls_aes_context aes;
-    mbedtls_aes_init(&aes);
-    size_t off = 0;
-    bool ok = mbedtls_aes_setkey_enc(&aes, key.data(), 128) == 0 &&
-              mbedtls_aes_crypt_ctr(&aes, data.size(), &off, ctr.data(), stream.data(), data.data(), data.data()) == 0;
-    mbedtls_aes_free(&aes);
-    return ok;
+    std::array<uint8_t, 16> key = param(words, 0), ctr = param(words, 2);
+    acnh_aes128_ctr_xor(key.data(), ctr.data(), data.data(), data.size());
+    return true;
 }
 
 bool read_file(const fs::path& p, Bytes& out) {

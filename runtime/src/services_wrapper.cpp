@@ -37,15 +37,12 @@
 #include "host_guard.h"
 #include "config.h"
 #include "game_clock.h"
-#include "hle_hostnet.h"
 #include "hle_ldn.h"
 #include "ipc.h"
 #include "jpeg_size.h"
 #include "kernel.h"
 #include "language.h"
-#include "nextendo.h"
 #include "nfp_host.h"
-#include "online_diag.h"
 #include "platform.h"
 #include "save_storage.h"
 #include "users.h"
@@ -66,7 +63,6 @@ namespace ui {
 void ui_open_online();
 void ui_notice(const std::string& text, float seconds);  // ui/ui.h (which needs Vulkan's headers)
 }  // namespace ui
-void ssl_report();  // hle_ssl.cpp
 uint64_t texture_at_memory(uint64_t addr);
 void textures_written(uint64_t addr, uint64_t size);  // nvn_objects.cpp: uint64_t, not size_t (they differ on macOS)
 
@@ -297,33 +293,17 @@ void host_nfp_ensure(void* cpu) {
     if (cpu) nfp_host::ensure_nfc_services_ready(*static_cast<CPU*>(cpu));
 }
 
-bool host_nextendo_online() { return nextendo::online_services_active(); }
-bool host_nextendo_is() { return nextendo::is_nextendo(); }
-bool host_nextendo_signed() { return nextendo::signed_in(); }
-bool host_nextendo_ver_ok() { return nextendo::version_ok_for_nextendo(); }
-uint64_t host_nextendo_nsa() { return nextendo::account().nsa; }
-bool host_nextendo_ldn_wanted() { return nextendo::ldn_wanted(); }
-size_t host_nextendo_friends_count() { return nextendo::friends_cached().size(); }
-bool host_nextendo_friends_get(size_t idx, AcnhFriendInfo* out) {
-    auto list = nextendo::friends_cached();
-    if (idx >= list.size() || !out) return false;
-    const auto& f = list[idx];
-    std::memset(out, 0, sizeof *out);
-    out->nsa = f.nsa;
-    out->pid = f.pid;
-    out->status = f.status;
-    out->favorite = f.favorite ? 1 : 0;
-    host_copy_str(f.app_id, out->app_id, sizeof out->app_id);
-    host_copy_str(f.name, out->name, sizeof out->name);
-    return true;
+// Local Play's switch (docs/LOCAL_PLAY.md): NX_LDN=1, or online.enabled=1 in config.ini. The launcher has no game.
+bool host_ldn_wanted() {
+    if (const char* e = std::getenv("NX_LDN"); e && e[0] == '1') return true;
+#if defined(NX_LAUNCHER_UI)
+    return false;
+#else
+    return config_get("online.enabled", "0") == "1";
+#endif
 }
-void host_nextendo_friends_refresh() { nextendo::friends_refresh_blocking(); }
-void host_nextendo_presence(bool p) { nextendo::presence_set_playing(p); }
 void host_time_refresh() { nx_time_refresh_shared_clocks(); }
 void host_ui_open_online() { ui::ui_open_online(); }
-
-bool host_hostnet_active() { return hostnet_active(); }
-uint32_t host_hostnet_local_ip() { return hostnet_local_ip(); }
 
 void host_ldn_start() { link_host_start(); }
 void host_ldn_stop() { link_stop(); }
@@ -577,20 +557,9 @@ void ensure_host() {
         h.nfp_bind_system_event = host_nfp_bind_ev;  // calls the guest: unwinds (extern "C-unwind" in Rust), so it is not wrapped
         h.nfp_signal_availability = nx::guarded<host_nfp_sig_avail>;
         h.nfp_ensure_ready = host_nfp_ensure;  // calls the guest: as above
-        h.nextendo_online_active = nx::guarded<host_nextendo_online>;
-        h.nextendo_is_nextendo = nx::guarded<host_nextendo_is>;
-        h.nextendo_signed_in = nx::guarded<host_nextendo_signed>;
-        h.nextendo_version_ok = nx::guarded<host_nextendo_ver_ok>;
-        h.nextendo_account_nsa = nx::guarded<host_nextendo_nsa>;
-        h.nextendo_ldn_wanted = nx::guarded<host_nextendo_ldn_wanted>;
-        h.nextendo_friends_count = nx::guarded<host_nextendo_friends_count>;
-        h.nextendo_friends_get = nx::guarded<host_nextendo_friends_get>;
-        h.nextendo_friends_refresh = nx::guarded<host_nextendo_friends_refresh>;
-        h.nextendo_presence_playing = nx::guarded<host_nextendo_presence>;
+        h.ldn_wanted = nx::guarded<host_ldn_wanted>;
         h.time_refresh_clocks = nx::guarded<host_time_refresh>;
         h.ui_open_online = nx::guarded<host_ui_open_online>;
-        h.hostnet_active = nx::guarded<host_hostnet_active>;
-        h.hostnet_local_ip = nx::guarded<host_hostnet_local_ip>;
         h.ldn_link_host_start = nx::guarded<host_ldn_start>;
         h.ldn_link_stop = nx::guarded<host_ldn_stop>;
         h.ldn_link_scan = nx::guarded<host_ldn_scan>;
@@ -1168,45 +1137,9 @@ void hle_net_ip_cfg(CPU& c) {
 void hle_net_client_id(CPU& c) { c.x[0] = 1; }
 void hle_net_htonl(CPU& c) { c.x[0] = bswap(uint32_t(c.x[0])); }
 void hle_net_htons(CPU& c) { c.x[0] = bswap(uint16_t(c.x[0])); }
-void hle_net_getaddrinfo(CPU& c) {
-    if (hostnet_active()) return hostnet_GetAddrInfo(c);
-    c.x[0] = 4;
-}
-void hle_net_freeaddrinfo(CPU& c) {
-    if (hostnet_active()) return hostnet_FreeAddrInfo(c);
-    c.x[0] = 0;
-}
-void hle_net_gethostbyname(CPU& c) {
-    if (hostnet_active()) return hostnet_GetHostByName(c);
-    c.x[0] = 0;
-}
-// A code the game shows for online play, not for Local Play (hostnet_error_is_online). The console opens its error
-// screen with it; here the game's call returns at once, so without a message an attempt that failed just ends. The
-// Online page explains the code (online_last_error); the log says how far the connection got.
-void online_error(const std::string& code) {
-    if (code.empty() || !acnh_net_is_any_internet_request_accepted()) return;
-    if (!hostnet_error_is_online()) return log("local play: the game shows error %s", code.c_str());
-    acnh_net_set_online_error(code.c_str());
-    static const char* const kWhat[] = {"not one explained here", "the server refused the login",
-                                        "no direct connection to the other player"};
-    log("online: the game shows error %s: %s", code.c_str(), kWhat[int(online_problem(code))]);
-#ifdef _WIN32
-    // Sign-in and matchmaking are outgoing, so they work all the same. No path in the log: it holds the user's name.
-    if (online_problem(code) == OnlineProblem::Peer)
-        log("online: on Windows, its firewall may also drop the other player's packets (a declined or hidden prompt, or "
-            "a block rule for this program's path): Windows Security > Firewall > Allow an app");
-#endif
-    ssl_report();
-    hostnet_report();
-    ui::ui_notice(ui::trf("online.error.notice", code), 2.5f);
-}
-
-// The online code an nn::err::ShowError* call carries (crates/runtime/src/services/net.rs), "" for none.
-std::string show_error_code(const char* name, uint64_t code, const uint32_t* variant) {
-    std::string out;
-    acnh_net_show_error_code(name, code, variant, string_out, &out);
-    return out;
-}
+void hle_net_getaddrinfo(CPU& c) { c.x[0] = 4; }
+void hle_net_freeaddrinfo(CPU& c) { c.x[0] = 0; }
+void hle_net_gethostbyname(CPU& c) { c.x[0] = 0; }
 
 void hle_err_show(CPU& c) {
     const uint64_t code = c.x[0];
@@ -1220,12 +1153,9 @@ void hle_err_show(CPU& c) {
                                    ld<uint32_t>(code + 12)};
         log("nn::err::%s variant %08x %08x %08x %08x (lr %s)", hle_current_name(), words[0], words[1], words[2],
             words[3], describe(c.x[30]).c_str());
-        online_error(show_error_code(hle_current_name(), code, words));
         return;
     }
-    log("nn::err::%s(%#llx)%s", hle_current_name(), (unsigned long long)code,
-        nextendo::is_nextendo() ? (nextendo::signed_in() ? " [Nextendo signed in]" : " [Nextendo not signed in]") : "");
-    online_error(show_error_code(hle_current_name(), code, nullptr));
+    log("nn::err::%s(%#llx)", hle_current_name(), (unsigned long long)code);
 }
 
 NX_HLE("_ZN2nn4nifm10InitializeEv", hle_ok);
@@ -1463,7 +1393,6 @@ void hle_ldn_disabled(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_disabled(); }
 void hle_ldn_init(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_initialize(); }
 void hle_ldn_fini(CPU& c) {
     ensure_host();
-    if (acnh_ldn_enabled()) hostnet_local_play_ended();  // before the session ends: the game shows its error after this
     c.x[0] = acnh_ldn_finalize();
 }
 void hle_ldn_state(CPU& c) { ensure_host(); c.x[0] = acnh_ldn_get_state(); }
@@ -1901,11 +1830,6 @@ uint32_t ldn_own_ip() { return acnh_ldn_own_ip(); }
 bool ldn_is_broadcast(uint32_t ip) { return acnh_ldn_is_broadcast(ip); }
 bool ldn_is_own(uint32_t ip) { return acnh_ldn_is_own(ip); }
 
-std::string online_last_error() {
-    std::string out;
-    acnh_net_online_last_error(string_out, &out);
-    return out;
-}
 uint32_t ldn_broadcast_ip() { return acnh_ldn_broadcast_ip(); }
 bool ldn_info_valid(ldn::NetworkInfo& info) { return acnh_ldn_info_valid(reinterpret_cast<uint8_t*>(&info)); }
 bool ldn_link_info(ldn::NetworkInfo* out) { return acnh_ldn_link_info(reinterpret_cast<uint8_t*>(out)); }

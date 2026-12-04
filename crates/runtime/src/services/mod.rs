@@ -151,21 +151,9 @@ pub struct AcnhServicesHost {
     pub nfp_signal_availability: Option<unsafe extern "C" fn()>,
     pub nfp_ensure_ready: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
 
-    pub nextendo_online_active: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_is_nextendo: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_signed_in: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_version_ok: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_account_nsa: Option<unsafe extern "C" fn() -> u64>,
-    pub nextendo_ldn_wanted: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_friends_count: Option<unsafe extern "C" fn() -> usize>,
-    pub nextendo_friends_get: Option<unsafe extern "C" fn(usize, *mut AcnhFriendInfo) -> bool>,
-    pub nextendo_friends_refresh: Option<unsafe extern "C" fn()>,
-    pub nextendo_presence_playing: Option<unsafe extern "C" fn(bool)>,
+    pub ldn_wanted: Option<unsafe extern "C" fn() -> bool>,
     pub time_refresh_clocks: Option<unsafe extern "C" fn()>,
     pub ui_open_online: Option<unsafe extern "C" fn()>,
-
-    pub hostnet_active: Option<unsafe extern "C" fn() -> bool>,
-    pub hostnet_local_ip: Option<unsafe extern "C" fn() -> u32>,
 
     pub ldn_link_host_start: Option<unsafe extern "C" fn()>,
     pub ldn_link_stop: Option<unsafe extern "C" fn()>,

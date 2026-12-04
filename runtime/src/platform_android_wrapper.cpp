@@ -111,8 +111,8 @@ std::atomic<bool> g_visible{false};
 std::atomic<uint64_t> g_shown_count{0};  // window_shown_count
 
 // This thread's JNIEnv: attached for the scope when it was not already, and detached again at its end. A thread that
-// ends while attached aborts the app (ART: "Native thread exited without calling DetachCurrentThread"), which is what
-// the short-lived threads of Nextendo's sign-in and requests are.
+// ends while attached aborts the app (ART: "Native thread exited without calling DetachCurrentThread"), which is why
+// short-lived JNI threads use this scope.
 struct JniScope {
     JNIEnv* env = nullptr;
     bool attached = false;
@@ -296,7 +296,7 @@ void open_start_screen() {
 }
 
 bool open_url_in_app(const std::string& url, const char* package) {
-    JniScope jni;  // Nextendo's sign-in thread opens the browser and then ends
+    JniScope jni;  // this thread may end after opening the browser
     JNIEnv* env = jni.env;
     if (!env) return false;
     jobject act = g_app->activity->clazz;
@@ -325,143 +325,6 @@ bool open_url_in_app(const std::string& url, const char* package) {
     }
     nx::log("app: nothing opens %s", url.c_str());
     return false;
-}
-
-bool open_sign_in(const std::string& url) {
-    {
-        JniScope jni;  // Nextendo's sign-in thread, which then waits for the redirect
-        JNIEnv* env = jni.env;
-        if (!env) return false;
-        jobject act = g_app->activity->clazz;
-        jclass actc = env->GetObjectClass(act);
-        jclass ic = env->FindClass("android/content/Intent");
-        if (!env->ExceptionCheck() && ic) {
-            jobject intent = env->NewObject(ic, env->GetMethodID(ic, "<init>", "()V"));
-            jobject pkg = env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageName", "()Ljava/lang/String;"));
-            env->CallObjectMethod(intent, env->GetMethodID(ic, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                                  pkg, env->NewStringUTF("io.github.acnhrecomp.SignIn"));
-            env->CallObjectMethod(intent, env->GetMethodID(ic, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                                  env->NewStringUTF("url"), env->NewStringUTF(url.c_str()));
-            // No FLAG_ACTIVITY_NEW_TASK: the screen goes on top of the game, in its task, and closing it returns there.
-            if (!env->ExceptionCheck())
-                env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
-            if (!env->ExceptionCheck()) {
-                nx::log("app: Nextendo's sign-in page opened in the app");
-                return true;
-            }
-        }
-        env->ExceptionClear();
-    }
-    nx::log("app: the sign-in screen did not start: the browser instead");
-    return open_url_in_app(url, nullptr);
-}
-
-// nextendo_http.cpp on Android, where there is no curl: java.net.HttpURLConnection, so Android's own TLS and its
-// certificate store check nextendo.network. Redirects are followed (same protocol); errors read the error stream.
-bool https_request(const std::string& method, const std::string& url,
-                   const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
-                   int& status, std::string& out, std::string& error) {
-    status = 0, out.clear(), error.clear();
-    JniScope jni;
-    JNIEnv* env = jni.env;
-    if (!env) {
-        error = "no Java VM";
-        return false;
-    }
-    std::vector<jobject> refs;  // local references, released at the end (a request can run on a long-lived thread)
-    auto keep = [&](jobject o) { if (o) refs.push_back(o); return o; };
-    auto failed = [&](const char* what) {
-        if (!env->ExceptionCheck()) return false;
-        jthrowable t = env->ExceptionOccurred();
-        env->ExceptionClear();
-        error = what;
-        if (t) {
-            // The exception's class (java.net.SocketTimeoutException), never its message: this text goes into the log,
-            // which players post, and a connection's message can have the phone's own address.
-            jclass tc = env->GetObjectClass(t), cc = env->GetObjectClass(tc);
-            if (jmethodID name = env->GetMethodID(cc, "getName", "()Ljava/lang/String;")) {
-                if (jstring m = static_cast<jstring>(env->CallObjectMethod(tc, name)); m && !env->ExceptionCheck()) {
-                    const char* c = env->GetStringUTFChars(m, nullptr);
-                    if (c) error += std::string(": ") + c, env->ReleaseStringUTFChars(m, c);
-                    env->DeleteLocalRef(m);
-                }
-            }
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            env->DeleteLocalRef(cc), env->DeleteLocalRef(tc), env->DeleteLocalRef(t);
-        }
-        return true;
-    };
-    auto done = [&](bool ok) {
-        for (jobject o : refs) env->DeleteLocalRef(o);
-        return ok;
-    };
-    jclass urlc = static_cast<jclass>(keep(env->FindClass("java/net/URL")));
-    jclass connc = static_cast<jclass>(keep(env->FindClass("java/net/HttpURLConnection")));
-    jclass osc = static_cast<jclass>(keep(env->FindClass("java/io/OutputStream")));
-    jclass isc = static_cast<jclass>(keep(env->FindClass("java/io/InputStream")));
-    if (failed("Java classes") || !urlc || !connc || !osc || !isc) return done(false);
-    jobject u = keep(env->NewObject(urlc, env->GetMethodID(urlc, "<init>", "(Ljava/lang/String;)V"),
-                                    keep(env->NewStringUTF(url.c_str()))));
-    if (failed("bad URL")) return done(false);
-    jobject conn = keep(env->CallObjectMethod(u, env->GetMethodID(urlc, "openConnection", "()Ljava/net/URLConnection;")));
-    if (failed("could not open the connection") || !conn) return done(false);
-    // Every call that may throw is checked before the next one: JNI must not be called with an exception pending.
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setRequestMethod", "(Ljava/lang/String;)V"),
-                        keep(env->NewStringUTF(method.c_str())));
-    if (failed("bad method")) return done(false);
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setConnectTimeout", "(I)V"), jint(15000));  // as curl's
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setReadTimeout", "(I)V"), jint(45000));
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setInstanceFollowRedirects", "(Z)V"), jboolean(JNI_TRUE));
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setUseCaches", "(Z)V"), jboolean(JNI_FALSE));
-    if (failed("could not set up the connection")) return done(false);
-    jmethodID setp = env->GetMethodID(connc, "setRequestProperty", "(Ljava/lang/String;Ljava/lang/String;)V");
-    for (const auto& [k, v] : headers) {
-        env->CallVoidMethod(conn, setp, keep(env->NewStringUTF(k.c_str())), keep(env->NewStringUTF(v.c_str())));
-        if (failed("bad request header")) return done(false);
-    }
-    if (!body.empty()) {
-        env->CallVoidMethod(conn, env->GetMethodID(connc, "setDoOutput", "(Z)V"), jboolean(JNI_TRUE));
-        jobject os = keep(env->CallObjectMethod(conn, env->GetMethodID(connc, "getOutputStream", "()Ljava/io/OutputStream;")));
-        if (failed("could not connect") || !os) return done(false);
-        jbyteArray b = static_cast<jbyteArray>(keep(env->NewByteArray(jsize(body.size()))));
-        if (failed("out of memory") || !b) return done(false);
-        env->SetByteArrayRegion(b, 0, jsize(body.size()), reinterpret_cast<const jbyte*>(body.data()));
-        env->CallVoidMethod(os, env->GetMethodID(osc, "write", "([B)V"), b);
-        if (failed("could not send the request")) return done(false);
-        env->CallVoidMethod(os, env->GetMethodID(osc, "close", "()V"));
-        if (failed("could not send the request")) return done(false);
-    }
-    status = env->CallIntMethod(conn, env->GetMethodID(connc, "getResponseCode", "()I"));
-    if (failed("no response") || status <= 0) {  // -1: not a valid HTTP response
-        if (status <= 0 && error.empty()) error = "not a valid HTTP response";
-        status = 0;
-        return done(false);
-    }
-    jobject in = keep(env->CallObjectMethod(conn, env->GetMethodID(connc, status >= 400 ? "getErrorStream" : "getInputStream",
-                                                                    "()Ljava/io/InputStream;")));
-    if (env->ExceptionCheck()) env->ExceptionClear(), in = nullptr;  // no body (a 204, or an error without one)
-    if (in) {
-        jbyteArray buf = static_cast<jbyteArray>(keep(env->NewByteArray(16384)));
-        if (failed("out of memory") || !buf) return done(false);
-        jmethodID rd = env->GetMethodID(isc, "read", "([B)I");
-        for (;;) {
-            const jint n = env->CallIntMethod(in, rd, buf);
-            if (failed("the response was cut off")) return done(false);
-            if (n < 0) break;
-            const size_t at = out.size();
-            out.resize(at + size_t(n));
-            env->GetByteArrayRegion(buf, 0, n, reinterpret_cast<jbyte*>(out.data() + at));
-            if (out.size() > (16u << 20)) {  // the account API's answers are small
-                error = "response too large";
-                break;
-            }
-        }
-        env->CallVoidMethod(in, env->GetMethodID(isc, "close", "()V"));
-        if (env->ExceptionCheck()) env->ExceptionClear();
-    }
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "disconnect", "()V"));
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    return done(error.empty());
 }
 
 void sleep_ns(int64_t ns) {
@@ -1396,21 +1259,6 @@ struct sigaction g_previous[32];  // the handlers before ours (debuggerd's)
 
 void crash(int sig, siginfo_t* info, void* uc);
 
-// Something else in the process that sets its own fault handler (the WebView of Nextendo's sign-in may, as Chromium
-// does) takes the faults the game needs (write_watch_fault). Ours is put back on top when the game is in front again.
-// The newcomer is not chained: it likely saved ours as its previous one, and chaining back would loop on a real crash.
-void keep_signal_handlers() {
-    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) {
-        struct sigaction cur{};
-        if (sigaction(s, nullptr, &cur) != 0 || ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == crash)) continue;
-        struct sigaction sa{};
-        sa.sa_sigaction = crash;
-        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-        sigaction(s, &sa, nullptr);
-        nx::log("app: signal %d had another handler: the game's own is back on top", s);
-    }
-}
-
 void crash(int sig, siginfo_t* info, void* uc) {
     if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // memory.rs
     nx::log("CRASH: signal %d, fault address %p", sig, info->si_addr);
@@ -1566,7 +1414,6 @@ void on_cmd(android_app* app, int32_t cmd) {
         case APP_CMD_RESUME:
             nx::plat::driver_trial_paused(false);
             game_mode_sync(app);  // the player may have picked another mode in the game dashboard
-            keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
             acnh_relay_android_resume(g_root.c_str(), g_cache_dir.c_str());  // a mark the pause could not write back
             audio_pause(false);
             rumble_resumed(true);

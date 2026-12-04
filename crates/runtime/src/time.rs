@@ -47,14 +47,12 @@ pub struct AcnhCalendarAdditionalInfo {
 
 /// Host callbacks provided by `runtime/src/time_wrapper.cpp`.
 ///
-/// When unset (e.g. in standalone Rust unit tests), `online_services_active` defaults to `false`,
-/// `monotonic_ns` uses a process-local `Instant`, `steady_ticks` derives from `monotonic_ns`,
-/// `local_from_posix` / `posix_from_local` fall back to pure-Rust UTC calendar math, and
-/// `utc_offset_west` defaults to `0`.
+/// When unset (e.g. in standalone Rust unit tests), `monotonic_ns` uses a process-local `Instant`,
+/// `steady_ticks` derives from `monotonic_ns`, `local_from_posix` / `posix_from_local` fall back to
+/// pure-Rust UTC calendar math, and `utc_offset_west` defaults to `0`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct AcnhTimeHost {
-    pub online_services_active: Option<extern "C" fn() -> bool>,
     pub monotonic_ns: Option<extern "C" fn() -> u64>,
     pub steady_ticks: Option<extern "C" fn() -> u64>,
     pub local_from_posix: Option<
@@ -119,11 +117,9 @@ fn fallback_monotonic_ns() -> u64 {
     start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
 }
 
+/// Online play is not supported in this build (#720), so the network clock is never the accurate one.
 fn host_online_services_active() -> bool {
-    current_host()
-        .online_services_active
-        .map(|f| f())
-        .unwrap_or(false)
+    false
 }
 
 fn host_monotonic_ns() -> u64 {

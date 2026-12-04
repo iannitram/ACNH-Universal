@@ -273,7 +273,7 @@ static void check_folder(const fs::path& in, const fs::path& out, bool in_place,
     // spirv.pak: the shaders and results.tsv; the loose .spv gone, the record of the conversion kept
     CHECK(spirv_keys(out / "spirv.pak") == std::set<std::string>({"0123456789abcdef", "fedcba9876543210", "results.tsv"}));
     CHECK(!fs::exists(out / "spirv" / "0123456789abcdef.spv") && fs::exists(out / "spirv" / "summary.txt"));
-    // game.ini and .import/: what launcher/files.cpp's prepared_folder() and nextendo.cpp read
+    // game.ini and .import/: what launcher/files.cpp's prepared_folder() reads
     CHECK(first_line(out / "game.ini").find("ACNHRecomp") != std::string::npos);
     CHECK(text(out / "game.ini").find(std::string("build_id = ") + kId303 + "\n") != std::string::npos);
     CHECK(text(out / "game.ini").find("version = 3.0.3\n") != std::string::npos);
