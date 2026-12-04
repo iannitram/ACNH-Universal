@@ -218,6 +218,7 @@ unsafe fn dispatch(event: &mut SdlEvent) {
 fn turn() {
     super::drain();
     super::drain_host_work();
+    super::pads::apply_rumble();
     super::sample_input();
 }
 
