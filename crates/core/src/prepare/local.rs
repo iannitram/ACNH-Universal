@@ -55,12 +55,21 @@ pub fn local_request(
 /// Puts the bundled mods (`tools/bundle_mods.sh`) beside the player in the install folder, so
 /// the runtime finds `<install>/mods/bundle.txt` and copies the SpeedFix's files into the data
 /// root. They are optional: offline, the install goes without them and the runtime's fallback
-/// log says why 60 runs at 30.
-fn install_bundled_mods(out: &Path, install: &Path) -> Result<()> {
+/// log says why 60 runs at 30. A failure is returned as a warning, naming the reason.
+fn install_bundled_mods(dirs: &AppDirs, out: &Path, install: &Path) -> Result<Vec<String>> {
     let (dest, mods, cache) = bundled_mods_folder(out);
-    let mut runner = ProcessRunner::new(super::repo_root(), 0);
-    let Some(bundle) = bundle_mods_optional(&mut runner, &dest, &cache, &mods) else {
-        return Ok(());
+    let Some(root) = mods_source_root(dirs) else {
+        return Ok(vec![format!(
+            "the bundled mods (mods/speedfix60, mods/ptbr) were not made: tools/bundle_mods.sh \
+             is not in the source this build runs from ({})",
+            super::repo_root().display()
+        )]);
+    };
+    let mut runner = ProcessRunner::new(root, 0);
+    let bundle = bundle_mods_optional(&mut runner, &dest, &cache, &mods);
+    let warnings = runner.take_warnings();
+    let Some(bundle) = bundle else {
+        return Ok(warnings);
     };
     fs::create_dir_all(install)?;
     let staging = install.join(".mods-new");
@@ -74,31 +83,55 @@ fn install_bundled_mods(out: &Path, install: &Path) -> Result<()> {
     }
     fs::rename(&staging, &target)?;
     let _ = fs::remove_dir_all(&old);
-    Ok(())
+    Ok(warnings)
+}
+
+/// The source folder `tools/bundle_mods.sh` runs from: the checkout this was built in, else the
+/// packaged source (or Prepare's writable copy of it under the data root). A release's install
+/// has no checkout beside it, and the path baked in at build time does not exist there.
+fn mods_source_root(dirs: &AppDirs) -> Option<PathBuf> {
+    let checkout = super::repo_root();
+    if checkout.join("tools/bundle_mods.sh").is_file() {
+        return Some(checkout);
+    }
+    if let Some(commit) = super::app_commit() {
+        let copy = dirs.data.join("source").join(commit);
+        if copy.join("tools/bundle_mods.sh").is_file() {
+            return Some(copy);
+        }
+    }
+    let exe = std::env::current_exe().ok()?;
+    let packaged = super::packaged_source(&exe)?;
+    packaged
+        .join("tools/bundle_mods.sh")
+        .is_file()
+        .then_some(packaged)
 }
 
 /// What follows a prepare that made `out` for `target`: the bare player becomes a
 /// self-contained one in the install folder, and on this device's own Linux or Windows the
 /// contained folder is packed. The Apple targets have nothing to assemble here (their
-/// deliverable is in Dropbox). Returns the assembled player.
+/// deliverable is in Dropbox). Returns the assembled player, and the warnings of the bundled
+/// mods (a failure is not fatal: the install runs at 30 fps without them).
 pub fn finish_local_build(
     dirs: &AppDirs,
     home: &Path,
     launcher: &Config,
     target: Os,
     out: &Path,
-) -> Result<Option<PathBuf>> {
+) -> Result<(Option<PathBuf>, Vec<String>)> {
     if matches!(target, Os::Ios | Os::Mac) {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
     let player = assemble(target, &out.join("build"), &dirs.install())?;
+    let mut warnings = Vec::new();
     if target == Os::current() && matches!(target, Os::Linux | Os::Windows) {
-        install_bundled_mods(out, &dirs.install())?;
+        warnings = install_bundled_mods(dirs, out, &dirs.install())?;
         let local_data = dirs.data.parent().unwrap_or(&dirs.data);
         let app_dir = app_out_dir_for(target, launcher, local_data, home);
         pack_folder(&std::env::current_exe()?, &dirs.install(), out, &app_dir)?;
     }
-    Ok(Some(player))
+    Ok((Some(player), warnings))
 }
 
 /// Remember `game` as this device's game folder (`launcher.ini`'s `game_folder`).
@@ -186,6 +219,6 @@ mod tests {
         let dirs = dirs(temp.path());
         let done = finish_local_build(&dirs, temp.path(), &Config::default(), Os::Ios, temp.path())
             .unwrap();
-        assert_eq!(done, None);
+        assert_eq!(done, (None, Vec::new()));
     }
 }

@@ -15,7 +15,7 @@ MODS="ptbr:ACNHRecomp-ptbr-mod.zip:5171d2503bba635e089834e746294bb24feb93f129ce3
 speedfix60:ACNHRecomp-speedfix60-mod.zip:524bcfc32e7b42af32bf86706ac294283d93cd86a46aa7bc7dbe077acaa16761"
 CACHE=${ACNH_MODS_CACHE:-private/mods_cache}
 mkdir -p "$CACHE" "$DEST/mods"
-sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+sha() { if command -v sha256sum >/dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
 VERSION=
 for m in $MODS; do
   IFS=: read -r name zip sum <<<"$m"

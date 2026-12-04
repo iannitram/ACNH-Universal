@@ -282,13 +282,39 @@ impl ScriptRunner for ProcessRunner {
     }
 
     fn run(&mut self, _stage: Stage, args: &[String]) -> std::result::Result<(), Vec<String>> {
-        let Some((program, rest)) = args.split_first() else {
+        let Some((first, rest)) = args.split_first() else {
             return Err(vec!["no command".to_owned()]);
         };
+        // A `.sh` is not a program Windows can start, and `env` is a Unix tool: there the
+        // script runs under bash with the assignments as its environment.
+        #[cfg(target_os = "windows")]
+        let (program, rest, envs) = windows_script_command(first, rest);
+        #[cfg(not(target_os = "windows"))]
+        let (program, rest, envs): (&str, &[String], Vec<(String, String)>) =
+            (first.as_str(), rest, Vec::new());
         // No input. `FORCE` does not pass: it redoes work that is there.
-        let mut command = Command::new(program);
+        #[cfg(target_os = "windows")]
+        let (mut command, executable) = if program.ends_with(".sh") {
+            let bash = resolve_git_bash().map_err(|msg| vec![msg])?;
+            let executable = bash.display().to_string();
+            let mut command = Command::new(&bash);
+            command.arg(&program).args(&rest);
+            (command, executable)
+        } else {
+            let mut command = Command::new(&program);
+            command.args(&rest);
+            (command, program.clone())
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (mut command, executable) = {
+            let mut command = Command::new(program);
+            command.args(rest);
+            (command, program.to_owned())
+        };
+        for (name, value) in envs {
+            command.env(name, value);
+        }
         command
-            .args(rest)
             .current_dir(&self.root)
             .env_remove("FORCE")
             .stdin(Stdio::null())
@@ -299,7 +325,7 @@ impl ScriptRunner for ProcessRunner {
         }
         let mut child = command
             .spawn()
-            .map_err(|e| vec![format!("cannot run {program}: {e}")])?;
+            .map_err(|e| vec![format!("cannot run {executable}: {e}")])?;
         // Standard error is read on its own thread, so a command that fills it never blocks.
         let stderr = child.stderr.take().map(|pipe| {
             let mut pipe = BufReader::new(pipe);
@@ -357,6 +383,35 @@ impl ScriptRunner for ProcessRunner {
     }
 }
 
+/// On Windows, `env NAME=value tools/x.sh args` becomes the script and its arguments with
+/// `NAME` in the environment, so `run` can start the `.sh` through bash.
+#[cfg(target_os = "windows")]
+fn windows_script_command(
+    program: &str,
+    rest: &[String],
+) -> (String, Vec<String>, Vec<(String, String)>) {
+    let mut envs = Vec::new();
+    let mut rest = rest;
+    let mut program = program.to_owned();
+    if program == "env" {
+        while let Some((first, tail)) = rest.split_first() {
+            let Some((name, value)) = first.split_once('=') else {
+                break;
+            };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                break;
+            }
+            envs.push((name.to_owned(), value.to_owned()));
+            rest = tail;
+        }
+        if let Some((next, tail)) = rest.split_first() {
+            program = next.clone();
+            rest = tail;
+        }
+    }
+    (program, rest.to_vec(), envs)
+}
+
 /// The next line of `pipe` without its line end, bytes that are not UTF-8 replaced; `None`
 /// at its end.
 pub(super) fn next_line(pipe: &mut impl BufRead) -> Option<String> {
@@ -368,5 +423,287 @@ pub(super) fn next_line(pipe: &mut impl BufRead) -> Option<String> {
                 .to_owned(),
         ),
         _ => None,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+const GIT_BASH_NOT_FOUND: &str =
+    "Git Bash was not found (set ACNH_BASH to its bash.exe); WSL's bash cannot run the build scripts";
+
+#[cfg(target_os = "windows")]
+fn resolve_git_bash() -> std::result::Result<PathBuf, String> {
+    let acnh_bash = std::env::var_os("ACNH_BASH").map(PathBuf::from);
+    let path_entries: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let program_w6432 = std::env::var_os("ProgramW6432").map(PathBuf::from);
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    select_git_bash(
+        acnh_bash.as_deref(),
+        &path_entries,
+        program_w6432.as_deref(),
+        program_files.as_deref(),
+        |path| path.is_file(),
+    )
+}
+
+/// Returns `true` if `path` is under Windows's `System32`, `SysWOW64`, `Sysnative`, or
+/// `WindowsApps` directories, where WSL's `bash.exe` shim lives rather than Git Bash.
+#[cfg(any(target_os = "windows", test))]
+fn is_wsl_bash_dir(path: &Path) -> bool {
+    path.components().any(|component| {
+        let std::path::Component::Normal(part) = component else {
+            return false;
+        };
+        part.to_str().is_some_and(|name| {
+            name.eq_ignore_ascii_case("system32")
+                || name.eq_ignore_ascii_case("syswow64")
+                || name.eq_ignore_ascii_case("sysnative")
+                || name.eq_ignore_ascii_case("windowsapps")
+        })
+    })
+}
+
+/// Picks the first usable Git Bash `bash.exe` from `ACNH_BASH`, `git.exe` on `PATH` (trying
+/// `..\{bin,usr\bin}\bash.exe` and `..\..\{bin,usr\bin}\bash.exe` for `mingw64\bin`),
+/// `%ProgramW6432%\Git\{bin,usr\bin}\bash.exe`, or `%ProgramFiles%\Git\{bin,usr\bin}\bash.exe`,
+/// skipping any path under `System32`, `SysWOW64`, `Sysnative`, or `WindowsApps`.
+///
+/// If `ACNH_BASH` is set to a non-empty, non-WSL path that does not exist, fails immediately
+/// instead of falling through.
+#[cfg(any(target_os = "windows", test))]
+fn select_git_bash(
+    acnh_bash: Option<&Path>,
+    path_entries: &[PathBuf],
+    program_w6432: Option<&Path>,
+    program_files: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> std::result::Result<PathBuf, String> {
+    if let Some(bash) = acnh_bash.filter(|p| !p.as_os_str().is_empty()) {
+        if !is_wsl_bash_dir(bash) {
+            return if exists(bash) {
+                Ok(bash.to_path_buf())
+            } else {
+                Err(format!(
+                    "ACNH_BASH points to {}, which does not exist",
+                    bash.display()
+                ))
+            };
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for dir in path_entries.iter().filter(|p| !p.as_os_str().is_empty()) {
+        if exists(&dir.join("git.exe")) {
+            for root in [dir.parent(), dir.parent().and_then(Path::parent)]
+                .into_iter()
+                .flatten()
+            {
+                candidates.push(root.join("bin").join("bash.exe"));
+                candidates.push(root.join("usr").join("bin").join("bash.exe"));
+            }
+        }
+    }
+    for pf in [program_w6432, program_files]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        let git_dir = pf.join("Git");
+        candidates.push(git_dir.join("bin").join("bash.exe"));
+        candidates.push(git_dir.join("usr").join("bin").join("bash.exe"));
+    }
+    candidates
+        .into_iter()
+        .find(|candidate| !is_wsl_bash_dir(candidate) && exists(candidate))
+        .ok_or_else(|| GIT_BASH_NOT_FOUND.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn has(paths: &[&Path]) -> impl Fn(&Path) -> bool {
+        let set: HashSet<PathBuf> = paths.iter().map(|p| p.to_path_buf()).collect();
+        move |path| set.contains(path)
+    }
+
+    #[test]
+    fn select_git_bash_respects_priority_and_rejects_wsl_shims() {
+        let acnh = PathBuf::from("/custom/bash.exe");
+        let wsl_sys32 = PathBuf::from("/Windows/System32/bash.exe");
+        let wsl_syswow64 = PathBuf::from("/Windows/SysWOW64/bash.exe");
+        let wsl_sysnative = PathBuf::from("/Windows/Sysnative/bash.exe");
+        let wsl_apps = PathBuf::from("/Users/u/AppData/Local/Microsoft/WindowsApps/bash.exe");
+        let git_cmd = PathBuf::from("/PortableGit/cmd");
+        let git_cmd_exe = git_cmd.join("git.exe");
+        let git_bin = PathBuf::from("/PortableGit/bin");
+        let git_bin_exe = git_bin.join("git.exe");
+        let git_mingw_bin = PathBuf::from("/PortableGit/mingw64/bin");
+        let git_mingw_exe = git_mingw_bin.join("git.exe");
+        let git_bin_bash = PathBuf::from("/PortableGit/bin/bash.exe");
+        let git_usr_bash = PathBuf::from("/PortableGit/usr/bin/bash.exe");
+        let pw64 = PathBuf::from("/ProgramW6432");
+        let pw64_bin_bash = pw64.join("Git").join("bin").join("bash.exe");
+        let pw64_usr_bash = pw64.join("Git").join("usr").join("bin").join("bash.exe");
+        let pf = PathBuf::from("/Program Files");
+        let pf_bin_bash = pf.join("Git").join("bin").join("bash.exe");
+        let pf_usr_bash = pf.join("Git").join("usr").join("bin").join("bash.exe");
+
+        // 1. ACNH_BASH wins when valid; empty ACNH_BASH is ignored.
+        assert_eq!(
+            select_git_bash(
+                Some(&acnh),
+                std::slice::from_ref(&git_cmd),
+                Some(&pw64),
+                Some(&pf),
+                has(&[&acnh, &git_cmd_exe, &git_bin_bash, &pf_bin_bash]),
+            ),
+            Ok(acnh.clone())
+        );
+        assert_eq!(
+            select_git_bash(
+                Some(Path::new("")),
+                std::slice::from_ref(&git_cmd),
+                None,
+                Some(&pf),
+                has(&[&git_cmd_exe, &git_bin_bash, &pf_bin_bash]),
+            ),
+            Ok(git_bin_bash.clone())
+        );
+
+        // 2. Non-existent ACNH_BASH fails immediately without falling through.
+        let missing = PathBuf::from("/missing/bash.exe");
+        assert_eq!(
+            select_git_bash(
+                Some(&missing),
+                std::slice::from_ref(&git_cmd),
+                Some(&pw64),
+                Some(&pf),
+                has(&[&git_cmd_exe, &git_bin_bash, &pw64_bin_bash, &pf_bin_bash]),
+            ),
+            Err("ACNH_BASH points to /missing/bash.exe, which does not exist".to_owned())
+        );
+
+        // 3. System32, SysWOW64, Sysnative, and WindowsApps are rejected even if passed via
+        //    ACNH_BASH, falling through to git.exe on PATH (bin\bash.exe before usr\bin\bash.exe).
+        for wsl in [&wsl_sys32, &wsl_syswow64, &wsl_sysnative, &wsl_apps] {
+            assert_eq!(
+                select_git_bash(
+                    Some(wsl),
+                    std::slice::from_ref(&git_cmd),
+                    None,
+                    Some(&pf),
+                    has(&[wsl, &git_cmd_exe, &git_usr_bash, &pf_bin_bash]),
+                ),
+                Ok(git_usr_bash.clone())
+            );
+        }
+
+        // 4. git.exe on PATH works across cmd\, bin\, and mingw64\bin\ layouts.
+        assert_eq!(
+            select_git_bash(
+                None,
+                std::slice::from_ref(&git_cmd),
+                None,
+                None,
+                has(&[&git_cmd_exe, &git_bin_bash, &git_usr_bash]),
+            ),
+            Ok(git_bin_bash.clone())
+        );
+        assert_eq!(
+            select_git_bash(
+                None,
+                std::slice::from_ref(&git_bin),
+                None,
+                None,
+                has(&[&git_bin_exe, &git_usr_bash]),
+            ),
+            Ok(git_usr_bash.clone())
+        );
+        assert_eq!(
+            select_git_bash(
+                None,
+                std::slice::from_ref(&git_mingw_bin),
+                None,
+                None,
+                has(&[&git_mingw_exe, &git_bin_bash]),
+            ),
+            Ok(git_bin_bash)
+        );
+
+        // 5. Empty PATH entries are skipped (do not stat git.exe in cwd).
+        assert_eq!(
+            select_git_bash(
+                None,
+                &[PathBuf::from("")],
+                None,
+                Some(&pf),
+                has(&[
+                    &PathBuf::from("git.exe"),
+                    &PathBuf::from("bin/bash.exe"),
+                    &pf_bin_bash,
+                ]),
+            ),
+            Ok(pf_bin_bash.clone())
+        );
+
+        // 6. Without git.exe on PATH, checks ProgramW6432 before ProgramFiles.
+        assert_eq!(
+            select_git_bash(
+                None,
+                &[git_cmd],
+                Some(&pw64),
+                Some(&pf),
+                has(&[&pw64_usr_bash, &pf_bin_bash]),
+            ),
+            Ok(pw64_usr_bash)
+        );
+        assert_eq!(
+            select_git_bash(
+                None,
+                &[],
+                Some(&pw64),
+                Some(&pf),
+                has(&[&pw64_bin_bash, &pf_bin_bash]),
+            ),
+            Ok(pw64_bin_bash)
+        );
+        assert_eq!(
+            select_git_bash(
+                None,
+                &[],
+                None,
+                Some(&pf),
+                has(&[&pf_bin_bash, &pf_usr_bash]),
+            ),
+            Ok(pf_bin_bash)
+        );
+
+        // 7. Only WSL shims present -> GIT_BASH_NOT_FOUND.
+        assert_eq!(
+            select_git_bash(
+                None,
+                &[
+                    PathBuf::from("/Windows/System32"),
+                    PathBuf::from("/Windows/SysWOW64"),
+                    PathBuf::from("/Windows/Sysnative"),
+                    PathBuf::from("/Users/u/AppData/Local/Microsoft/WindowsApps"),
+                ],
+                None,
+                None,
+                has(&[
+                    &wsl_sys32,
+                    &wsl_syswow64,
+                    &wsl_sysnative,
+                    &wsl_apps,
+                    &PathBuf::from("/Windows/System32/git.exe"),
+                    &PathBuf::from("/Windows/SysWOW64/git.exe"),
+                    &PathBuf::from("/Windows/Sysnative/git.exe"),
+                ]),
+            ),
+            Err(GIT_BASH_NOT_FOUND.to_owned())
+        );
     }
 }

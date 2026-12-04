@@ -180,17 +180,21 @@ inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "auto";
 inline constexpr const char* kDefaultUpscaler = "fsr";
 inline constexpr const char* kDefaultAspect = "auto";  // the whole phone screen (20:9 ...), no side bars
+inline constexpr const char* kDefaultFullscreen = "0";  // the phone's game is always the screen; kept as before
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
 inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "native";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "auto";  // iPad / iPhone screen's own shape
+inline constexpr const char* kDefaultFullscreen = "0";  // the iPad's game is always the screen; kept as before
 #else
 inline constexpr bool kComputer = true;
 // Computers render at 1080 rows unless config.ini or a preset chooses another resolution (#669).
 inline constexpr const char* kDefaultResolution = "1080";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "16:9";
+// A computer opens borderless fullscreen unless config.ini or NX_FULLSCREEN chooses a window (#710).
+inline constexpr const char* kDefaultFullscreen = "1";
 #endif
 
 // NpadButton bits (console layout: A is the right face button, B the bottom one).
