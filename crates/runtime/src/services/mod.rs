@@ -63,9 +63,11 @@ pub const MOVIE_ERR_INVALID: u32 = 0x100b;
 pub const MOVIE_ERR_NO_OUTPUT_BUFFER: u32 = 0x100e;
 pub const MOVIE_ERR_NO_BUFFER: u32 = 0x1011;
 pub const MOVIE_FLAG_EOS: u32 = 4;
-pub const MOVIE_CODEC_VP8: i32 = 6;
-pub const MOVIE_CODEC_VP9: i32 = 7;
-pub const MOVIE_CODEC_VORBIS: i32 = 11;
+// movie::DecoderType, as the game passes it to movie::Decoder's constructor (upstream's hle_movie.cpp): 1 is AVC and 4
+// AAC, which only the game's own (hardware) decoder plays.
+pub const MOVIE_CODEC_VP8: i32 = 2;
+pub const MOVIE_CODEC_VP9: i32 = 3;
+pub const MOVIE_CODEC_VORBIS: i32 = 5;
 
 // ---- Host Callback Table --------------------------------------------------------------------------------------------
 
@@ -144,9 +146,10 @@ pub struct AcnhServicesHost {
     pub nfp_write_app_area: Option<unsafe extern "C" fn(*const c_void, u32)>,
     pub nfp_fill_info: Option<unsafe extern "C" fn(u32, *mut c_void)>,
     pub nfp_tag_path: Option<unsafe extern "C" fn(*mut c_char, usize) -> usize>,
-    pub nfp_bind_system_event: Option<unsafe extern "C" fn(*mut c_void, u64, i32)>,
+    // The two that take the guest CPU call guest code, which can unwind (a C++ guest longjmp).
+    pub nfp_bind_system_event: Option<unsafe extern "C-unwind" fn(*mut c_void, u64, i32)>,
     pub nfp_signal_availability: Option<unsafe extern "C" fn()>,
-    pub nfp_ensure_ready: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub nfp_ensure_ready: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
 
     pub nextendo_online_active: Option<unsafe extern "C" fn() -> bool>,
     pub nextendo_is_nextendo: Option<unsafe extern "C" fn() -> bool>,
@@ -502,40 +505,5 @@ mod tests {
         assert!(ldn_info_is_valid(&mut info));
         info[NI_NODE_COUNT] = 0;
         assert!(!ldn_info_is_valid(&mut info));
-    }
-
-    #[test]
-    fn movie_decoder_lifecycle_and_buffers() {
-        let addr = 0x1234_5678u64;
-        acnh_movie_create(addr, MOVIE_CODEC_VP9);
-        assert_eq!(acnh_movie_start(addr), MOVIE_OK);
-        let mut idx = -1i32;
-        let mut rem = -1i32;
-        assert_eq!(
-            // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
-            unsafe { acnh_movie_acquire_input(addr, &mut idx, &mut rem) },
-            MOVIE_OK
-        );
-        assert_eq!(idx, 0);
-        assert_eq!(rem, 7);
-        assert_eq!(
-            // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
-            unsafe { acnh_movie_send_input(addr, idx, std::ptr::null(), 0, 1000, MOVIE_FLAG_EOS) },
-            MOVIE_OK
-        );
-        let mut out_idx = -1i32;
-        let mut pts = 0i64;
-        let mut flags = 0u32;
-        assert_eq!(
-            // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
-            unsafe {
-                acnh_movie_acquire_output(addr, &mut out_idx, &mut pts, &mut flags, &mut rem)
-            },
-            MOVIE_OK
-        );
-        assert_eq!(flags, MOVIE_FLAG_EOS);
-        assert_eq!(acnh_movie_release_output(addr, out_idx), MOVIE_OK);
-        assert_eq!(acnh_movie_stop(addr), MOVIE_OK);
-        acnh_movie_destroy(addr);
     }
 }

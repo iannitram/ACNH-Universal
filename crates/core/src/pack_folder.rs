@@ -248,10 +248,14 @@ fn collect_assembled_files(assembled: &Path, os: Os) -> Result<Vec<(String, Path
     for entry in fs::read_dir(assembled)? {
         let entry = entry?;
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "mods" && entry.file_type()?.is_dir() {
+            collect_mods(&path, "mods", &mut files)?;
+            continue;
+        }
         if !path.is_file() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
         if is_forbidden(&name) {
             continue;
         }
@@ -259,6 +263,24 @@ fn collect_assembled_files(assembled: &Path, os: Os) -> Result<Vec<(String, Path
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
+}
+
+/// Walks the assembled folder's `mods/` (the fan mods and the SpeedFix data a desktop install
+/// carries) and adds each file under its `/`-separated relative name. Only real files and
+/// folders count (a link is skipped), and `is_forbidden` still refuses keys, packs and the like.
+fn collect_mods(dir: &Path, rel: &str, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let child = format!("{rel}/{name}");
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_mods(&entry.path(), &child, files)?;
+        } else if file_type.is_file() && !is_forbidden(&child) {
+            files.push((child, entry.path()));
+        }
+    }
+    Ok(())
 }
 
 /// Rebuilds a pack whose key record is missing or stale (a killed run can leave a truncated
@@ -418,6 +440,9 @@ fn stage_folder(
 
     for (name, src) in assembled {
         let dest = partial.join(name);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
         (ctx.copy_file)(src, &dest)?;
         if name == "acnh" || name == "acnh.exe" {
             set_executable(&dest)?;
@@ -589,6 +614,35 @@ mod tests {
     fn copy(from: &Path, to: &Path) -> Result<()> {
         fs::copy(from, to)?;
         Ok(())
+    }
+
+    /// The SpeedFix data under `mods/` goes into the packed folder; keys and packs do not.
+    #[test]
+    fn assembled_mods_tree_is_collected_and_forbidden_files_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let asm = root.path().join("asm");
+        fs::create_dir_all(asm.join("mods/speedfix60/romfs")).unwrap();
+        fs::write(asm.join(output(Os::Linux)), b"player").unwrap();
+        fs::write(asm.join("mods/bundle.txt"), b"x").unwrap();
+        fs::write(asm.join("mods/speedfix60/romfs/x.bin"), b"dummy").unwrap();
+        fs::write(asm.join("mods/speedfix60/prod.keys"), b"k").unwrap();
+        fs::write(asm.join("mods/speedfix60/data.pak"), b"p").unwrap();
+        fs::create_dir_all(asm.join("other")).unwrap();
+        fs::write(asm.join("other/skip.txt"), b"s").unwrap();
+
+        let names: Vec<String> = collect_assembled_files(&asm, Os::Linux)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.contains(&"mods/bundle.txt".to_owned()), "{names:?}");
+        assert!(
+            names.contains(&"mods/speedfix60/romfs/x.bin".to_owned()),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n.ends_with(".keys")), "{names:?}");
+        assert!(!names.iter().any(|n| n.ends_with(".pak")), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("other")), "{names:?}");
     }
 
     /// Symlinks need privileges on Windows, so the symlink tests below are Unix-only.

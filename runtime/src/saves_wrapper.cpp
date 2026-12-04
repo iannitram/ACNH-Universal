@@ -1,5 +1,6 @@
 // Thin C++ wrapper forwarding nx::saves::*, nx::user_*, and acc:u0/acc:u1
 // to the Rust implementation in saves/ffi.rs.
+#include "host_guard.h"
 #include "saves.h"
 #include "users.h"
 
@@ -95,10 +96,10 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhSavesHost host{};
-        host.data_root = host_data_root;
-        host.log = host_log;
-        host.local_from_posix = host_local_from_posix;
-        host.zip_inflate = host_zip_inflate;
+        host.data_root = nx::guarded<host_data_root>;
+        host.log = nx::guarded<host_log>;
+        host.local_from_posix = nx::guarded<host_local_from_posix>;
+        host.zip_inflate = nx::guarded<host_zip_inflate>;
         acnh_saves_set_host(&host);
     });
 }

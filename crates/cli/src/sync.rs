@@ -49,9 +49,19 @@ impl<'a> SyncEnv<'a> {
     }
 }
 
-/// The system credential store, as `real` needs it.
-pub fn real_credentials() -> save_relay::creds::KeyringStore {
-    save_relay::creds::KeyringStore::new()
+/// The system credential store, as `real` needs it: the same chooser the launcher uses, so the
+/// login file on macOS agrees between the two.
+pub fn real_credentials() -> Box<dyn CredentialStore + Send + Sync> {
+    let vars = acnh_core::platform::Vars::from_lookup(acnh_core::platform::Os::current(), |name| {
+        std::env::var(name).ok()
+    });
+    match vars {
+        Ok(vars) => {
+            let dirs = acnh_core::platform::AppDirs::new(&vars);
+            acnh_core::relay::system_credentials(&dirs)
+        }
+        Err(_) => Box::new(save_relay::creds::KeyringStore::new()),
+    }
 }
 
 pub(crate) fn command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {

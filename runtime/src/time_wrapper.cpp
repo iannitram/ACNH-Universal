@@ -1,5 +1,6 @@
 // Thin C++ wrapper forwarding nx::game_clock_*, nn::time HLE, and time:u/a/s IPC
 // to the Rust implementation in crates/runtime/src/time.rs.
+#include "host_guard.h"
 #include "game_clock.h"
 
 #include <cstring>
@@ -117,12 +118,12 @@ void ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhTimeHost host{};
-        host.online_services_active = host_online_services_active;
-        host.monotonic_ns = host_monotonic_ns;
-        host.steady_ticks = host_steady_ticks;
-        host.local_from_posix = host_local_from_posix;
-        host.posix_from_local = host_posix_from_local;
-        host.utc_offset_west = host_utc_offset_west;
+        host.online_services_active = nx::guarded<host_online_services_active>;
+        host.monotonic_ns = nx::guarded<host_monotonic_ns>;
+        host.steady_ticks = nx::guarded<host_steady_ticks>;
+        host.local_from_posix = nx::guarded<host_local_from_posix>;
+        host.posix_from_local = nx::guarded<host_posix_from_local>;
+        host.utc_offset_west = nx::guarded<host_utc_offset_west>;
         acnh_time_set_host(&host);
     });
 }

@@ -49,14 +49,16 @@ const KEPT_ON_INSTALL: &[&str] = &["root", "logs", "game"];
 /// True when a path (relative, with `/`) must never be in a bundle: a file name ending, in any
 /// case, in `.nsp`, `.xci`, `.nca`, `.nsz`, `.xcz`, `.nso`, `.pak` or `.keys`; a file whose
 /// name starts with `lib` and contains `_game.` (the game library); any path with a part
-/// `exefs`, `romfs`, `aoc`, `gen`, `game`, `device_save` or `backups`; or anything whose first
-/// part is in `DEVICE_OWNED`.
+/// `exefs`, `romfs`, `aoc`, `gen`, `game`, `device_save` or `backups`, unless it is under
+/// `mods/` (the fan mods a desktop build carries); or anything whose first part is in
+/// `DEVICE_OWNED`.
 pub fn is_forbidden(rel_path: &str) -> bool {
     let lower = rel_path.to_ascii_lowercase();
     let parts: Vec<_> = lower.split('/').collect();
     let Some(name) = parts.last() else {
         return false;
     };
+    let fan_mod = parts.first() == Some(&"mods");
 
     [
         ".nsp", ".xci", ".nca", ".nsz", ".xcz", ".nso", ".pak", ".keys",
@@ -64,12 +66,13 @@ pub fn is_forbidden(rel_path: &str) -> bool {
     .iter()
     .any(|suffix| name.ends_with(suffix))
         || (name.starts_with("lib") && name.contains("_game."))
-        || parts.iter().any(|part| {
-            matches!(
-                *part,
-                "exefs" | "romfs" | "aoc" | "gen" | "game" | "device_save" | "backups"
-            )
-        })
+        || (!fan_mod
+            && parts.iter().any(|part| {
+                matches!(
+                    *part,
+                    "exefs" | "romfs" | "aoc" | "gen" | "game" | "device_save" | "backups"
+                )
+            }))
         || DEVICE_OWNED
             .iter()
             .any(|owned| parts.first().is_some_and(|part| part == owned))

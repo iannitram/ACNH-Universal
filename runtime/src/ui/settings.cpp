@@ -168,6 +168,15 @@ void page_nav_item() {
 std::string g_toast;
 double g_toast_until = 0;
 bool g_restart_note = false;
+#if defined(__ANDROID__)
+// A restart or a return to the start screen asked for: it pushes the island first (up to ~3 s), which holds this
+// frame. The notice is drawn first: the action runs two frames later (#677: a silent freeze looked like a crash).
+enum class Pending { none, restart, start_screen };
+Pending g_pending = Pending::none;
+int g_pending_frames = 0;
+void ask_after_notice(Pending what);
+void run_pending();
+#endif
 void drag_scroll(bool horizontal = false);  // below: a finger dragged over a list scrolls it
 void section(const char* key);
 
@@ -175,6 +184,23 @@ void toast(const std::string& text) {
     g_toast = text;
     g_toast_until = ImGui::GetTime() + 4.0;
 }
+
+#if defined(__ANDROID__)
+void ask_after_notice(Pending what) {
+    if (g_pending != Pending::none) return;  // already on its way
+    toast(tr("common.saving_island"));
+    g_pending = what;
+    g_pending_frames = 2;
+}
+
+void run_pending() {
+    if (g_pending == Pending::none || --g_pending_frames > 0) return;
+    const Pending what = g_pending;
+    g_pending = Pending::none;
+    if (what == Pending::restart) plat::restart_app();
+    else plat::open_start_screen();
+}
+#endif
 
 // config.ini written; a failure said once a session (a setting that won't stay is otherwise a mystery; nx.log has why)
 void save_settings() {
@@ -721,7 +747,7 @@ void page_game() {
         if (ImGui::Button(tr("game.start_screen.button"), ImVec2(w, 0))) {
             game_clock_save();
             save_settings();
-            plat::open_start_screen();
+            ask_after_notice(Pending::start_screen);
         }
         page_nav_item();
     });
@@ -1096,9 +1122,9 @@ void page_video() {
     section("video.section.screen");
 #if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)  // a phone's or tablet's game is always the whole screen
     row("video.display", nullptr, [&](float w) {
-        combo("video.fullscreen", "0", {{"0", tr("video.display.windowed")}, {"1", tr("video.display.fullscreen")}}, w);
+        combo("video.fullscreen", plat::kDefaultFullscreen, {{"0", tr("video.display.windowed")}, {"1", tr("video.display.fullscreen")}}, w);
     });
-    if (config_get("video.fullscreen", "0") != "1")
+    if (config_get("video.fullscreen", plat::kDefaultFullscreen) != "1")
         row("video.window_size", nullptr, [&](float w) {
             combo("video.window", "auto",
                   {{"auto", tr("common.auto")}, {"1280x720", "1280 × 720"}, {"1600x900", "1600 × 900"},
@@ -1158,12 +1184,8 @@ void page_video() {
         ImGui::Dummy(ImVec2(0, 4 * g_scale));
     }
     row("video.mode", nullptr, [&](float w) {
-#if defined(__ANDROID__)
-        const char* mode_default = "handheld";
-#else
-        const char* mode_default = "docked";
-#endif
-        combo("video.mode", mode_default,
+        const std::string mode_default = plat::default_video_mode();  // Android: by device class (#670)
+        combo("video.mode", mode_default.c_str(),
               {{"docked", console("video.render.docked")}, {"handheld", tr("video.render.handheld")}}, w);
     });
 
@@ -1175,8 +1197,8 @@ void page_video() {
               w);
     });
     row("video.framerate", PER_DEVICE("video.framerate.desc"), [&](float w) {
-        // No choice yet: 60 with SpeedFix on, else 30, as config_apply applies.
-        const std::string speedfix = config_get("mods.speedfix", "0");
+        // No choice yet: 60 with SpeedFix on (the computer default), else 30, as config_apply applies.
+        const std::string speedfix = config_get("mods.speedfix", plat::kComputer ? "1" : "0");
         const bool speedfix_on = speedfix == "1" || speedfix == "on" || speedfix == "true";
         choice("video.frame_rate", config_get("video.frame_rate", speedfix_on ? "60" : "30"),
                {{"30", console("video.framerate.30")}, {"60", tr("video.framerate.60")}}, w, [&](const std::string& v) {
@@ -2232,6 +2254,9 @@ bool settings_draw(float scale, ImFont* title, float opening) {
     ImGui::EndChild();  // ##page_panel
     // Footer: restart note or toast, controller prompt bar, and quit.
     {
+#if defined(__ANDROID__)
+        run_pending();  // here, drawn every frame while the screen is open
+#endif
         const char* msg = nullptr;
         if (ImGui::GetTime() < g_toast_until)
             msg = g_toast.c_str();
@@ -2247,7 +2272,7 @@ bool settings_draw(float scale, ImFont* title, float opening) {
                 if (theme_button(tr("common.restart_now"), ImVec2(0, 0), kThemeSun)) {
                     game_clock_save();  // a faster or stopped clock's last seconds (saved every 10 s otherwise)
                     save_settings();
-                    plat::restart_app();
+                    ask_after_notice(Pending::restart);
                 }
                 ImGui::SameLine();
             }
@@ -2315,6 +2340,9 @@ bool settings_draw(float scale, ImFont* title, float opening) {
          (!back_to_sidebar && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
         open = false;
     if (g_must_quit) open = true;
+#if defined(__ANDROID__)
+    if (g_pending != Pending::none) open = true;  // let the saving toast finish and the pending restart/start run
+#endif
     ImGui::End();
     return open;
 }

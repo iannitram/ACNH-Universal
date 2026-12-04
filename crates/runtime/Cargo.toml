@@ -41,6 +41,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media",
     "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_Threading",
@@ -70,6 +73,10 @@ acnh-core = { path = "../core", features = ["relay", "hub"] }
 save-relay = { git = "https://github.com/iannitram/save-relay", rev = "1bb84b888f43c531afe3181b0888098979df71cb", default-features = false, features = ["ffi"] }
 serde_json = "1"
 
+# The lib tests use it on every target.
+[dev-dependencies]
+tempfile = "3"
+
 # The tests include `src/relay.rs` and run it with fakes on every desktop runner.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dev-dependencies]
 acnh-core = { path = "../core", features = ["relay"] }
@@ -77,7 +84,6 @@ save-relay = { git = "https://github.com/iannitram/save-relay", rev = "1bb84b888
 serde_json = "1"
 # `tests/ios_appgame.rs`: decoy files and their hashes.
 sha2 = "0.10"
-tempfile = "3"
 
 [build-dependencies]
 cbindgen = { version = "0.27", default-features = false }

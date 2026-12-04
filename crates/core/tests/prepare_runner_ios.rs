@@ -530,6 +530,14 @@ fn ios_packages_without_the_mods_when_they_cannot_be_fetched() {
     let mut fake = Fake::with_ios_tools();
     fake.fail_bundle = true;
     prepare_with(&req, Hub::Mac, &mut fake, Path::new("/h"), &mut |_| {}).unwrap();
+    // The failure is reported, not swallowed: the build goes on without the mods.
+    assert!(
+        fake.warnings
+            .iter()
+            .any(|warning| warning.contains("could not resolve host")),
+        "{:?}",
+        fake.warnings
+    );
     // The mods, then the big .ipa and the small one (#306): neither package gets --mods.
     let n = fake.args.len();
     assert!(fake.args[n - 3].iter().any(|a| a == "tools/bundle_mods.sh"));

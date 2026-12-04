@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Game Mode (#681): the player (or the game dashboard) can pick performance or battery, which the runtime
+     maps to its own thermal modes; the OS does not lower the game's resolution or frame rate behind its back (the
+     owner's targets: S12 30 fps / 1080p, Pixel Fold 30 fps / 720p), nor swap in ANGLE. -->
+<game-mode-config xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsPerformanceGameMode="true"
+    android:supportsBatteryGameMode="true"
+    android:allowGameDownscaling="false"
+    android:allowGameFpsOverride="false"
+    android:allowGameAngleDriver="false" />

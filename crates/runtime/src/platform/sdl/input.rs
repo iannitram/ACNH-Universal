@@ -2,8 +2,8 @@
 //! the keyboard bindings, the USB keyboard report, and the `PadKeys` debounce for typing keys.
 //!
 //! Ported from `read_gamepad`, `sample_input`'s keyboard part, `InputOptions`/`kKeyNames` and
-//! `pad_keys.h` as they were in the former host wrappers (`platform_unix_host.cpp` now holds
-//! the C++ hooks) and `platform_sdl_wrapper.cpp` (Windows).
+//! `pad_keys.h` as they were in the former host wrappers (`platform_unix_host.cpp` and, for
+//! Windows, `platform_win_host.cpp` now hold the C++ hooks).
 //! Nothing here calls SDL and nothing here is wired into the loop yet.
 
 // #630 wires these items into the SDL host's input loop; until then nothing calls them.
