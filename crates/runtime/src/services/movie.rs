@@ -622,7 +622,19 @@ fn acquire_output(d: &mut MovieDecoder, now: u64) -> Result<Acquired, u32> {
     d.free_outputs.pop_front();
     let mut pts = d.current_frame.pts;
     if d.play_start_ns != 0 {
-        pts = pts.max(d.elapsed_us(now));
+        // Wall-clock pacing keeps the guest pulling frames, but a hitch between copies must not run the
+        // repeated frame's pts ahead of what we have decoded: that reads as video far ahead of audio and
+        // the guest stops feeding both decoders. Follow the clock, capped one frame past the newest
+        // decoded frame.
+        let newest = d
+            .decoded
+            .iter()
+            .rev()
+            .find(|f| f.flags & MOVIE_FLAG_EOS == 0)
+            .map_or(d.current_frame.pts, |f| f.pts);
+        pts = pts
+            .max(d.elapsed_us(now))
+            .min(newest.saturating_add(MOVIE_LAST_FRAME_US));
     }
     d.active_outputs.insert(
         idx,
@@ -999,6 +1011,67 @@ mod tests {
             assert_eq!(a.flags, MOVIE_FLAG_EOS);
         });
         acnh_movie_destroy(addr);
+    }
+
+    fn video_decoder_playing(play_start_ns: u64) -> MovieDecoder {
+        MovieDecoder {
+            codec_type: MOVIE_CODEC_VP9,
+            started: true,
+            play_start_ns,
+            free_outputs: (0..MOVIE_VIDEO_OUTPUTS as i32).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn movie_hitch_does_not_run_repeated_video_pts_ahead() {
+        let start = 1_000u64;
+        let mut d = video_decoder_playing(start);
+        d.push(vec![1], 0, 0);
+        d.push(vec![2], 33_000, 0);
+        d.push(vec![3], 66_000, 0);
+        let newest = 66_000;
+        // A one-second stall between copies, before any audio came out.
+        let a = acquire_output(&mut d, start + 1_000_000_000).expect("a repeated frame");
+        assert_eq!(a.flags, 0);
+        assert!(
+            a.pts <= newest + MOVIE_LAST_FRAME_US,
+            "pts {} ran more than one frame past the newest decoded frame {newest}",
+            a.pts
+        );
+    }
+
+    #[test]
+    fn movie_normal_playback_timing_is_unchanged() {
+        let start = 1_000u64;
+        let mut d = video_decoder_playing(start);
+        d.push(vec![1], 0, 0);
+        d.push(vec![2], 33_000, 0);
+        d.push(vec![3], 66_000, 0);
+        // 20 ms in, with frames decoded further ahead: the repeated frame follows the clock.
+        let a = acquire_output(&mut d, start + 20_000 * 1_000).expect("a repeated frame");
+        assert_eq!(a.pts, 20_000);
+    }
+
+    #[test]
+    fn movie_video_end_of_stream_still_follows_the_last_frame_time() {
+        let start = 1_000u64;
+        let mut d = video_decoder_playing(start);
+        // As after the last real frame was copied: it is current, and only the EOS marker is still queued.
+        d.current_frame = MovieFrame {
+            data: vec![1],
+            pts: 33_000,
+            flags: 0,
+        };
+        d.push(Vec::new(), 66_000, MOVIE_FLAG_EOS);
+        let early = acquire_output(&mut d, start + 10_000 * 1_000).expect("the last frame again");
+        assert_eq!(early.flags, 0);
+        release_output(&mut d, early.idx);
+        let last_pts = 33_000u64;
+        let after_last = start + (last_pts + MOVIE_LAST_FRAME_US as u64 + 1) * 1_000;
+        let eos = acquire_output(&mut d, after_last).expect("end of stream");
+        assert_eq!(eos.flags, MOVIE_FLAG_EOS);
+        assert!(acquire_output(&mut d, after_last).is_err());
     }
 
     #[test]
