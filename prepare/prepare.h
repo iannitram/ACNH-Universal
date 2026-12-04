@@ -12,8 +12,8 @@
 //
 // The folder is the one ACNHRecomp-Importer wrote, played the same way (README "The game folder", prepare/README.md).
 // Run again on the same folder, what is already right is kept: the libraries built from this main for this runtime,
-// romfs.pak, the shaders. Plain C++ and the OS's process calls: it builds for Android as for the desktop (the tools
-// are then the APK's libzig.so and libspirv_harness.so, run from the app's native library folder).
+// romfs.pak, the shaders. Plain C++ and the OS's process calls: it builds for the desktop, where acnh_prepare and the
+// launcher run it; the APK carries no preparation (#721).
 //
 // Taken from ACNHRecomp-Importer v1.0.7 (src/nxcore_api.cpp, MIT, same author): its stages after the extraction.
 #pragma once

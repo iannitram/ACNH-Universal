@@ -225,8 +225,8 @@ With a package from the [releases](#downloads), you don't need a compiler, nor w
 | Android 10 or newer | Snapdragon with an Adreno 6xx or newer GPU and an ARMv8.2 processor ([docs/ANDROID.md](docs/ANDROID.md)). Some Mali phones work, but they have known problems ([#94](https://github.com/Nycolazs/ProjectDodo/issues/94)) |
 
 **Space:** the game's files are about 10.5 GB, and preparing needs more. On a computer, the launcher checks the free
-space before it starts. On a phone, preparing needs about 15 GB free, or about 5 GB when the extracted folder itself
-becomes the game folder.
+space before it starts. A phone prepares nothing: Android gets the game prepared on a computer or a hub, and the phone
+only needs room for that prepared game folder.
 
 **There are no tested minimum or recommended specifications for 30 or 60 FPS yet**, nor a tested minimum of memory.
 The speed depends a lot on the place. These are what players reported, or what their logs showed, with 0.12.0. They
@@ -237,7 +237,7 @@ are examples, not promises:
 | i5-10400F, RX 6600 (Bazzite) | 60 FPS by the waterfalls, in Happy Home Paradise too; some flicker (like [#79](https://github.com/Nycolazs/ProjectDodo/issues/79)) |
 | i7-9700, RTX 2070 (Windows, 2560×1440) | 59 FPS or more in about 80% of the readings; drops in some places, where the processor seems to be the limit ([#97](https://github.com/Nycolazs/ProjectDodo/issues/97)) |
 | POCO F4 (Snapdragon 870) | About 15 FPS in heavy scenes |
-| Moto G15 (Mali) | Preparing and the game work; speed not reported |
+| Moto G15 (Mali) | The game works; speed not reported |
 
 ### To build from source
 

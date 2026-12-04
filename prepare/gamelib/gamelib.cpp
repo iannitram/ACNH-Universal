@@ -485,8 +485,8 @@ std::string check_toolchain(const std::string& zig, const std::string& zig_lib) 
         if (!rel.empty() && rel.back() == '\r') rel.pop_back();
         fs::path p;
         if (rel.rfind("lib/", 0) == 0) p = lib / u8p(rel.substr(4));
-        else if (rel == u8s(exe.filename())) p = exe;  // Android's libzig.so is not listed: not checked
-        else continue;                                       // LICENSE, README.md
+        else if (rel == u8s(exe.filename())) p = exe;  // the zig executable itself
+        else continue;                                 // LICENSE, README.md
         listed++;
         const uint64_t have = fs::is_regular_file(p, ec) ? fs::file_size(p, ec) : UINT64_MAX;
         if (have != want) wrong(rel + (have == UINT64_MAX ? " missing" : " changed"));
