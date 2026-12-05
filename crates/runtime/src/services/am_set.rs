@@ -1,6 +1,7 @@
 //! Split from the old `services.rs` (issue #356).
 
 use super::*;
+use crate::kernel::ipc_trace;
 #[allow(unused_imports)]
 use crate::sync::LockExt;
 
@@ -290,6 +291,24 @@ pub(crate) fn mix_vibrations_at(devices: &[Vibration; 3], now_ns: u64) -> (f32, 
     )
 }
 
+/// `input.rumble`, cached against the config generation the way `input_options()` in the SDL pads is.
+/// The game sends hid cmd 206 every frame, and asking the host each time crosses into C++, takes the
+/// host-table lock and the config lock, and allocates a string for a key that almost never changes.
+static RUMBLE_SETTING: Mutex<Option<(u64, bool)>> = Mutex::new(None);
+
+fn rumble_enabled() -> bool {
+    let generation = crate::config::config_generation();
+    let mut cache = RUMBLE_SETTING.lock_or_recover();
+    if let Some((cached, enabled)) = *cache {
+        if cached == generation {
+            return enabled;
+        }
+    }
+    let enabled = host_config_bool("input.rumble", true);
+    *cache = Some((generation, enabled));
+    enabled
+}
+
 /// The last mixed vibration handed to the host, so a game that resends the same value every frame
 /// does not keep the pad driver busy.
 #[derive(Clone, Copy, Default)]
@@ -353,9 +372,18 @@ pub unsafe extern "C" fn acnh_svc_hid_send_vibration(
     {
         return SVC_OK;
     }
-    if !host_config_bool("input.rumble", true) {
+    let tracing = ipc_trace::trace_on();
+    let config_start = tracing.then(host_monotonic_ns);
+    if !rumble_enabled() {
+        if tracing {
+            ipc_trace::record_hid_stages(ipc_trace::HidStages {
+                config_ns: config_start.map_or(0, |s| host_monotonic_ns().saturating_sub(s)),
+                ..ipc_trace::HidStages::default()
+            });
+        }
         return SVC_OK;
     }
+    let config_ns = config_start.map_or(0, |s| host_monotonic_ns().saturating_sub(s));
     let count = (handles_size / HANDLE_SIZE) as usize;
     let now_ns = host_monotonic_ns();
     let until_ns = now_ns + u64::from(VIB_DURATION_MS) * 1_000_000;
@@ -385,6 +413,8 @@ pub unsafe extern "C" fn acnh_svc_hid_send_vibration(
         // Release `VIB_DEVICES` before the host call: nothing outside this mixer needs to wait on it.
         player_one.then(|| mix_vibrations_at(&devs, now_ns))
     };
+    let mut mix_ns = 0u64;
+    let mut host_ns = 0u64;
     if let Some((low, high)) = mixed {
         let dur = if low > 0.001 || high > 0.001 {
             VIB_DURATION_MS
@@ -405,6 +435,12 @@ pub unsafe extern "C" fn acnh_svc_hid_send_vibration(
                 false
             }
         };
+        mix_ns = if tracing {
+            host_monotonic_ns().saturating_sub(now_ns)
+        } else {
+            0
+        };
+        let host_start = tracing.then(host_monotonic_ns);
         if send {
             // Copy the callback out and call it after `HOST` is released, so the game thread never
             // holds the services lock across the host (or the pad driver behind it).
@@ -413,6 +449,16 @@ pub unsafe extern "C" fn acnh_svc_hid_send_vibration(
                 f(low, high, dur);
             }
         }
+        host_ns = host_start.map_or(0, |s| host_monotonic_ns().saturating_sub(s));
+    } else if tracing {
+        mix_ns = host_monotonic_ns().saturating_sub(now_ns);
+    }
+    if tracing {
+        ipc_trace::record_hid_stages(ipc_trace::HidStages {
+            config_ns,
+            mix_ns,
+            host_ns,
+        });
     }
     SVC_OK
 }

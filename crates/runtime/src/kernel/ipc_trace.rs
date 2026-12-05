@@ -23,6 +23,83 @@ pub(crate) struct Stat {
     pub(crate) max_ns: u64,
 }
 
+/// The sub-stages of a hid cmd 206 request, timed inside `acnh_svc_hid_send_vibration`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HidStages {
+    pub(crate) config_ns: u64,
+    pub(crate) mix_ns: u64,
+    pub(crate) host_ns: u64,
+}
+
+/// Where one request spent its time. `hid` is filled only by the vibration handler.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stages {
+    pub(crate) lock_ns: u64,
+    pub(crate) parse_ns: u64,
+    pub(crate) dispatch_ns: u64,
+    pub(crate) reply_ns: u64,
+    pub(crate) hid: Option<HidStages>,
+}
+
+impl Stages {
+    /// The stage times added up: the same amount the request itself took (barring clock skew).
+    pub(crate) fn total_ns(&self) -> u64 {
+        self.lock_ns
+            .saturating_add(self.parse_ns)
+            .saturating_add(self.dispatch_ns)
+            .saturating_add(self.reply_ns)
+    }
+
+    /// `lock 0.0, parse 0.0, dispatch 28.0 [config 27.9, mix 0.0, host 0.0], reply 0.1`
+    pub(crate) fn breakdown(&self) -> String {
+        fn ms(ns: u64) -> f64 {
+            ns as f64 / 1e6
+        }
+        let mut out = format!(
+            "lock {:.1}, parse {:.1}, dispatch {:.1}",
+            ms(self.lock_ns),
+            ms(self.parse_ns),
+            ms(self.dispatch_ns)
+        );
+        if let Some(hid) = self.hid {
+            out.push_str(&format!(
+                " [config {:.1}, mix {:.1}, host {:.1}]",
+                ms(hid.config_ns),
+                ms(hid.mix_ns),
+                ms(hid.host_ns)
+            ));
+        }
+        out.push_str(&format!(", reply {:.1}", ms(self.reply_ns)));
+        out
+    }
+}
+
+/// The slow-request line, whole, so the format is unit-tested without a host.
+pub(crate) fn slow_line(service: &str, cmd: u32, total_ns: u64, stages: &Stages) -> String {
+    format!(
+        "ipc trace: slow {service} cmd {cmd}: {:.1} ms ({})",
+        total_ns as f64 / 1e6,
+        stages.breakdown()
+    )
+}
+
+std::thread_local! {
+    /// The hid sub-stages of the request being handled on this thread. `request_start` clears it,
+    /// so a request that sets no sub-stages never sees the previous request's.
+    static HID_STAGES: std::cell::Cell<Option<HidStages>> = const { std::cell::Cell::new(None) };
+}
+
+fn take_hid_stages() -> Option<HidStages> {
+    HID_STAGES.with(std::cell::Cell::take)
+}
+
+/// Record the hid handler's sub-stages for the request that is being timed on this thread.
+pub(crate) fn record_hid_stages(stages: HidStages) {
+    if trace_on() {
+        HID_STAGES.with(|cell| cell.set(Some(stages)));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) service: String,
@@ -117,6 +194,9 @@ pub(crate) struct Request {
     start_ns: u64,
     service: Option<String>,
     cmd: Option<u32>,
+    locked_ns: Option<u64>,
+    dispatch_start_ns: Option<u64>,
+    dispatch_end_ns: Option<u64>,
 }
 
 impl Request {
@@ -127,6 +207,43 @@ impl Request {
     pub(crate) fn set_cmd(&mut self, cmd: u32) {
         self.cmd = Some(cmd);
     }
+
+    /// The lock is held from here on.
+    pub(crate) fn note_locked(&mut self) {
+        self.locked_ns = Some((host().monotonic_ns)());
+    }
+
+    /// The session lookup and header/buffer parsing are done; the C++ dispatch starts here.
+    pub(crate) fn note_dispatch_start(&mut self) {
+        self.dispatch_start_ns = Some((host().monotonic_ns)());
+    }
+
+    /// The C++ dispatch returned; only the reply is left.
+    pub(crate) fn note_dispatch_end(&mut self) {
+        self.dispatch_end_ns = Some((host().monotonic_ns)());
+    }
+
+    fn stages(&self, now_ns: u64) -> Stages {
+        let lock_end = self.locked_ns.unwrap_or(now_ns);
+        let lock_ns = lock_end.saturating_sub(self.start_ns);
+        if let (Some(start), Some(end)) = (self.dispatch_start_ns, self.dispatch_end_ns) {
+            Stages {
+                lock_ns,
+                parse_ns: start.saturating_sub(lock_end),
+                dispatch_ns: end.saturating_sub(start),
+                reply_ns: now_ns.saturating_sub(end),
+                hid: take_hid_stages(),
+            }
+        } else {
+            // An early return: everything after the lock (including a return before any dispatch) is
+            // charged to parsing, and there is no dispatch or reply stage.
+            Stages {
+                lock_ns,
+                parse_ns: now_ns.saturating_sub(lock_end),
+                ..Stages::default()
+            }
+        }
+    }
 }
 
 impl Drop for Request {
@@ -134,28 +251,32 @@ impl Drop for Request {
         let now = (host().monotonic_ns)();
         let service = self.service.as_deref().unwrap_or("(no session)");
         let cmd = self.cmd.unwrap_or(u32::MAX);
-        record(now, service, cmd, now.saturating_sub(self.start_ns));
+        let stages = self.stages(now);
+        record(now, service, cmd, stages.total_ns(), &stages);
     }
 }
 
 /// Start timing a request, or `None` when the switch is off.
 pub(crate) fn request_start() -> Option<Request> {
-    trace_on().then(|| Request {
-        start_ns: (host().monotonic_ns)(),
-        service: None,
-        cmd: None,
+    trace_on().then(|| {
+        HID_STAGES.with(|cell| cell.set(None));
+        Request {
+            start_ns: (host().monotonic_ns)(),
+            service: None,
+            cmd: None,
+            locked_ns: None,
+            dispatch_start_ns: None,
+            dispatch_end_ns: None,
+        }
     })
 }
 
-fn record(now_ns: u64, service: &str, cmd: u32, dt_ns: u64) {
+fn record(now_ns: u64, service: &str, cmd: u32, dt_ns: u64, stages: &Stages) {
     if !trace_on() {
         return;
     }
     if is_slow(dt_ns) {
-        host_log(&format!(
-            "ipc trace: slow {service} cmd {cmd}: {:.2} ms",
-            dt_ns as f64 / 1e6
-        ));
+        host_log(&slow_line(service, cmd, dt_ns, stages));
     }
     let mut guard = window().lock_or_recover();
     guard.record(now_ns, service, cmd, dt_ns);
@@ -275,5 +396,59 @@ mod tests {
     fn slow_threshold_is_two_milliseconds() {
         assert!(!is_slow(IPC_TRACE_SLOW_NS - 1));
         assert!(is_slow(IPC_TRACE_SLOW_NS));
+    }
+
+    #[test]
+    fn breakdown_prints_every_stage_and_the_hid_sub_stages() {
+        let stages = Stages {
+            lock_ns: 0,
+            parse_ns: 0,
+            dispatch_ns: 28_000_000,
+            reply_ns: 100_000,
+            hid: Some(HidStages {
+                config_ns: 27_900_000,
+                mix_ns: 0,
+                host_ns: 0,
+            }),
+        };
+        assert_eq!(
+            slow_line("hid", 206, 28_100_000, &stages),
+            "ipc trace: slow hid cmd 206: 28.1 ms (lock 0.0, parse 0.0, dispatch 28.0 [config 27.9, mix 0.0, host 0.0], reply 0.1)"
+        );
+    }
+
+    #[test]
+    fn breakdown_omits_the_hid_sub_stages_for_other_services() {
+        let stages = Stages {
+            lock_ns: 100_000,
+            parse_ns: 200_000,
+            dispatch_ns: 1_500_000,
+            reply_ns: 300_000,
+            hid: None,
+        };
+        assert_eq!(
+            slow_line("pctl", 1018, stages.total_ns(), &stages),
+            "ipc trace: slow pctl cmd 1018: 2.1 ms (lock 0.1, parse 0.2, dispatch 1.5, reply 0.3)"
+        );
+    }
+
+    #[test]
+    fn stage_times_aggregate_to_the_request_total() {
+        let stages = Stages {
+            lock_ns: 1,
+            parse_ns: 2,
+            dispatch_ns: 3,
+            reply_ns: 4,
+            hid: Some(HidStages {
+                config_ns: 1,
+                mix_ns: 1,
+                host_ns: 1,
+            }),
+        };
+        assert_eq!(stages.total_ns(), 10);
+        let hid = stages.hid.unwrap();
+        let hid_total = hid.config_ns + hid.mix_ns + hid.host_ns;
+        assert_eq!(hid_total, 3);
+        assert!(hid_total <= stages.dispatch_ns);
     }
 }

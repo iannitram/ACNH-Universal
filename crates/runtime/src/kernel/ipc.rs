@@ -246,6 +246,9 @@ pub(crate) fn ipc_msg_capacity(size: u64) -> u64 {
 pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u64) -> u32 {
     let mut trace = ipc_trace::request_start();
     let _il = IPC_LOCK.lock();
+    if let Some(t) = trace.as_mut() {
+        t.note_locked();
+    }
     let cap = ipc_msg_capacity(size);
     if cap < IPC_MIN_MSG_AREA {
         host_log(&format!(
@@ -336,7 +339,13 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
             out_services_cap: out_services.len(),
             out_services_len: &mut out_services_len,
         };
+        if let Some(t) = trace.as_mut() {
+            t.note_dispatch_start();
+        }
         let rc = (host().service_dispatch)(&mut dispatch);
+        if let Some(t) = trace.as_mut() {
+            t.note_dispatch_end();
+        }
         for &o in &out_services[..out_services_len] {
             if out_move_len < out_move.len() {
                 out_move[out_move_len] = new_session_handle(o);
@@ -555,7 +564,13 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
             out_services_cap: out_services.len(),
             out_services_len: &mut out_services_len,
         };
+        if let Some(t) = trace.as_mut() {
+            t.note_dispatch_start();
+        }
         rc = (host().service_dispatch)(&mut dispatch);
+        if let Some(t) = trace.as_mut() {
+            t.note_dispatch_end();
+        }
     }
 
     let mut out_obj_ids = Vec::new();
