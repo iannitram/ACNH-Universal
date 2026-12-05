@@ -1632,6 +1632,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_Home_nativeLoadGa
     return env->NewStringUTF(nx::plat::load_game(str(folder), str(files)).c_str());
 }
 
+// Set once the game thread starts; never cleared, since leaving the game ends the process (#758).
+static std::atomic<bool> g_game_running{false};
+
+// The home screen asks this before doing anything (#758). With the game already running in this process, a second
+// NativeActivity would take over its window and the picture would stop for good, so the home screen gives way to it.
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_acnhrecomp_Home_nativeGameRunning(JNIEnv*, jclass) {
+    return g_game_running.load() ? JNI_TRUE : JNI_FALSE;
+}
+
 // The in-app download (android/java/.../GameDownload.java) refuses a game whose file list names another NX_GAME_ABI
 // before fetching it (#367): the same check load_game makes on the game library.
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_GameDownload_nativeGameAbi(JNIEnv* env, jclass) {
@@ -1996,6 +2005,7 @@ extern "C" void android_main(android_app* app) {
             start_thread(pgo_writer, nullptr, 1 << 20);
 #endif
             start_thread(game_thread, nullptr, 256ull << 20);  // the guest main thread; deep host recursion
+            g_game_running.store(true);
         }
         if (started) sleep_ns(2'000'000);
         // The phone's keyboard while one of the settings screen's text fields is being edited (TextInput.java). It is

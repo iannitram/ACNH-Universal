@@ -68,6 +68,18 @@ public class Home extends Activity {
 
     // platform_android.cpp: "" when the game library in `folder` loads (copied into `files` first), else why not.
     private static native String nativeLoadGame(String folder, String files);
+    // platform_android.cpp: true once the game runs in this process (leaving the game ends the process).
+    private static native boolean nativeGameRunning();
+
+    // Whatever brought this screen up while the game runs (a notification, the launcher, the sign-in return, the
+    // "Change game folder" shortcut), the game is the screen to go back to. Starting it again would put a second
+    // NativeActivity on its window and freeze the picture (#758). An error the game itself sends here is still shown.
+    private boolean backToGame(Intent intent) {
+        if (!CPU_MISSING.isEmpty() || (intent != null && intent.getStringExtra("error") != null)) return false;
+        if (!nativeGameRunning()) return false;
+        finish();
+        return true;
+    }
 
     private static final int PICK = 1;
     private static final String GAME_LIB = "libacnh_game.so";
@@ -98,6 +110,7 @@ public class Home extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (backToGame(getIntent())) return;
         if (Relay.running()) {  // a pull is waiting (on a dialog, or the browser's sign-in): this screen shows it
             box = Screen.page(this, "ACNH Recomp");
             box.addView(Screen.text(this, t("Syncing your island with Dropbox...", "Sincronizando a sua ilha com o Dropbox..."),
@@ -137,6 +150,7 @@ public class Home extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (backToGame(intent)) return;
         if (!Relay.running() && intent != null && intent.getBooleanExtra("pick", false)) {
             GameDownload.finished = false;
             show(null);
