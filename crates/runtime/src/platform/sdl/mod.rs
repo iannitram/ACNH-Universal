@@ -20,6 +20,7 @@ mod input;
 mod pad_choice;
 mod pads;
 mod pick;
+mod sleep;
 /// cbindgen:ignore
 pub(crate) mod sys;
 mod window;
