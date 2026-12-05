@@ -84,6 +84,7 @@ pub struct AcnhFriendInfo {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct AcnhServicesHost {
     pub log: Option<extern "C" fn(*const c_char)>,
     pub config_is_handheld: Option<unsafe extern "C" fn() -> bool>,
@@ -211,9 +212,12 @@ pub unsafe extern "C" fn acnh_services_set_host(host: *const AcnhServicesHost) {
     *HOST.lock_or_recover() = Some(h);
 }
 
+/// Runs `f` against a copy of the installed host table, releasing `HOST` before `f` runs.
+/// Never holds the lock across a host callback: a blocking callback such as `wait_vblank`
+/// would otherwise hold off every other thread calling into `services` for whole frames.
 pub(crate) fn with_host<R>(f: impl FnOnce(&AcnhServicesHost) -> R) -> Option<R> {
-    let g = HOST.lock_or_recover();
-    g.as_ref().map(f)
+    let host = *HOST.lock_or_recover();
+    host.as_ref().map(f)
 }
 
 pub(crate) fn host_is_handheld() -> bool {
@@ -493,5 +497,165 @@ mod tests {
         assert!(ldn_info_is_valid(&mut info));
         info[NI_NODE_COUNT] = 0;
         assert!(!ldn_info_is_valid(&mut info));
+    }
+
+    struct HostGuard(Option<AcnhServicesHost>);
+
+    impl HostGuard {
+        fn install(host: AcnhServicesHost) -> Self {
+            let mut slot = HOST.lock_or_recover();
+            let prev = *slot;
+            *slot = Some(host);
+            Self(prev)
+        }
+    }
+
+    impl Drop for HostGuard {
+        fn drop(&mut self) {
+            *HOST.lock_or_recover() = self.0;
+        }
+    }
+
+    #[test]
+    fn services_calls_do_not_block_while_wait_vblank_is_waiting() {
+        use crate::sync::CondvarExt;
+
+        let _g = crate::test_lock::lock();
+
+        struct VblankGate {
+            entered: bool,
+            release: bool,
+            timed_out: bool,
+        }
+
+        static GATE: (Mutex<VblankGate>, Condvar) = (
+            Mutex::new(VblankGate {
+                entered: false,
+                release: false,
+                timed_out: false,
+            }),
+            Condvar::new(),
+        );
+        static RUMBLE_CALLS: AtomicU32 = AtomicU32::new(0);
+        const MOCK_NOW_NS: u64 = 123_456_789;
+        const MOCK_VBLANK_NS: u64 = 987_654_321;
+
+        unsafe extern "C" fn mock_wait_vblank() -> u64 {
+            let mut g = GATE.0.lock_or_recover();
+            g.entered = true;
+            GATE.1.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !g.release {
+                let now = Instant::now();
+                if now >= deadline {
+                    g.timed_out = true;
+                    break;
+                }
+                let (guard, res) = GATE.1.wait_timeout_or_recover(g, deadline - now);
+                g = guard;
+                if res.timed_out() && !g.release {
+                    g.timed_out = true;
+                    break;
+                }
+            }
+            MOCK_VBLANK_NS
+        }
+
+        unsafe extern "C" fn mock_monotonic_ns() -> u64 {
+            MOCK_NOW_NS
+        }
+
+        unsafe extern "C" fn mock_config_bool(_key: *const c_char, _default: bool) -> bool {
+            true
+        }
+
+        unsafe extern "C" fn mock_rumble(_low: f32, _high: f32, _dur_ms: u32) {
+            RUMBLE_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        {
+            let mut g = GATE.0.lock_or_recover();
+            *g = VblankGate {
+                entered: false,
+                release: false,
+                timed_out: false,
+            };
+        }
+        RUMBLE_CALLS.store(0, Ordering::SeqCst);
+
+        let _host_guard = HostGuard::install(AcnhServicesHost {
+            monotonic_ns: Some(mock_monotonic_ns),
+            config_get_bool: Some(mock_config_bool),
+            wait_vblank: Some(mock_wait_vblank),
+            rumble: Some(mock_rumble),
+            ..AcnhServicesHost::default()
+        });
+
+        let vblank_thread = std::thread::spawn(wait_vblank);
+
+        {
+            let mut g = GATE.0.lock_or_recover();
+            while !g.entered {
+                g = GATE.1.wait_or_recover(g);
+            }
+        }
+
+        // While the vsync thread is blocked inside `wait_vblank`, other threads calling into
+        // `services` (including `host_monotonic_ns` and `hid` cmd 206) must proceed at once.
+        assert_eq!(host_monotonic_ns(), MOCK_NOW_NS);
+        assert!(host_config_bool("input.rumble", false));
+
+        // Exercise `acnh_svc_hid_send_vibration` while `wait_vblank` is still parked.
+        let prev_devs = *VIB_DEVICES.lock_or_recover();
+        let prev_last = *LAST_SENT.lock_or_recover();
+        *VIB_DEVICES.lock_or_recover() = [Vibration::default(); 3];
+        *LAST_SENT.lock_or_recover() = SentVibration::default();
+        let handle: u32 = 0; // player 0, device 0
+        let value: [f32; 4] = [0.5, 160.0, 0.5, 320.0];
+        // SAFETY: local stack buffers valid for the exact byte sizes passed.
+        let rc = unsafe {
+            acnh_svc_hid_send_vibration(
+                std::ptr::addr_of!(handle) as u64,
+                std::mem::size_of_val(&handle) as u64,
+                value.as_ptr() as u64,
+                std::mem::size_of_val(&value) as u64,
+            )
+        };
+        *VIB_DEVICES.lock_or_recover() = prev_devs;
+        *LAST_SENT.lock_or_recover() = prev_last;
+        assert_eq!(rc, SVC_OK);
+        assert_eq!(RUMBLE_CALLS.load(Ordering::SeqCst), 1);
+
+        // Confirm `wait_vblank` was still parked throughout and did not time out.
+        let timed_out = {
+            let mut g = GATE.0.lock_or_recover();
+            let to = g.timed_out;
+            g.release = true;
+            GATE.1.notify_all();
+            to
+        };
+        assert!(
+            !timed_out,
+            "wait_vblank timed out instead of being released"
+        );
+        assert_eq!(vblank_thread.join().unwrap(), MOCK_VBLANK_NS);
+    }
+
+    #[test]
+    fn with_host_allows_reentrant_host_lookup_inside_callback() {
+        let _g = crate::test_lock::lock();
+        const MOCK_NOW_NS: u64 = 42_000_000;
+
+        unsafe extern "C" fn mock_monotonic_ns() -> u64 {
+            MOCK_NOW_NS
+        }
+
+        let _host_guard = HostGuard::install(AcnhServicesHost {
+            monotonic_ns: Some(mock_monotonic_ns),
+            ..AcnhServicesHost::default()
+        });
+
+        let nested = with_host(|_| host_monotonic_ns());
+        assert_eq!(nested, Some(MOCK_NOW_NS));
     }
 }

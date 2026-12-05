@@ -7,6 +7,7 @@
 //! decoder's events to signal (`MOVIE_SIGNAL_*`).
 
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 // ---- 10. Movie Decoder (hle_movie.cpp) ------------------------------------------------------------------------------
@@ -64,12 +65,13 @@ pub(crate) struct MovieDecoder {
     pub(crate) format_sent: bool,
     pub(crate) eos: bool,      // the end-of-stream input came
     pub(crate) eos_sent: bool, // and was handed to the game
+    pub(crate) generation: u64,
     pub(crate) frames: u64,
     pub(crate) sent: u64,
     pub(crate) acquired: u64,
     pub(crate) copied: u64,
     pub(crate) released: u64,
-    pub(crate) codec_ctx: usize, // the host codec (*mut c_void as usize, for Send); 0 when none
+    pub(crate) codec_ctx: usize, // mirror of CodecState::ctx (0 when none)
     // Each kind of trouble is logged once per decoder (not once per packet), the counters the test reaches.
     pub(crate) decode_error_logged: bool,
     pub(crate) dropped_logged: bool,
@@ -95,6 +97,7 @@ impl MovieDecoder {
         }
     }
     fn reset_buffers(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.free_inputs = (0..MOVIE_INPUTS as i32).collect();
         self.free_outputs = (0..self.max_outputs() as i32).collect();
         self.play_start_ns = 0;
@@ -167,11 +170,128 @@ fn log_ignored_packet(d: &mut MovieDecoder, pts: i64, size: usize) {
     }
 }
 
-type Shared = Arc<Mutex<MovieDecoder>>;
+struct CodecState {
+    ctx: usize, // the host codec (*mut c_void as usize, for Send); 0 when none
+    codec_type: i32,
+}
+
+/// One decoder instance: its buffer/timing state and its software codec context live behind separate locks so
+/// `SendInputBufferForDecode` (which decodes VP8/VP9/Vorbis) never blocks `GetOutputBuffer`/`ReleaseOutputBufferIndex`
+/// on the game's render thread. Lock rule: never nest `state` and `codec`.
+pub(crate) struct MovieSlot {
+    pub(crate) state: Mutex<MovieDecoder>,
+    codec: Mutex<CodecState>,
+}
+
+type Shared = Arc<MovieSlot>;
 pub(crate) static MOVIE_DECODERS: Mutex<BTreeMap<u64, Shared>> = Mutex::new(BTreeMap::new());
+static ACTIVE_MOVIES: AtomicUsize = AtomicUsize::new(0);
+
+/// Fast lock-free check used by the 1 Hz movie-playback diagnostic hook.
+pub(crate) fn movie_is_active() -> bool {
+    ACTIVE_MOVIES.load(Ordering::Relaxed) > 0
+}
+
+fn set_started(d: &mut MovieDecoder, started: bool) {
+    if d.started != started {
+        d.started = started;
+        if started {
+            ACTIVE_MOVIES.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let mut cur = ACTIVE_MOVIES.load(Ordering::Relaxed);
+            while cur > 0 {
+                match ACTIVE_MOVIES.compare_exchange_weak(
+                    cur,
+                    cur - 1,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(next) => cur = next,
+                }
+            }
+        }
+    }
+}
 
 fn decoder(self_addr: u64) -> Option<Shared> {
     MOVIE_DECODERS.lock_or_recover().get(&self_addr).cloned()
+}
+
+/// Snapshot of one decoder's counters for the 1 Hz playback diagnostic line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DecoderDiag {
+    pub(crate) sent: u64,
+    pub(crate) decoded: u64,
+    pub(crate) acquired: u64,
+    pub(crate) copied: u64,
+    pub(crate) released: u64,
+    pub(crate) queued: usize,
+    pub(crate) active: usize,
+}
+
+/// Snapshot of active video and audio decoders for the 1 Hz playback diagnostic line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MovieDiag {
+    pub(crate) video: Option<DecoderDiag>,
+    pub(crate) audio: Option<DecoderDiag>,
+}
+
+pub(crate) fn movie_diag_snapshot() -> MovieDiag {
+    let slots: Vec<Shared> = MOVIE_DECODERS.lock_or_recover().values().cloned().collect();
+    let mut out = MovieDiag::default();
+    for slot in slots {
+        let d = slot.state.lock_or_recover();
+        if !d.started {
+            continue;
+        }
+        let diag = DecoderDiag {
+            sent: d.sent,
+            decoded: d.frames,
+            acquired: d.acquired,
+            copied: d.copied,
+            released: d.released,
+            queued: d.decoded.len(),
+            active: d.active_outputs.len(),
+        };
+        if d.is_audio() {
+            out.audio = Some(diag);
+        } else {
+            out.video = Some(diag);
+        }
+    }
+    out
+}
+
+/// Format the 1 Hz movie-playback diagnostic line (pure helper for unit testing).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn format_movie_diag_1hz(
+    render_ticks: u64,
+    render_ticks_delta: u64,
+    updates: u64,
+    updates_delta: u64,
+    out_samples: u64,
+    out_samples_delta: u64,
+    out_queued: usize,
+    out_released: usize,
+    movie: MovieDiag,
+    wait_summary: &str,
+) -> Option<String> {
+    if movie.video.is_none() && movie.audio.is_none() {
+        return None;
+    }
+    let fmt_dec = |label: &str, d: Option<DecoderDiag>| match d {
+        Some(d) => format!(
+            "{label} s={} d={} a={} c={} r={} q={} act={}",
+            d.sent, d.decoded, d.acquired, d.copied, d.released, d.queued, d.active
+        ),
+        None => format!("{label} none"),
+    };
+    Some(format!(
+        "movie: diag 1Hz: audren ticks={render_ticks} (+{render_ticks_delta}) updates={updates} (+{updates_delta}) | audio_out samples={out_samples} (+{out_samples_delta}) q={out_queued} rel={out_released} | {} | {} | main_wait {wait_summary}",
+        fmt_dec("vid", movie.video),
+        fmt_dec("aud", movie.audio),
+    ))
 }
 
 /// Whether the software decoder takes this `movie::DecoderType` (else the game's own decoder runs, which needs the
@@ -199,21 +319,36 @@ pub extern "C" fn acnh_movie_create(self_addr: u64, codec_type: i32, out_format:
             "movie: video output format {out_format} asked; NV12 (4) given"
         ));
     }
-    MOVIE_DECODERS
-        .lock_or_recover()
-        .insert(self_addr, Arc::new(Mutex::new(d)));
+    MOVIE_DECODERS.lock_or_recover().insert(
+        self_addr,
+        Arc::new(MovieSlot {
+            state: Mutex::new(d),
+            codec: Mutex::new(CodecState { ctx: 0, codec_type }),
+        }),
+    );
 }
 
 #[no_mangle]
 pub extern "C" fn acnh_movie_destroy(self_addr: u64) {
-    let Some(d) = MOVIE_DECODERS.lock_or_recover().remove(&self_addr) else {
+    let Some(slot) = MOVIE_DECODERS.lock_or_recover().remove(&self_addr) else {
         return;
     };
-    let d = d.lock_or_recover();
-    if d.codec_ctx != 0 {
+    {
+        let mut d = slot.state.lock_or_recover();
+        set_started(&mut d, false);
+        d.generation = d.generation.wrapping_add(1);
+        d.codec_ctx = 0;
+    }
+    let (ctx, codec_type) = {
+        let mut c = slot.codec.lock_or_recover();
+        let ctx = c.ctx;
+        c.ctx = 0;
+        (ctx, c.codec_type)
+    };
+    if ctx != 0 {
         if let Some(f) = with_host(|h| h.movie_codec_close).flatten() {
-            // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and codec_ctx is the live codec it returned from movie_codec_open.
-            unsafe { f(d.codec_ctx as *mut c_void, d.codec_type) };
+            // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and ctx is the live codec it returned from movie_codec_open, taken exclusively under slot.codec.
+            unsafe { f(ctx as *mut c_void, codec_type) };
         }
     }
     // The input buffers stay allocated: kernel memory is not given back (a few MiB per movie played).
@@ -246,29 +381,47 @@ pub(crate) fn vorbis_headers(ident: &[u8], setup: &[u8]) -> Vec<u8> {
     out
 }
 
-fn open_codec(d: &MovieDecoder, extra: &[u8]) -> usize {
+fn open_codec(codec_type: i32, channels: i32, extra: &[u8]) -> usize {
     let Some(open) = with_host(|h| h.movie_codec_open).flatten() else {
         return 0;
     };
     // SAFETY: open is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, and extra is a live slice of the length passed.
-    unsafe { open(d.codec_type, d.channels, extra.as_ptr(), extra.len()) as usize }
+    unsafe { open(codec_type, channels, extra.as_ptr(), extra.len()) as usize }
+}
+
+fn replace_codec(slot: &MovieSlot, new_ctx: usize) {
+    let (old_ctx, codec_type) = {
+        let mut c = slot.codec.lock_or_recover();
+        let old = c.ctx;
+        c.ctx = new_ctx;
+        (old, c.codec_type)
+    };
+    if old_ctx != 0 {
+        if let Some(f) = with_host(|h| h.movie_codec_close).flatten() {
+            // SAFETY: old_ctx was opened by movie_codec_open and is no longer reachable under slot.codec.
+            unsafe { f(old_ctx as *mut c_void, codec_type) };
+        }
+    }
 }
 
 /// Configure for video: the size from the game's MediaData, then the libvpx decoder.
 #[no_mangle]
 pub extern "C" fn acnh_movie_configure_video(self_addr: u64, width: i32, height: i32) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
-    let mut d = d.lock_or_recover();
-    d.width = width & !1;
-    d.height = height & !1;
-    let ctx = open_codec(&d, &[]);
-    d.codec_ctx = ctx;
+    let (codec_type, channels, out_format) = {
+        let mut d = slot.state.lock_or_recover();
+        d.width = width & !1;
+        d.height = height & !1;
+        (d.codec_type, d.channels, d.out_format)
+    };
+    let ctx = open_codec(codec_type, channels, &[]);
+    replace_codec(&slot, ctx);
+    slot.state.lock_or_recover().codec_ctx = ctx;
     host_log(&format!(
-        "movie: configure {width}x{height}, output format {}; {} decoder {}",
-        d.out_format,
-        if d.codec_type == MOVIE_CODEC_VP8 {
+        "movie: configure {width}x{height}, output format {out_format}; {} decoder {}",
+        if codec_type == MOVIE_CODEC_VP8 {
             "VP8"
         } else {
             "VP9"
@@ -290,7 +443,7 @@ pub unsafe extern "C" fn acnh_movie_configure_audio(
     setup: *const u8,
     setup_len: usize,
 ) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
     let slice = |p: *const u8, n: usize| {
@@ -302,23 +455,25 @@ pub unsafe extern "C" fn acnh_movie_configure_audio(
         }
     };
     let (ident, setup) = (slice(ident, ident_len), slice(setup, setup_len));
-    let mut d = d.lock_or_recover();
     let format = vorbis_ident_format(ident);
-    if let Some((channels, rate)) = format {
-        d.channels = channels;
-        d.sample_rate = rate;
-    }
+    let (codec_type, channels, sample_rate) = {
+        let mut d = slot.state.lock_or_recover();
+        if let Some((channels, rate)) = format {
+            d.channels = channels;
+            d.sample_rate = rate;
+        }
+        (d.codec_type, d.channels, d.sample_rate)
+    };
     let ctx = if format.is_some() && !setup.is_empty() {
-        open_codec(&d, &vorbis_headers(ident, setup))
+        open_codec(codec_type, channels, &vorbis_headers(ident, setup))
     } else {
         0
     };
-    d.codec_ctx = ctx;
+    replace_codec(&slot, ctx);
+    slot.state.lock_or_recover().codec_ctx = ctx;
     host_log(&format!(
-        "movie: Vorbis decoder {} ({} channels, {} Hz; headers {} + {} bytes)",
+        "movie: Vorbis decoder {} ({channels} channels, {sample_rate} Hz; headers {} + {} bytes)",
         if ctx != 0 { "ready" } else { "failed" },
-        d.channels,
-        d.sample_rate,
         ident.len(),
         setup.len()
     ));
@@ -327,29 +482,29 @@ pub unsafe extern "C" fn acnh_movie_configure_audio(
 
 #[no_mangle]
 pub extern "C" fn acnh_movie_register_events(self_addr: u64, events: u64) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
     if events == 0 {
         return MOVIE_ERR_INVALID;
     }
-    d.lock_or_recover().events = events;
+    slot.state.lock_or_recover().events = events;
     MOVIE_OK
 }
 
 /// The guest `movie::DecoderEvents*` the game registered (0 when none).
 #[no_mangle]
 pub extern "C" fn acnh_movie_events(self_addr: u64) -> u64 {
-    decoder(self_addr).map_or(0, |d| d.lock_or_recover().events)
+    decoder(self_addr).map_or(0, |s| s.state.lock_or_recover().events)
 }
 
 /// The guest address of input buffer `idx` (0 when it is not allocated yet, or out of range).
 #[no_mangle]
 pub extern "C" fn acnh_movie_input_buffer(self_addr: u64, idx: i32) -> u64 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return 0;
     };
-    let d = d.lock_or_recover();
+    let d = slot.state.lock_or_recover();
     usize::try_from(idx)
         .ok()
         .and_then(|i| d.inputs.get(i).copied())
@@ -358,10 +513,10 @@ pub extern "C" fn acnh_movie_input_buffer(self_addr: u64, idx: i32) -> u64 {
 
 #[no_mangle]
 pub extern "C" fn acnh_movie_set_input_buffer(self_addr: u64, idx: i32, addr: u64) {
-    if let Some(d) = decoder(self_addr) {
-        let mut d = d.lock_or_recover();
-        if let Some(slot) = usize::try_from(idx).ok().and_then(|i| d.inputs.get_mut(i)) {
-            *slot = addr;
+    if let Some(slot) = decoder(self_addr) {
+        let mut d = slot.state.lock_or_recover();
+        if let Some(slot_buf) = usize::try_from(idx).ok().and_then(|i| d.inputs.get_mut(i)) {
+            *slot_buf = addr;
         }
     }
 }
@@ -369,11 +524,11 @@ pub extern "C" fn acnh_movie_set_input_buffer(self_addr: u64, idx: i32, addr: u6
 /// Start: every buffer free. Signals input.
 #[no_mangle]
 pub extern "C" fn acnh_movie_start(self_addr: u64) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return 0;
     };
-    let mut d = d.lock_or_recover();
-    d.started = true;
+    let mut d = slot.state.lock_or_recover();
+    set_started(&mut d, true);
     d.reset_buffers();
     MOVIE_SIGNAL_INPUT
 }
@@ -381,10 +536,10 @@ pub extern "C" fn acnh_movie_start(self_addr: u64) -> u32 {
 /// Flush (and Reset): drop everything in flight.
 #[no_mangle]
 pub extern "C" fn acnh_movie_flush(self_addr: u64) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
-    let mut d = d.lock_or_recover();
+    let mut d = slot.state.lock_or_recover();
     d.decoded.clear();
     d.active_outputs.clear();
     d.current_frame = MovieFrame::default();
@@ -394,8 +549,9 @@ pub extern "C" fn acnh_movie_flush(self_addr: u64) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn acnh_movie_stop(self_addr: u64) -> u32 {
-    if let Some(d) = decoder(self_addr) {
-        d.lock_or_recover().started = false;
+    if let Some(slot) = decoder(self_addr) {
+        let mut d = slot.state.lock_or_recover();
+        set_started(&mut d, false);
     }
     acnh_movie_flush(self_addr)
 }
@@ -408,7 +564,7 @@ pub unsafe extern "C" fn acnh_movie_acquire_input(
     out_idx: *mut i32,
     out_rem: *mut i32,
 ) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
     if out_idx.is_null() || out_rem.is_null() {
@@ -416,7 +572,7 @@ pub unsafe extern "C" fn acnh_movie_acquire_input(
     }
     *out_idx = -1;
     *out_rem = 0;
-    let mut d = d.lock_or_recover();
+    let mut d = slot.state.lock_or_recover();
     // No input after the end of stream: the game would send it again and again.
     if !d.started || d.eos {
         return MOVIE_ERR_NO_BUFFER;
@@ -433,10 +589,10 @@ pub unsafe extern "C" fn acnh_movie_acquire_input(
 /// movie plays, never once it is stopped (skip).
 #[no_mangle]
 pub extern "C" fn acnh_movie_should_wait(self_addr: u64) -> bool {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return false;
     };
-    let d = d.lock_or_recover();
+    let d = slot.state.lock_or_recover();
     should_wait(&d, host_monotonic_ns())
 }
 
@@ -451,38 +607,42 @@ fn should_wait(d: &MovieDecoder, now: u64) -> bool {
     rendering && d.decoded.len() >= 12
 }
 
-fn decode(d: &mut MovieDecoder, data: &[u8], pts: i64, flags: u32) {
-    let eos = |d: &mut MovieDecoder| {
-        if flags & MOVIE_FLAG_EOS != 0
-            && d.decoded
-                .back()
-                .is_none_or(|f| f.flags & MOVIE_FLAG_EOS == 0)
-        {
-            d.push(Vec::new(), pts, MOVIE_FLAG_EOS);
-            host_log(&format!(
-                "movie: {} end of stream after {} frames",
-                d.kind(),
-                d.frames
-            ));
-        }
-    };
+enum DecodeOutcome {
+    Frame { data: Vec<u8>, ow: i32, oh: i32 },
+    DecodeError,
+    Ignored,
+    DroppedEmpty,
+    None,
+}
+
+/// Run the software codec without holding `MovieSlot::state`, so `GetOutputBuffer`/`ReleaseOutputBufferIndex` on the
+/// game's render thread never stall behind `vpx_codec_decode` or `vorbis_synthesis`.
+fn decode_packet(
+    codec_ctx: usize,
+    is_audio: bool,
+    codec_type: i32,
+    width: i32,
+    height: i32,
+    data: &[u8],
+    flags: u32,
+) -> DecodeOutcome {
     if data.is_empty() {
-        if flags & MOVIE_FLAG_EOS == 0 {
-            // An empty packet that is not the end of stream has nothing to decode.
-            log_dropped_packet(d, pts, 0);
-        }
-        return eos(d);
+        return if flags & MOVIE_FLAG_EOS == 0 {
+            DecodeOutcome::DroppedEmpty
+        } else {
+            DecodeOutcome::None
+        };
     }
-    if d.is_audio() {
+    if is_audio {
         let f = with_host(|h| h.movie_codec_decode_audio).flatten();
-        if let (Some(f), true) = (f, d.codec_ctx != 0) {
+        if let (Some(f), true) = (f, codec_ctx != 0) {
             let mut out = vec![0u8; 0x10000];
             let mut written = out.len();
             let (mut ch, mut sr) = (0i32, 0i32);
-            // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, codec_ctx is the live codec it returned, and every pointer is a live buffer of the length passed.
+            // SAFETY: f is a host callback installed through acnh_services_set_host; the C++ host keeps it valid for the process lifetime, codec_ctx is the live codec held exclusively under slot.codec, and every pointer is a live buffer of the length passed.
             let ok = unsafe {
                 f(
-                    d.codec_ctx as *mut c_void,
+                    codec_ctx as *mut c_void,
                     data.as_ptr(),
                     data.len(),
                     out.as_mut_ptr(),
@@ -493,27 +653,31 @@ fn decode(d: &mut MovieDecoder, data: &[u8], pts: i64, flags: u32) {
             };
             if ok && written > 0 {
                 out.truncate(written);
-                d.push(out, pts, 0);
-                d.frames += 1;
-            } else if !ok {
-                log_decode_error(d, pts, data.len());
+                return DecodeOutcome::Frame {
+                    data: out,
+                    ow: 0,
+                    oh: 0,
+                };
             }
-        } else {
-            log_ignored_packet(d, pts, data.len());
+            return if !ok {
+                DecodeOutcome::DecodeError
+            } else {
+                DecodeOutcome::None
+            };
         }
-        return eos(d);
+        return DecodeOutcome::Ignored;
     }
     let f = with_host(|h| h.movie_codec_decode_video).flatten();
-    if let (Some(f), true) = (f, d.codec_ctx != 0) {
-        let (w, h) = (d.width.max(1920) as usize, d.height.max(1080) as usize);
+    if let (Some(f), true) = (f, codec_ctx != 0) {
+        let (w, h) = (width.max(1920) as usize, height.max(1080) as usize);
         let mut out = vec![0u8; w * h * 3 / 2];
         let mut written = out.len();
         let (mut ow, mut oh) = (0i32, 0i32);
         // SAFETY: as above.
         let ok = unsafe {
             f(
-                d.codec_ctx as *mut c_void,
-                d.codec_type,
+                codec_ctx as *mut c_void,
+                codec_type,
                 data.as_ptr(),
                 data.len(),
                 out.as_mut_ptr(),
@@ -523,27 +687,62 @@ fn decode(d: &mut MovieDecoder, data: &[u8], pts: i64, flags: u32) {
             )
         };
         if ok && written > 0 {
-            if d.width == 0 {
+            out.truncate(written);
+            return DecodeOutcome::Frame { data: out, ow, oh };
+        }
+        return if !ok {
+            DecodeOutcome::DecodeError
+        } else {
+            DecodeOutcome::None
+        };
+    }
+    if width > 0 && height > 0 {
+        // No libvpx: black frames, so the movie still runs its course.
+        let luma = width as usize * height as usize;
+        let mut nv12 = vec![16u8; luma * 3 / 2];
+        nv12[luma..].fill(128);
+        return DecodeOutcome::Frame {
+            data: nv12,
+            ow: width,
+            oh: height,
+        };
+    }
+    DecodeOutcome::Ignored
+}
+
+fn apply_decode_outcome(
+    d: &mut MovieDecoder,
+    outcome: DecodeOutcome,
+    pts: i64,
+    size: usize,
+    flags: u32,
+) {
+    match outcome {
+        DecodeOutcome::Frame { data, ow, oh } => {
+            if !d.is_audio() && d.width == 0 && ow > 0 && oh > 0 {
                 d.width = ow;
                 d.height = oh;
             }
-            out.truncate(written);
-            d.push(out, pts, 0);
+            d.push(data, pts, 0);
             d.frames += 1;
-        } else if !ok {
-            log_decode_error(d, pts, data.len());
         }
-    } else if d.width > 0 && d.height > 0 {
-        // No libvpx: black frames, so the movie still runs its course.
-        let luma = d.width as usize * d.height as usize;
-        let mut nv12 = vec![16u8; luma * 3 / 2];
-        nv12[luma..].fill(128);
-        d.push(nv12, pts, 0);
-        d.frames += 1;
-    } else {
-        log_ignored_packet(d, pts, data.len());
+        DecodeOutcome::DecodeError => log_decode_error(d, pts, size),
+        DecodeOutcome::Ignored => log_ignored_packet(d, pts, size),
+        DecodeOutcome::DroppedEmpty => log_dropped_packet(d, pts, 0),
+        DecodeOutcome::None => {}
     }
-    eos(d)
+    if flags & MOVIE_FLAG_EOS != 0
+        && d.decoded
+            .back()
+            .is_none_or(|f| f.flags & MOVIE_FLAG_EOS == 0)
+    {
+        d.push(Vec::new(), pts, MOVIE_FLAG_EOS);
+        host_log(&format!(
+            "movie: {} end of stream after {} frames",
+            d.kind(),
+            d.frames
+        ));
+    }
 }
 
 /// Decode input buffer `idx` (`size` bytes at `data`). Returns the result; `*signals` gets the events to raise.
@@ -563,25 +762,37 @@ pub unsafe extern "C" fn acnh_movie_send_input(
     if !signals.is_null() {
         *signals = 0;
     }
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
-    let mut d = d.lock_or_recover();
     if idx < 0 || idx as usize >= MOVIE_INPUTS {
         return MOVIE_ERR_INVALID;
     }
-    if !d.started {
-        log_ignored_packet(&mut d, pts, size);
-        return MOVIE_OK;
-    }
+    let (is_audio, codec_type, width, height, generation) = {
+        let mut d = slot.state.lock_or_recover();
+        if !d.started {
+            log_ignored_packet(&mut d, pts, size);
+            return MOVIE_OK;
+        }
+        (d.is_audio(), d.codec_type, d.width, d.height, d.generation)
+    };
     let bytes = if data.is_null() || size == 0 {
         &[][..]
     } else {
-        // SAFETY: the caller guarantees data is valid for size bytes.
+        // SAFETY: the caller guarantees data is valid for size bytes, and input buffer `idx` remains owned by this call until we return it to `free_inputs`.
         unsafe { std::slice::from_raw_parts(data, size) }
     };
+    let outcome = {
+        let c = slot.codec.lock_or_recover();
+        decode_packet(c.ctx, is_audio, codec_type, width, height, bytes, flags)
+    };
+    let mut d = slot.state.lock_or_recover();
+    // Flush, Stop, or Destroy ran while we were decoding: drop the stale frame and do not double-return `idx`.
+    if d.generation != generation || !d.started {
+        return MOVIE_OK;
+    }
     let before = d.decoded.len();
-    decode(&mut d, bytes, pts, flags);
+    apply_decode_outcome(&mut d, outcome, pts, size, flags);
     d.sent += 1;
     if logs_this(d.sent - 1) {
         host_log(&format!(
@@ -600,7 +811,11 @@ pub unsafe extern "C" fn acnh_movie_send_input(
         d.format_sent = true;
         mask |= MOVIE_SIGNAL_FORMAT;
     }
-    if grew && !d.free_outputs.is_empty() && !d.eos_sent {
+    if grew
+        && !d.free_outputs.is_empty()
+        && !d.eos_sent
+        && (d.is_audio() || d.active_outputs.len() <= 1 || flags & MOVIE_FLAG_EOS != 0)
+    {
         mask |= MOVIE_SIGNAL_OUTPUT;
     }
     if flags & MOVIE_FLAG_EOS != 0 {
@@ -734,7 +949,7 @@ pub unsafe extern "C" fn acnh_movie_acquire_output(
     out_flags: *mut u32,
     out_rem: *mut i32,
 ) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
     if out_idx.is_null() || out_pts.is_null() || out_flags.is_null() || out_rem.is_null() {
@@ -744,7 +959,7 @@ pub unsafe extern "C" fn acnh_movie_acquire_output(
     *out_pts = 0;
     *out_flags = 0;
     *out_rem = 0;
-    let mut d = d.lock_or_recover();
+    let mut d = slot.state.lock_or_recover();
     match acquire_output(&mut d, host_monotonic_ns()) {
         Ok(a) => {
             *out_idx = a.idx;
@@ -804,10 +1019,10 @@ pub unsafe extern "C" fn acnh_movie_copy_output(
     cap: usize,
     out_written: *mut usize,
 ) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
-    let mut d = d.lock_or_recover();
+    let mut d = slot.state.lock_or_recover();
     let is_audio = d.is_audio();
     let (out_pts, out_flags) = d
         .active_outputs
@@ -856,10 +1071,10 @@ pub unsafe extern "C" fn acnh_movie_copy_output(
 /// Give output buffer `idx` back. Returns the events to raise.
 #[no_mangle]
 pub extern "C" fn acnh_movie_release_output(self_addr: u64, idx: i32) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return 0;
     };
-    let mut d = d.lock_or_recover();
+    let mut d = slot.state.lock_or_recover();
     release_output(&mut d, idx)
 }
 
@@ -876,7 +1091,11 @@ fn release_output(d: &mut MovieDecoder, idx: i32) -> u32 {
             f.flags & MOVIE_FLAG_EOS == 0 || d.free_outputs.len() >= d.max_outputs()
         })
     } else {
-        !d.decoded.is_empty() || !d.current_frame.data.is_empty()
+        // Keep at least one repeated video output queued so the game never skips a movie quad (no flicker),
+        // without re-signalling VIDEO OUTPUT on every single frame while 2–3 buffers are still in flight:
+        // the game's movie thread waits on all 7 events in one MultiWait where VIDEO OUTPUT precedes
+        // AUDIO INPUT and AUDIO OUTPUT, so per-frame re-signalling starves audio output.
+        d.active_outputs.len() <= 1 && (!d.decoded.is_empty() || !d.current_frame.data.is_empty())
     };
     if avail {
         MOVIE_SIGNAL_OUTPUT
@@ -893,13 +1112,13 @@ pub unsafe extern "C" fn acnh_movie_get_output_buffer_size(
     out_size: *mut i32,
     out_count: *mut i32,
 ) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
     if out_size.is_null() || out_count.is_null() {
         return MOVIE_ERR_INVALID;
     }
-    let d = d.lock_or_recover();
+    let d = slot.state.lock_or_recover();
     let w = if d.width > 0 { d.width } else { 1920 };
     let h = if d.height > 0 { d.height } else { 1080 };
     *out_size = if d.is_audio() {
@@ -922,10 +1141,10 @@ pub unsafe extern "C" fn acnh_movie_get_output_format(
     out_ch: *mut i32,
     out_sr: *mut i32,
 ) -> u32 {
-    let Some(d) = decoder(self_addr) else {
+    let Some(slot) = decoder(self_addr) else {
         return MOVIE_ERR_INVALID;
     };
-    let d = d.lock_or_recover();
+    let d = slot.state.lock_or_recover();
     for (p, v) in [
         (out_codec_type, d.codec_type),
         (out_w, d.width),
@@ -954,8 +1173,8 @@ mod tests {
     }
 
     fn with_decoder<R>(addr: u64, f: impl FnOnce(&mut MovieDecoder) -> R) -> R {
-        let d = decoder(addr).expect("decoder");
-        let mut d = d.lock_or_recover();
+        let slot = decoder(addr).expect("decoder");
+        let mut d = slot.state.lock_or_recover();
         f(&mut d)
     }
 
@@ -992,6 +1211,7 @@ mod tests {
 
     #[test]
     fn movie_decoder_lifecycle_and_buffers() {
+        let _g = crate::test_lock::lock();
         let addr = 0x1234_5678u64;
         acnh_movie_create(addr, MOVIE_CODEC_VP9, 4);
         assert_eq!(acnh_movie_configure_video(addr, 64, 32), MOVIE_OK);
@@ -1080,6 +1300,7 @@ mod tests {
 
     #[test]
     fn movie_audio_end_of_stream_waits_for_buffers() {
+        let _g = crate::test_lock::lock();
         let addr = 0x2234_5678u64;
         acnh_movie_create(addr, MOVIE_CODEC_VORBIS, 1);
         acnh_movie_start(addr);
@@ -1219,5 +1440,284 @@ mod tests {
         assert!(!logs_this(299));
         assert!(logs_this(300));
         acnh_movie_destroy(addr);
+    }
+
+    #[test]
+    fn video_release_output_does_not_flood_signal_while_queue_is_full() {
+        let start = 1_000u64;
+        let mut d = video_decoder_playing(start);
+        d.push(vec![16; 64], 0, 0);
+        // Acquire all 4 video output buffers, as the game's movie thread does.
+        let mut out = Vec::new();
+        for _ in 0..MOVIE_VIDEO_OUTPUTS {
+            out.push(acquire_output(&mut d, start).expect("video output").idx);
+        }
+        assert_eq!(d.active_outputs.len(), 4);
+        // Releasing down to 3 and 2 active buffers must NOT re-signal VIDEO OUTPUT:
+        // that leaves the guest MultiWait free to service AUDIO INPUT / AUDIO OUTPUT.
+        assert_eq!(release_output(&mut d, out[0]), 0);
+        assert_eq!(release_output(&mut d, out[1]), 0);
+        // Releasing down to 1 active buffer signals refill before the queue can run empty (no flicker).
+        assert_eq!(release_output(&mut d, out[2]), MOVIE_SIGNAL_OUTPUT);
+        assert_eq!(release_output(&mut d, out[3]), MOVIE_SIGNAL_OUTPUT);
+    }
+
+    #[test]
+    fn video_send_input_gates_output_signal_when_buffers_are_already_queued() {
+        let _g = crate::test_lock::lock();
+        let addr = 0x4234_5678u64;
+        acnh_movie_create(addr, MOVIE_CODEC_VP9, 4);
+        assert_eq!(acnh_movie_configure_video(addr, 64, 32), MOVIE_OK);
+        assert_eq!(acnh_movie_start(addr), MOVIE_SIGNAL_INPUT);
+
+        let frame = [0u8; 16];
+        let mut idx = -1i32;
+        let mut rem = -1i32;
+        let mut sig = 0u32;
+        // SAFETY: test-only pointers to locals.
+        unsafe {
+            assert_eq!(acnh_movie_acquire_input(addr, &mut idx, &mut rem), MOVIE_OK);
+            assert_eq!(
+                acnh_movie_send_input(addr, idx, frame.as_ptr(), frame.len(), 0, 0, &mut sig),
+                MOVIE_OK
+            );
+        }
+        assert_ne!(sig & MOVIE_SIGNAL_OUTPUT, 0);
+
+        // Acquire 2 output buffers so the game already has a healthy video queue.
+        for _ in 0..2 {
+            let mut oidx = -1i32;
+            let mut pts = 0i64;
+            let mut flags = 0u32;
+            // SAFETY: test-only pointers to locals.
+            unsafe {
+                assert_eq!(
+                    acnh_movie_acquire_output(addr, &mut oidx, &mut pts, &mut flags, &mut rem),
+                    MOVIE_OK
+                );
+            }
+        }
+        // Decoding a regular video frame while >= 2 outputs are already active must NOT flood VIDEO OUTPUT.
+        // SAFETY: test-only pointers to locals.
+        unsafe {
+            assert_eq!(acnh_movie_acquire_input(addr, &mut idx, &mut rem), MOVIE_OK);
+            assert_eq!(
+                acnh_movie_send_input(addr, idx, frame.as_ptr(), frame.len(), 33_000, 0, &mut sig),
+                MOVIE_OK
+            );
+        }
+        assert_eq!(sig & MOVIE_SIGNAL_OUTPUT, 0);
+        assert_ne!(sig & MOVIE_SIGNAL_INPUT, 0);
+
+        // End of stream still signals VIDEO OUTPUT even with active buffers queued.
+        // SAFETY: test-only pointers to locals.
+        unsafe {
+            assert_eq!(acnh_movie_acquire_input(addr, &mut idx, &mut rem), MOVIE_OK);
+            assert_eq!(
+                acnh_movie_send_input(
+                    addr,
+                    idx,
+                    std::ptr::null(),
+                    0,
+                    66_000,
+                    MOVIE_FLAG_EOS,
+                    &mut sig
+                ),
+                MOVIE_OK
+            );
+        }
+        assert_ne!(sig & MOVIE_SIGNAL_OUTPUT, 0);
+        acnh_movie_destroy(addr);
+    }
+
+    #[test]
+    fn movie_send_input_does_not_block_copy_or_release_output() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Condvar;
+
+        static DECODE_GATE: (Mutex<(bool, bool)>, Condvar) =
+            (Mutex::new((false, false)), Condvar::new());
+        static CLOSED: AtomicBool = AtomicBool::new(false);
+
+        unsafe extern "C" fn test_open(
+            _codec_type: i32,
+            _channels: i32,
+            _extra: *const u8,
+            _extra_len: usize,
+        ) -> *mut c_void {
+            std::ptr::dangling_mut::<c_void>()
+        }
+        unsafe extern "C" fn test_close(_ctx: *mut c_void, _codec_type: i32) {
+            CLOSED.store(true, Ordering::SeqCst);
+        }
+        unsafe extern "C" fn test_decode_video(
+            _ctx: *mut c_void,
+            _codec_type: i32,
+            _data: *const u8,
+            _size: usize,
+            out: *mut u8,
+            written: *mut usize,
+            ow: *mut i32,
+            oh: *mut i32,
+        ) -> bool {
+            {
+                let mut g = DECODE_GATE.0.lock_or_recover();
+                g.0 = true;
+                DECODE_GATE.1.notify_all();
+                while !g.1 {
+                    g = DECODE_GATE.1.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+            }
+            // SAFETY: decode_packet passes `out` valid for `*written` bytes and `written`/`ow`/`oh` as live locals.
+            let n = (64 * 32 * 3 / 2).min(*written);
+            std::ptr::write_bytes(out, 42, n);
+            *written = n;
+            *ow = 64;
+            *oh = 32;
+            true
+        }
+
+        let _g = crate::test_lock::lock();
+        {
+            let mut g = DECODE_GATE.0.lock_or_recover();
+            *g = (false, false);
+        }
+        CLOSED.store(false, Ordering::SeqCst);
+
+        struct HostGuard(Option<AcnhServicesHost>);
+        impl Drop for HostGuard {
+            fn drop(&mut self) {
+                *HOST.lock_or_recover() = self.0.take();
+            }
+        }
+        let _host_guard = HostGuard(HOST.lock_or_recover().take());
+        // SAFETY: AcnhServicesHost is a repr(C) struct of Option<fn> pointers, so all-zero is all-None.
+        let mut h: AcnhServicesHost = unsafe { std::mem::zeroed() };
+        h.movie_codec_open = Some(test_open);
+        h.movie_codec_close = Some(test_close);
+        h.movie_codec_decode_video = Some(test_decode_video);
+        *HOST.lock_or_recover() = Some(h);
+
+        let addr = 0x5234_5678u64;
+        acnh_movie_create(addr, MOVIE_CODEC_VP9, 4);
+        assert_eq!(acnh_movie_configure_video(addr, 64, 32), MOVIE_OK);
+        assert_eq!(acnh_movie_start(addr), MOVIE_SIGNAL_INPUT);
+        // Seed one output so the render thread has an active frame to copy/release while decode runs.
+        with_decoder(addr, |d| {
+            d.push(vec![7u8; 64 * 32 * 3 / 2], 0, 0);
+        });
+        let mut out_idx = -1i32;
+        let mut pts = 0i64;
+        let mut flags = 0u32;
+        let mut rem = 0i32;
+        // SAFETY: test-only pointers to locals.
+        unsafe {
+            assert_eq!(
+                acnh_movie_acquire_output(addr, &mut out_idx, &mut pts, &mut flags, &mut rem),
+                MOVIE_OK
+            );
+        }
+
+        let mut in_idx = -1i32;
+        // SAFETY: test-only pointers to locals.
+        unsafe {
+            assert_eq!(
+                acnh_movie_acquire_input(addr, &mut in_idx, &mut rem),
+                MOVIE_OK
+            );
+        }
+
+        let worker = std::thread::spawn(move || {
+            let pkt = [9u8; 16];
+            let mut sig = 0u32;
+            // SAFETY: test-only pointers to locals.
+            unsafe {
+                acnh_movie_send_input(addr, in_idx, pkt.as_ptr(), pkt.len(), 33_000, 0, &mut sig)
+            }
+        });
+
+        // Wait until the worker is paused inside `test_decode_video`.
+        {
+            let mut g = DECODE_GATE.0.lock_or_recover();
+            while !g.0 {
+                g = DECODE_GATE.1.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+
+        // Copy and release MUST complete immediately without blocking on the in-flight decode.
+        let mut dst = vec![0u8; 64 * 32 * 3 / 2];
+        let mut written = 0usize;
+        // SAFETY: test-only buffer valid for its length.
+        let rc = unsafe {
+            acnh_movie_copy_output(
+                addr,
+                out_idx,
+                dst.as_mut_ptr() as u64,
+                dst.len(),
+                &mut written,
+            )
+        };
+        assert_eq!((rc, written, dst[0]), (MOVIE_OK, dst.len(), 7));
+        assert_eq!(
+            acnh_movie_release_output(addr, out_idx),
+            MOVIE_SIGNAL_OUTPUT
+        );
+
+        // Let the decode finish and verify the decoded frame is pushed cleanly.
+        {
+            let mut g = DECODE_GATE.0.lock_or_recover();
+            g.1 = true;
+            DECODE_GATE.1.notify_all();
+        }
+        assert_eq!(worker.join().unwrap(), MOVIE_OK);
+        with_decoder(addr, |d| {
+            assert_eq!(d.frames, 1);
+            assert_eq!(d.free_inputs.len(), MOVIE_INPUTS);
+        });
+
+        acnh_movie_destroy(addr);
+        assert!(CLOSED.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn movie_active_tracking_and_diag_1hz_formatting() {
+        let _g = crate::test_lock::lock();
+        assert!(
+            format_movie_diag_1hz(200, 200, 60, 60, 0, 0, 0, 0, MovieDiag::default(), "none")
+                .is_none()
+        );
+
+        let addr = 0x6234_5678u64;
+        acnh_movie_create(addr, MOVIE_CODEC_VP9, 4);
+        assert!(!movie_is_active());
+        acnh_movie_start(addr);
+        assert!(movie_is_active());
+        let diag = movie_diag_snapshot();
+        assert!(diag.video.is_some());
+        let line = format_movie_diag_1hz(
+            400,
+            200,
+            60,
+            60,
+            48_000,
+            48_000,
+            2,
+            1,
+            diag,
+            "waits=60 total=900.0ms max=16.7ms addr=501234@sdk+13c278",
+        )
+        .expect("diag line");
+        assert!(line.contains("audren ticks=400 (+200) updates=60 (+60)"));
+        assert!(line.contains("audio_out samples=48000 (+48000) q=2 rel=1"));
+        assert!(line.contains("vid s=0 d=0 a=0 c=0 r=0 q=0 act=0"));
+        assert!(line.contains("main_wait waits=60"));
+
+        acnh_movie_stop(addr);
+        acnh_movie_stop(addr); // idempotent: never underflows
+        assert!(!movie_is_active());
+        acnh_movie_start(addr);
+        assert!(movie_is_active());
+        acnh_movie_destroy(addr); // destroy without stop still decrements
+        assert!(!movie_is_active());
     }
 }
