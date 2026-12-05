@@ -535,6 +535,7 @@ fn player_loop() {
             (buf, size)
         };
 
+        OUT_SAMPLES_CONSUMED.fetch_add(size / 4, Ordering::Relaxed);
         let mix = renderer_running();
         if mix {
             // SAFETY: `buf` points to AudioOutBuffer { data_ptr, capacity, size }.
@@ -1269,6 +1270,7 @@ pub extern "C" fn acnh_audio_capture_device_sink(proc_addr: u64, gen_device_sink
 
 #[no_mangle]
 pub extern "C" fn acnh_audio_before_render_system_update() {
+    RENDER_UPDATES.fetch_add(1, Ordering::Relaxed);
     let sync = pace_sync();
     {
         let mut st = sync.mu.lock().unwrap_or_else(|e| e.into_inner());
@@ -1321,6 +1323,44 @@ pub extern "C" fn acnh_audio_after_execute_rendering() {
 static RENDER_NEXT_NS: AtomicU64 = AtomicU64::new(0);
 static RENDER_FRAMES: AtomicU64 = AtomicU64::new(0);
 static RENDER_BUSY_NS: AtomicU64 = AtomicU64::new(0);
+static RENDER_UPDATES: AtomicU64 = AtomicU64::new(0);
+static OUT_SAMPLES_CONSUMED: AtomicU64 = AtomicU64::new(0);
+static MOVIE_DIAG_LAST_TICKS: AtomicU64 = AtomicU64::new(0);
+static MOVIE_DIAG_LAST_UPDATES: AtomicU64 = AtomicU64::new(0);
+static MOVIE_DIAG_LAST_SAMPLES: AtomicU64 = AtomicU64::new(0);
+
+fn maybe_log_movie_diag_1hz(frames: u64) {
+    if !frames.is_multiple_of(200) || !crate::services::movie_is_active() {
+        return;
+    }
+    let updates = RENDER_UPDATES.load(Ordering::Relaxed);
+    let samples = OUT_SAMPLES_CONSUMED.load(Ordering::Relaxed);
+    let ticks_delta = frames.saturating_sub(MOVIE_DIAG_LAST_TICKS.swap(frames, Ordering::Relaxed));
+    let updates_delta =
+        updates.saturating_sub(MOVIE_DIAG_LAST_UPDATES.swap(updates, Ordering::Relaxed));
+    let samples_delta =
+        samples.saturating_sub(MOVIE_DIAG_LAST_SAMPLES.swap(samples, Ordering::Relaxed));
+    let (out_queued, out_released) = {
+        let st = out_sync().mu.lock().unwrap_or_else(|e| e.into_inner());
+        (st.queued.len(), st.released.len())
+    };
+    let movie = crate::services::movie_diag_snapshot();
+    let wait_summary = crate::kernel::format_main_wait_diag();
+    if let Some(line) = crate::services::format_movie_diag_1hz(
+        frames,
+        ticks_delta,
+        updates,
+        updates_delta,
+        samples,
+        samples_delta,
+        out_queued,
+        out_released,
+        movie,
+        &wait_summary,
+    ) {
+        host_log(&line);
+    }
+}
 
 /// # Safety
 /// `out_impls` must be null or writable for `max_impls` `u64`s, and `out_t0` must be null or writable.
@@ -1372,6 +1412,7 @@ pub extern "C" fn acnh_audio_render_tick_end(t0: u64, last_rc: u64) {
             (busy as f64) / 1000.0 / 2000.0
         ));
     }
+    maybe_log_movie_diag_1hz(frames);
     host_signal_frame_event();
 }
 
