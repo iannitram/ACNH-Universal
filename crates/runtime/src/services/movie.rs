@@ -1211,6 +1211,7 @@ mod tests {
 
     #[test]
     fn movie_decoder_lifecycle_and_buffers() {
+        let _g = crate::test_lock::lock();
         let addr = 0x1234_5678u64;
         acnh_movie_create(addr, MOVIE_CODEC_VP9, 4);
         assert_eq!(acnh_movie_configure_video(addr, 64, 32), MOVIE_OK);
@@ -1299,6 +1300,7 @@ mod tests {
 
     #[test]
     fn movie_audio_end_of_stream_waits_for_buffers() {
+        let _g = crate::test_lock::lock();
         let addr = 0x2234_5678u64;
         acnh_movie_create(addr, MOVIE_CODEC_VORBIS, 1);
         acnh_movie_start(addr);
@@ -1462,6 +1464,7 @@ mod tests {
 
     #[test]
     fn video_send_input_gates_output_signal_when_buffers_are_already_queued() {
+        let _g = crate::test_lock::lock();
         let addr = 0x4234_5678u64;
         acnh_movie_create(addr, MOVIE_CODEC_VP9, 4);
         assert_eq!(acnh_movie_configure_video(addr, 64, 32), MOVIE_OK);
@@ -1565,6 +1568,7 @@ mod tests {
                     g = DECODE_GATE.1.wait(g).unwrap_or_else(|e| e.into_inner());
                 }
             }
+            // SAFETY: decode_packet passes `out` valid for `*written` bytes and `written`/`ow`/`oh` as live locals.
             let n = (64 * 32 * 3 / 2).min(*written);
             std::ptr::write_bytes(out, 42, n);
             *written = n;
