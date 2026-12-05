@@ -29,6 +29,40 @@ int main() {
         std::printf("FAIL: nintendo_pad_by\n");
         failures++;
     }
+
+    // The icon pick (#734): style by setting or by pad, layout as above.
+    auto pick = [](const char* style, const char* layout, const char* kind) {
+        auto p = nx::glyph_pick(style, layout, kind);
+        return p.style + "/" + p.layout;
+    };
+    auto expect_pick = [&](const char* style, const char* layout, const char* kind, const char* want) {
+        std::string got = pick(style, layout, kind);
+        if (got != want) {
+            std::printf("FAIL: pick %s %s '%s': %s, wanted %s\n", style, layout, kind, got.c_str(), want);
+            failures++;
+        }
+    };
+    expect_pick("auto", "auto", "", "switch/console");  // no pad: the original icons
+    expect_pick("auto", "auto", "xbox", "xbox/xbox");
+    expect_pick("auto", "auto", "playstation", "playstation/xbox");
+    expect_pick("auto", "auto", "switch", "switch/console");
+    expect_pick("auto", "auto", "generic", "xbox/xbox");
+    expect_pick("playstation", "auto", "xbox", "playstation/xbox");  // an explicit style stays
+    expect_pick("xbox", "console", "", "xbox/console");
+    expect_pick("nonsense", "auto", "xbox", "switch/xbox");
+
+    // A pad that connects after the game opened the archive (no pad at boot, an Xbox pad later) makes the pick
+    // stale; the same pad twice, or no archive served yet, does not; a change of kind does again.
+    const nx::GlyphPick none{}, boot = nx::glyph_pick("auto", "auto", ""), xbox = nx::glyph_pick("auto", "auto", "xbox"),
+                        ps = nx::glyph_pick("auto", "auto", "playstation");
+    if (nx::glyph_pick_stale(none, xbox)) std::printf("FAIL: stale before the first open\n"), failures++;
+    if (nx::glyph_pick_stale(boot, boot)) std::printf("FAIL: stale with the same pick\n"), failures++;
+    if (!nx::glyph_pick_stale(boot, xbox)) std::printf("FAIL: pad connected later not stale\n"), failures++;
+    if (nx::glyph_pick_stale(xbox, xbox)) std::printf("FAIL: stale after the re-pick\n"), failures++;
+    if (!nx::glyph_pick_stale(xbox, ps)) std::printf("FAIL: pad kind change not stale\n"), failures++;
+    // Two Xbox-family pads share one pick: swapping between them is not a change.
+    if (nx::glyph_pick_stale(xbox, nx::glyph_pick("auto", "auto", "generic")))
+        std::printf("FAIL: generic after xbox stale\n"), failures++;
     if (failures == 0) std::printf("glyph_layout: ok\n");
     return failures ? 1 : 0;
 }
