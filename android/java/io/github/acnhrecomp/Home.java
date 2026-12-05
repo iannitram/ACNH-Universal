@@ -180,7 +180,7 @@ public class Home extends Activity {
             // Still waiting on a sign-in the browser left: start a new one (it supersedes the old), same download.
             try {
                 String url = DropboxAuth.start(this);
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                DropboxAuth.openSignIn(this, url);
             } catch (Exception e) {
                 say(t("Dropbox sign-in could not start: ", "O login no Dropbox não começou: ") + e.getMessage(), true);
             }
@@ -218,7 +218,7 @@ public class Home extends Activity {
                             + "sign-in turns save sync on: your island then goes through your Dropbox too.",
                     "Entre no Dropbox no navegador, permita o acesso do ACNH Recomp e volte aqui. O mesmo login liga "
                             + "a sincronização: a sua ilha passa a ir pelo seu Dropbox também."), false);
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            DropboxAuth.openSignIn(this, url);
         }
         tick();
     }

@@ -44,7 +44,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -62,6 +65,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import javax.net.ssl.SSLException;
+
 public class GameDownload extends Service {
     // Where the game waits, inside save-relay's Dropbox app folder.
     static final String REMOTE = "/acnh-universal-game/android";
@@ -71,6 +76,12 @@ public class GameDownload extends Service {
     static final int DONE_NOTE = 2;  // the "ready" or "stopped" note, which outlives the service
     private static final int JOB_ID = 230;
     private static final int TRIES = 30;  // network errors in a row before it stops
+
+    // Shown while the download server is blocked but Dropbox's API server answers: the player can fix this.
+    static final String BLOCKED = "This network blocks Dropbox's download server (content.dropboxapi.com). "
+            + "Try another Wi-Fi network or a VPN. Still trying...";
+    private static final String BLOCKED_GIVE_UP = "This network blocks Dropbox's download server "
+            + "(content.dropboxapi.com). Try another Wi-Fi network or a VPN, then open the app to go on.";
 
     // What the home screen draws while it is open (read on its own thread; written here).
     static volatile boolean running;
@@ -603,6 +614,39 @@ public class GameDownload extends Service {
         lists.verify(key);
     }
 
+    // True for the network errors a blocked TLS handshake or a dropped connection makes: the ones worth telling apart
+    // from Dropbox answering a bad status (it did answer). The cause chain is walked because the stack may wrap them.
+    static boolean connectionFailed(Exception e) {
+        Throwable t = e;
+        for (int i = 0; t != null && i < 5; i++, t = t.getCause())
+            if (t instanceof SSLException || t instanceof SocketException || t instanceof SocketTimeoutException)
+                return true;
+        return false;
+    }
+
+    // Whether Dropbox's API server answers from this network. Any HTTP status counts (400/401 included); only a failed
+    // connection means the whole network is down, not just the download server.
+    private static boolean apiReachable() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("https://api.dropboxapi.com/2/check/app").openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setDoOutput(true);
+            try (OutputStream o = c.getOutputStream()) {
+                o.write("{}".getBytes(StandardCharsets.UTF_8));
+            }
+            c.getResponseCode();
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     private void download(Item it, File f) throws Exception {
         long have = f.isFile() ? f.length() : 0;
         if (have > it.size) {
@@ -615,17 +659,38 @@ public class GameDownload extends Service {
             return;
         }
         int errors = 0;
+        int failures = 0;  // connection failures in a row: the API is probed on the third
+        boolean blocked = false, probed = false;  // this streak: the API answers while the download server does not
         while (have < it.size) {
             if (Thread.interrupted()) throw new InterruptedException();
             try {
                 fetch(REMOTE + "/" + it.path, have, f, false);
                 errors = 0;
+                failures = 0;
+                blocked = false;
+                probed = false;
             } catch (InterruptedException | Fatal e) {
                 throw e;
             } catch (Exception e) {
-                if (f.isFile() && f.length() > have) errors = 0;  // it was getting somewhere: a dropped connection
-                if (++errors >= TRIES) throw new Fatal("The download keeps failing (" + e.getMessage() + "). Open the app to try again.");
-                update("Waiting for the network (" + e.getMessage() + ")");
+                boolean grew = f.isFile() && f.length() > have;  // it was getting somewhere: a dropped connection
+                if (grew) errors = 0;
+                if (grew || !connectionFailed(e)) {
+                    failures = 0;
+                    blocked = false;
+                    probed = false;
+                } else {
+                    failures++;
+                }
+                if (++errors >= TRIES) {
+                    if (blocked) throw new Fatal(BLOCKED_GIVE_UP);
+                    throw new Fatal("The download keeps failing (" + e.getMessage()
+                            + "). Open the app to try again.");
+                }
+                if (failures >= 3 && !probed) {
+                    probed = true;
+                    blocked = apiReachable();
+                }
+                update(blocked ? BLOCKED : "Waiting for the network (" + e.getMessage() + ")");
                 Thread.sleep(Math.min(60_000L, 2000L * errors));
             }
             have = f.isFile() ? f.length() : 0;
@@ -635,14 +700,30 @@ public class GameDownload extends Service {
     private interface Call { byte[] run() throws Exception; }
 
     private byte[] withRetries(Call call) throws Exception {
+        int failures = 0;  // connection failures in a row: the API is probed on the third
+        boolean blocked = false, probed = false;  // this streak: the API answers while the download server does not
         for (int errors = 0; ; ) {
             try {
                 return call.run();
             } catch (InterruptedException | Fatal e) {
                 throw e;
             } catch (Exception e) {
-                if (++errors >= TRIES) throw e;
-                update("Waiting for the network (" + e.getMessage() + ")");
+                if (!connectionFailed(e)) {
+                    failures = 0;
+                    blocked = false;
+                    probed = false;
+                } else {
+                    failures++;
+                }
+                if (failures >= 3 && !probed) {
+                    probed = true;
+                    blocked = apiReachable();
+                }
+                if (++errors >= TRIES) {
+                    if (blocked) throw new Fatal(BLOCKED_GIVE_UP);
+                    throw e;
+                }
+                update(blocked ? BLOCKED : "Waiting for the network (" + e.getMessage() + ")");
                 Thread.sleep(Math.min(60_000L, 2000L * errors));
             }
         }
