@@ -859,6 +859,11 @@ if(NX_RUNTIME_ARCHIVE OR NX_RUNTIME_INCLUDE)
         if(NOT APPLE AND NOT ANDROID)
             target_link_libraries(${NX_GAME} PRIVATE rt util)
         endif()
+        if(APPLE AND NOT IOS)
+            # The Mac's sleep and wake observer (crates/runtime/src/platform/sdl/sleep.rs, #477) uses objc2 and
+            # NSNotificationCenter: the Objective-C runtime and Foundation.
+            target_link_libraries(${NX_GAME} PRIVATE objc "-framework Foundation")
+        endif()
     elseif(WIN32)
         target_link_libraries(${NX_GAME} PRIVATE userenv ntdll)
     endif()
