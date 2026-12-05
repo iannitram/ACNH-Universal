@@ -79,6 +79,11 @@ namespace nx {
 void boot();
 }
 
+// Set once the game thread starts (#758). Cleared only just before this process asks for the start screen on its way
+// out (restart_app, open_start_screen): that new Home may begin in this process before _exit, and must not give way
+// to a game that is ending.
+static std::atomic<bool> g_game_running{false};
+
 // Save sync (issue #81; crates/runtime relay_android.rs, the JNI side in relay_android.cpp): the home screen pulls the
 // island before it starts the game; the game pushes it when it quits (synchronously, before the process ends) and
 // when the app goes to the background (on a worker). The activity's destroy uses the bounded terminate export (about
@@ -246,6 +251,7 @@ void restart_app() {
     // word): a push not done in ~3 s stays marked waiting, and the new start right after sends it first.
     nx::log("relay: pushing the island before the restart");
     relay_after_game(true);
+    g_game_running.store(false);  // the Home asked for below starts the launcher, not back into this game (#758)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -270,6 +276,7 @@ void restart_app() {
 void open_start_screen() {
     nx::log("relay: pushing the island before returning to the start screen");
     relay_after_game(true);  // bounded, as the restart (#677)
+    g_game_running.store(false);  // the Home asked for below shows the start screen (#758)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -1644,6 +1651,12 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_Home_nativeLoadGa
     return env->NewStringUTF(nx::plat::load_game(str(folder), str(files)).c_str());
 }
 
+// The home screen asks this before doing anything (#758). With the game already running in this process, a second
+// NativeActivity would take over its window and the picture would stop for good, so the home screen gives way to it.
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_acnhrecomp_Home_nativeGameRunning(JNIEnv*, jclass) {
+    return g_game_running.load() ? JNI_TRUE : JNI_FALSE;
+}
+
 // The in-app download (android/java/.../GameDownload.java) refuses a game whose file list names another NX_GAME_ABI
 // before fetching it (#367): the same check load_game makes on the game library.
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_GameDownload_nativeGameAbi(JNIEnv* env, jclass) {
@@ -2014,6 +2027,7 @@ extern "C" void android_main(android_app* app) {
             start_thread(pgo_writer, nullptr, 1 << 20);
 #endif
             start_thread(game_thread, nullptr, 256ull << 20);  // the guest main thread; deep host recursion
+            g_game_running.store(true);
         }
         if (started) sleep_ns(2'000'000);
         // The phone's keyboard while one of the settings screen's text fields is being edited (TextInput.java). It is

@@ -44,6 +44,11 @@ public class GameDownloadJob extends JobService {
         return true;
     }
 
+    // Android 14+ calls this on every network change while the job runs. The download's own retries already handle
+    // a lost or changed network, so nothing to do: without the override JobService logs a warning each time.
+    @Override
+    public void onNetworkChanged(JobParameters params) {}
+
     @Override
     public boolean onStopJob(JobParameters params) {
         stopped = true;
