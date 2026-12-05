@@ -51,6 +51,10 @@ void screenshot_request(const std::string& stem = std::string());  // nvn_screen
 uint64_t ffx_fg_presents();                        // nvn_temporal.cpp: AMD frame generation's presents, 0 when off
 }  // namespace nx::nvn
 
+namespace nx {
+bool glyph_pick_changed();  // glyphs.cpp: the pad in hand wants other button icons than the game was given
+}
+
 namespace nx::ui {
 
 namespace {
@@ -562,6 +566,14 @@ void rotate_draw_data(ImDrawData* dd, int r, float uw, float uh) {
 }  // namespace
 
 void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D extent) {
+    {  // a pad that connected after the game opened its button-icon archive (#734): tell the player, once, twice a second
+        static int64_t last_ns = 0;
+        const int64_t t = now_ns();
+        if (t - last_ns > 500'000'000) {
+            last_ns = t;
+            if (nx::glyph_pick_changed()) ui_notice(tr("controls.glyphs.changed"), 6.0f);
+        }
+    }
     static bool open_checked = false;  // NX_UI_OPEN read here too: Android sets config.txt's variables after static init
     if (!open_checked) open_checked = true, g_visible = g_visible || std::getenv("NX_UI_OPEN") != nullptr;
     const int quarter = g_quarter.load();
