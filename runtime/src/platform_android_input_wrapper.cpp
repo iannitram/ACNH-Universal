@@ -41,6 +41,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "controller_kind.h"
 #include "kernel.h"
 #include "platform.h"
 
@@ -166,8 +167,10 @@ int32_t on_input(android_app*, AInputEvent* e) {
         if (xbox_layout() != layout_was) layout_was = !layout_was, g_pad_buttons.buttons &= ~(kA | kB);
         uint64_t b = key_to_button(AKeyEvent_getKeyCode(e));
         if (!b) return 0;
-        g_gamepad = true;
-        rumble_device(AInputEvent_getDeviceId(e));
+        if (!nx::plat::is_touch_only_source(src)) {  // a touchscreen's keys are not a controller
+            g_gamepad = true;
+            rumble_device(AInputEvent_getDeviceId(e));
+        }
         if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN)
             g_pad_buttons.buttons |= b;
         else if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_UP)
