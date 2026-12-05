@@ -15,6 +15,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.View;
@@ -176,7 +177,29 @@ public class Home extends Activity {
     // The notification permission first (the download's progress shows there), then the sign-in or the download.
     private void download() {
         if (GameDownload.running) {
-            if (DropboxAuth.signedIn(this)) return;
+            if (DropboxAuth.signedIn(this)) {
+                if (SystemClock.elapsedRealtime() - GameDownload.progressAt <= 60_000) {
+                    say(t("The download is running.", "O download está em andamento."), false);
+                    return;
+                }
+                // A download that has not moved a byte for a minute is stuck: end it and start a fresh worker.
+                // A live worker relaunches itself for the same service or job; with none, a fresh start.
+                if (!GameDownload.restartWorker()) try {
+                    GameDownload.start(this);
+                } catch (Exception e) {
+                    GameDownload.running = false;
+                    say(t("The download could not start: ", "O download não começou: ")
+                            + e.getMessage(), true);
+                    return;
+                }
+                GameDownload.status = t("Restarting the download", "Reiniciando o download");
+                GameDownload.progressAt = SystemClock.elapsedRealtime();
+                GameDownload.running = true;
+                say(t("The download had stopped moving: it starts again now.",
+                        "O download tinha parado: ele recomeça agora."), false);
+                tick();
+                return;
+            }
             // Still waiting on a sign-in the browser left: start a new one (it supersedes the old), same download.
             try {
                 String url = DropboxAuth.start(this);
@@ -205,6 +228,7 @@ public class Home extends Activity {
         // the sign-in, and keeps the app awake for the browser's return to DropboxAuth's server.
         GameDownload.error = null;
         GameDownload.status = t("Starting the download", "Começando o download");
+        GameDownload.progressAt = SystemClock.elapsedRealtime();
         GameDownload.running = true;
         try {
             GameDownload.start(this);
