@@ -141,8 +141,69 @@ static GAMEPADS: Mutex<Gamepads> = Mutex::new(Gamepads {
     next_scan: 0,
 });
 
-/// Player 1's pad for rumble, set on the main thread and read by the queued work.
+/// Player 1's pad for rumble, set on the main thread and read when it applies a rumble.
 static GAMEPAD: AtomicUsize = AtomicUsize::new(0);
+
+/// One rumble: strengths already rounded to SDL's 16 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rumble {
+    low: u16,
+    high: u16,
+    duration_ms: u32,
+}
+
+impl Rumble {
+    fn is_stop(self) -> bool {
+        self.low == 0 && self.high == 0
+    }
+}
+
+/// The latest rumble, never a queue: a writer replaces `pending` and the main thread takes it at
+/// most once per turn. A slow pad driver therefore cannot build a backlog.
+struct RumbleMailbox {
+    pending: Option<Rumble>,
+    applied: Option<Rumble>,
+    applied_ns: u64,
+}
+
+impl RumbleMailbox {
+    const fn new() -> Self {
+        Self {
+            pending: None,
+            applied: None,
+            applied_ns: 0,
+        }
+    }
+
+    /// Writer (game/IPC thread): replace the pending value without waiting on the pad.
+    fn offer(&mut self, rumble: Rumble) {
+        self.pending = Some(rumble);
+    }
+
+    /// Main thread: the value to apply this turn, if any. An unchanged value is skipped until most
+    /// of its duration has run out, and a stop applies as soon as it differs.
+    fn take(&mut self, now_ns: u64) -> Option<Rumble> {
+        let rumble = self.pending.take()?;
+        if Some(rumble) == self.applied && !refresh_due(rumble, self.applied_ns, now_ns) {
+            return None;
+        }
+        self.applied = Some(rumble);
+        self.applied_ns = now_ns;
+        Some(rumble)
+    }
+}
+
+/// True once half of `rumble`'s duration has passed since it was applied. A stop has no duration
+/// and never needs refreshing.
+fn refresh_due(rumble: Rumble, applied_ns: u64, now_ns: u64) -> bool {
+    if rumble.is_stop() {
+        return false;
+    }
+    let refresh_ns = u64::from(rumble.duration_ms) * 500_000;
+    now_ns >= applied_ns.saturating_add(refresh_ns)
+}
+
+static RUMBLE: Mutex<RumbleMailbox> = Mutex::new(RumbleMailbox::new());
 
 fn pad_ptr(addr: usize) -> *mut SdlGamepad {
     addr as *mut SdlGamepad
@@ -800,19 +861,28 @@ pub extern "C" fn acnh_platform_controller_kind(out: *mut c_char, cap: usize) ->
     crate::platform::copy_str_to_buf(&controller_kind_string(), out, cap)
 }
 
-/// Rounds the 0..1 strengths to SDL's 16 bits and queues the rumble on player 1's pad to the main
-/// thread.
+/// Rounds the 0..1 strengths to SDL's 16 bits and leaves the latest value for the main thread. This
+/// never touches the pad driver, so the game's IPC thread cannot stall here.
 #[no_mangle]
 pub extern "C" fn acnh_platform_rumble(low_freq: f32, high_freq: f32, duration_ms: u32) {
-    let low = input::rumble_value(low_freq);
-    let high = input::rumble_value(high_freq);
-    super::post(Box::new(move || {
-        let pad = pad_ptr(GAMEPAD.load(Ordering::Relaxed));
-        if !pad.is_null() {
-            // SAFETY: the gamepad is the main thread's, which runs this queued work.
-            unsafe { SDL_RumbleGamepad(pad, low, high, duration_ms) };
-        }
-    }));
+    RUMBLE.lock_or_recover().offer(Rumble {
+        low: input::rumble_value(low_freq),
+        high: input::rumble_value(high_freq),
+        duration_ms,
+    });
+}
+
+/// Applies the newest rumble, at most once per turn of the main loop (called from `event_loop`).
+pub(super) fn apply_rumble() {
+    let now_ns = crate::input::host_monotonic_ns();
+    let Some(rumble) = RUMBLE.lock_or_recover().take(now_ns) else {
+        return;
+    };
+    let pad = pad_ptr(GAMEPAD.load(Ordering::Relaxed));
+    if !pad.is_null() {
+        // SAFETY: the gamepad is the main thread's, and this runs on the main thread.
+        unsafe { SDL_RumbleGamepad(pad, rumble.low, rumble.high, rumble.duration_ms) };
+    }
 }
 
 /// Player 1's sample, merged into the caller's pad, then the input script.
@@ -848,4 +918,57 @@ pub unsafe extern "C" fn acnh_platform_read_player_pad(index: i32, p: *mut AcnhP
     // SAFETY: `p` is valid per the caller contract.
     unsafe { *p = snapshot.players[index as usize] };
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rumble, RumbleMailbox};
+
+    fn rumble(low: u16, high: u16) -> Rumble {
+        Rumble {
+            low,
+            high,
+            duration_ms: 60,
+        }
+    }
+
+    #[test]
+    fn mailbox_coalesces_into_at_most_one_apply_per_turn() {
+        let mut mailbox = RumbleMailbox::new();
+        for i in 0..100 {
+            mailbox.offer(rumble(i, 0));
+        }
+        // One turn applies only the last value; the 99 before it are gone.
+        assert_eq!(mailbox.take(0), Some(rumble(99, 0)));
+        assert_eq!(mailbox.take(0), None);
+    }
+
+    #[test]
+    fn mailbox_stop_gets_through_and_is_not_repeated() {
+        let mut mailbox = RumbleMailbox::new();
+        mailbox.offer(rumble(100, 200));
+        assert_eq!(mailbox.take(0), Some(rumble(100, 200)));
+        let stop = Rumble {
+            low: 0,
+            high: 0,
+            duration_ms: 0,
+        };
+        mailbox.offer(stop);
+        assert_eq!(mailbox.take(1_000), Some(stop));
+        mailbox.offer(stop);
+        assert_eq!(mailbox.take(2_000), None);
+    }
+
+    #[test]
+    fn mailbox_skips_unchanged_but_refreshes_before_expiry() {
+        let mut mailbox = RumbleMailbox::new();
+        mailbox.offer(rumble(100, 200));
+        assert!(mailbox.take(0).is_some());
+        // The same value inside half of the 60 ms duration is not applied again.
+        mailbox.offer(rumble(100, 200));
+        assert_eq!(mailbox.take(29_000_000), None);
+        // Once the refresh deadline passes it is re-applied, so the pad does not go silent.
+        mailbox.offer(rumble(100, 200));
+        assert_eq!(mailbox.take(30_000_000), Some(rumble(100, 200)));
+    }
 }
