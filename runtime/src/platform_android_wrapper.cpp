@@ -63,6 +63,7 @@
 
 #include "controller_kind.h"
 #include "device_class.h"
+#include "frame_rate_policy.h"
 #include "config.h"
 #include "driver_trial.h"
 #include "platform_android.h"
@@ -700,31 +701,42 @@ float scale_for_gpu(const std::string& name) {
     return mali >= 76 ? k900 : 2.0f / 3;
 }
 
-// scale_for_gpu of this phone's GPU (queried once, before the game starts its renderer).
-float default_render_scale() {
-    static float scale = [] {
+// The Vulkan device name of this phone's GPU (queried once, before the game starts its renderer; "" when unreadable).
+const std::string& gpu_device_name() {
+    static const std::string name = [] {
         auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(vulkan_get_instance_proc_addr());
-        if (!gipa) return 2.0f / 3;
+        if (!gipa) return std::string();
         auto create = reinterpret_cast<PFN_vkCreateInstance>(gipa(nullptr, "vkCreateInstance"));
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         ci.pApplicationInfo = &app;
         VkInstance inst = VK_NULL_HANDLE;
-        if (!create || create(&ci, nullptr, &inst) != VK_SUCCESS) return 2.0f / 3;
+        if (!create || create(&ci, nullptr, &inst) != VK_SUCCESS) return std::string();
         auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(gipa(inst, "vkEnumeratePhysicalDevices"));
         auto props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(inst, "vkGetPhysicalDeviceProperties"));
         auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(gipa(inst, "vkDestroyInstance"));
-        uint32_t n = 1;
+        std::string n;
+        uint32_t cnt = 1;
         VkPhysicalDevice pd = VK_NULL_HANDLE;
-        float s = 2.0f / 3;
-        if (enumerate(inst, &n, &pd) >= 0 && n && pd) {
+        if (enumerate(inst, &cnt, &pd) >= 0 && cnt && pd) {
             VkPhysicalDeviceProperties p{};
             props(pd, &p);
-            s = scale_for_gpu(p.deviceName);
-            nx::log("gpu: %s -> default render scale %.2f", p.deviceName, s);
+            n = p.deviceName;
         }
         destroy(inst, nullptr);
+        return n;
+    }();
+    return name;
+}
+
+// scale_for_gpu of this phone's GPU.
+float default_render_scale() {
+    static float scale = [] {
+        const std::string& name = gpu_device_name();
+        if (name.empty()) return 2.0f / 3;
+        const float s = scale_for_gpu(name);
+        nx::log("gpu: %s -> default render scale %.2f", name.c_str(), s);
         return s;
     }();
     return scale;
@@ -1251,6 +1263,9 @@ bool pick_result(uint32_t id, std::string& path) {
 // ---- crash handler and entry ----------------------------------------------------------------------------------
 
 static void game_mode_sync(android_app* app);  // below: Android Game Mode (#681)
+namespace nx::plat {
+const std::string& gpu_device_name();
+}
 static void window_frame_rate(ANativeWindow* w);
 
 namespace {
@@ -1699,6 +1714,13 @@ static void window_frame_rate(ANativeWindow* w) {
     if (!w) return;
     if (!fn) {
         nx::log("android: window frame rate: ANativeWindow_setFrameRate not found");
+        return;
+    }
+    // A peer saw ANativeWindow_setFrameRate crash on a Mali device (#739): skipped there unless video.window_frame_rate = on.
+    const std::string mode = nx::config_get("video.window_frame_rate", "auto");
+    const std::string& gpu = nx::plat::gpu_device_name();
+    if (!nx::plat::should_set_window_frame_rate(mode, gpu)) {
+        nx::log("android: window frame rate: skipped (video.window_frame_rate=%s, gpu %s)", mode.c_str(), gpu.c_str());
         return;
     }
     const float fps = nx::config_get("video.frame_rate", "30") == "60" ? 60.f : 30.f;
