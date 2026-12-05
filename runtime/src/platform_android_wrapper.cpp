@@ -78,6 +78,11 @@ namespace nx {
 void boot();
 }
 
+// Set once the game thread starts (#758). Cleared only just before this process asks for the start screen on its way
+// out (restart_app, open_start_screen): that new Home may begin in this process before _exit, and must not give way
+// to a game that is ending.
+static std::atomic<bool> g_game_running{false};
+
 // Save sync (issue #81; crates/runtime relay_android.rs, the JNI side in relay_android.cpp): the home screen pulls the
 // island before it starts the game; the game pushes it when it quits (synchronously, before the process ends) and
 // when the app goes to the background (on a worker). The activity's destroy uses the bounded terminate export (about
@@ -245,6 +250,7 @@ void restart_app() {
     // word): a push not done in ~3 s stays marked waiting, and the new start right after sends it first.
     nx::log("relay: pushing the island before the restart");
     relay_after_game(true);
+    g_game_running.store(false);  // the Home asked for below starts the launcher, not back into this game (#758)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -269,6 +275,7 @@ void restart_app() {
 void open_start_screen() {
     nx::log("relay: pushing the island before returning to the start screen");
     relay_after_game(true);  // bounded, as the restart (#677)
+    g_game_running.store(false);  // the Home asked for below shows the start screen (#758)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -1631,9 +1638,6 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_Home_nativeLoadGa
     };
     return env->NewStringUTF(nx::plat::load_game(str(folder), str(files)).c_str());
 }
-
-// Set once the game thread starts; never cleared, since leaving the game ends the process (#758).
-static std::atomic<bool> g_game_running{false};
 
 // The home screen asks this before doing anything (#758). With the game already running in this process, a second
 // NativeActivity would take over its window and the picture would stop for good, so the home screen gives way to it.
