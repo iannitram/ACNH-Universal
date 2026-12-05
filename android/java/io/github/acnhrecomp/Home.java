@@ -183,9 +183,8 @@ public class Home extends Activity {
                     return;
                 }
                 // A download that has not moved a byte for a minute is stuck: end it and start a fresh worker.
-                // stopWorker marks the old worker as stopping; a start in that window relaunches one (#367).
-                GameDownload.stopWorker();
-                try {
+                // A live worker relaunches itself for the same service or job; with none, a fresh start.
+                if (!GameDownload.restartWorker()) try {
                     GameDownload.start(this);
                 } catch (Exception e) {
                     GameDownload.running = false;

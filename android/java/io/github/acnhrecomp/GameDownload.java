@@ -193,6 +193,20 @@ public class GameDownload extends Service {
         releaseWake();
     }
 
+    // Ends a stuck run; its worker relaunches for the same sink, which never hears a stop (its stopSelf could end the
+    // service a new start just reached) (#672). False with no live worker, or one already stopped: the caller starts.
+    static boolean restartWorker() {
+        synchronized (GameDownload.class) {
+            if (worker == null || !worker.isAlive() || stopping) return false;
+            worker.interrupt();
+            stopping = true;
+            restart = true;
+            running = true;
+        }
+        Runner.cancelAll();
+        return true;
+    }
+
     private static void releaseWake() {
         try {
             if (sharedWake != null && sharedWake.isHeld()) sharedWake.release();
