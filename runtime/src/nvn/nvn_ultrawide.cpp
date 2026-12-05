@@ -1,3 +1,5 @@
+// projection_project (the tool ring steady under DLSS / FSR): Rafacasari/ACNHRecomp d90a9ad (MIT),
+// https://github.com/Rafacasari/ACNHRecomp/commit/d90a9ad96c752501c484aab062e4cd42dc58eb02 (#741).
 #include "nvn_ultrawide.h"
 #include "nvn_aspect.h"
 
@@ -576,9 +578,31 @@ void projection_update(CPU& c) {
     }
     rewrite(object, it->second, k, false);  // made right after this: no need to mark it
 }
+
+// main+37e572c (3.0.3: +37e573c), sead::Projection::project(this, Vector3f* dst, const Vector3f& view_pos) once dst
+// holds the point on screen (-1..1), before its epilogue (this = x20, dst = x19). The game places 2D things over the
+// world with it (the tool ring around the player); with temporal AA's jitter in the matrix they shook a pixel each
+// frame under DLSS / FSR, which draw them after the upscale. The jitter is taken back out: an offset o makes the
+// matrix's [0][2] / [1][2] 2 * o, which moves a point by -2 * o on screen (w = -z). What the GPU draws with is
+// unchanged. From Rafacasari/ACNHRecomp d90a9ad96c752501c484aab062e4cd42dc58eb02 (MIT), open upstream PR
+// https://github.com/Nycolazs/ProjectDodo/pull/129 (#741).
+void projection_project(CPU& c) {
+    const uint64_t object = c.x[20];
+    std::lock_guard lk(g_cam_lock);
+    const auto it = g_cams.find(object);
+    if (it == g_cams.end() || !is_projection(object)) return;
+    const Camera& cam = it->second;
+    const auto* p = as<sead::PerspectiveProjection>(object);
+    if (bits_of(p->offset[0]) != cam.offset_set[0] || bits_of(p->offset[1]) != cam.offset_set[1]) return;  // not ours
+    float* dst = as<float>(c.x[19]);
+    dst[0] += 2.0f * (p->offset[0] - cam.offset_base[0]);
+    dst[1] += 2.0f * (p->offset[1] - cam.offset_base[1]);
+}
 }  // namespace
 NX_HOOK(0x37e5958, projection_update);
 NX_HOOK(0x37e5968, projection_update);  // 3.0.3 (games/acnh/hooks-3.0.3.txt): the same function 0x10 further
+NX_HOOK(0x37e572c, projection_project);
+NX_HOOK(0x37e573c, projection_project);  // 3.0.3
 
 // ---- UI projection -------------------------------------------------------------------------------------------------
 // sead::OrthoProjection (vtable main+0x4a65688): its doUpdateMatrix (main+37e5b5c, slot 11) makes the matrix from those
