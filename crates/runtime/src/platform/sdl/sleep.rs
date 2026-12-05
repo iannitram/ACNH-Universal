@@ -12,6 +12,9 @@
 //! never turns it back on. The state logic here is plain and tested on every platform; only
 //! [`install`] is macOS code.
 
+// Off the Mac nothing posts the events: only the state type and its tests are built there.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use std::sync::Mutex;
 
 /// What the system told us.
@@ -57,7 +60,6 @@ impl SleepState {
 static STATE: Mutex<SleepState> = Mutex::new(SleepState { asleep: false });
 
 /// Applies `event` to the process's state and does the action.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn handle(event: SleepEvent) {
     let action = STATE
         .lock()
