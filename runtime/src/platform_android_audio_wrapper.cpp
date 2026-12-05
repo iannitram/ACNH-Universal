@@ -7,6 +7,7 @@
 //   <files>/user/...                  saves
 //   <files>/config.txt                optional: resolution=WxH
 #include <aaudio/AAudio.h>
+#ifndef NX_ANDROID_AUDIO_STANDALONE  // the fake-AAudio unit test (tests/android_audio_test.cpp) supplies the rest
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/window.h>
@@ -20,6 +21,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -36,6 +38,7 @@
 #include <thread>
 #include <vector>
 
+#ifndef NX_ANDROID_AUDIO_STANDALONE
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
@@ -46,6 +49,7 @@
 #include "kernel.h"
 #include "platform.h"
 #include "platform_android.h"
+#endif
 
 // Android audio out: AAudio (split from platform_android_wrapper.cpp).
 namespace nx::plat {
@@ -224,7 +228,15 @@ bool audio_open(AudioDone done, int) {
     }
     std::lock_guard lk(g_stream_lock);
     g_stream = open_stream();
-    return g_stream.load() != nullptr;
+    if (!g_stream.load()) {
+        // No output at start (the device refused it, or another app held it): the worker tries again, and
+        // audio_submit asks it again at most once a second. A device is reported all the same, so the game keeps
+        // feeding samples (a refused buffer is paced by its timer) and the stream is used once it opens. Reporting
+        // none would turn sound off for the whole session, even after this retry succeeds (#751).
+        log("audio: no output stream at start: trying again");
+        request_retry(false);
+    }
+    return true;
 }
 
 void audio_shutdown() {
