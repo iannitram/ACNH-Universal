@@ -319,7 +319,7 @@ pub(crate) struct SentVibration {
     pub(crate) sent_ns: u64,
 }
 
-static LAST_SENT: Mutex<SentVibration> = Mutex::new(SentVibration {
+pub(crate) static LAST_SENT: Mutex<SentVibration> = Mutex::new(SentVibration {
     low: 0.0,
     high: 0.0,
     active: false,
