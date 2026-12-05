@@ -61,6 +61,7 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class GameDownload extends Service {
     // Where the game waits, inside save-relay's Dropbox app folder.
@@ -75,6 +76,8 @@ public class GameDownload extends Service {
     // What the home screen draws while it is open (read on its own thread; written here).
     static volatile boolean running;
     static volatile long done, total;
+    // When a current run last added bytes, so Home can tell a working download from one that stopped moving.
+    static volatile long progressAt;
     static volatile String status = "", error;
     static volatile boolean finished;
 
@@ -151,6 +154,7 @@ public class GameDownload extends Service {
         running = true;
         finished = false;
         error = null;
+        progressAt = SystemClock.elapsedRealtime();  // a fresh run counts as moving before its first byte
         if (sharedWake == null) {
             sharedWake = appCtx.getSystemService(PowerManager.class)
                     .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "acnh:download");
@@ -381,8 +385,7 @@ public class GameDownload extends Service {
     }
 
     private void run() throws Exception {
-        final int gen;
-        synchronized (GameDownload.class) { gen = ++generation; }
+        final int gen = generation.incrementAndGet();
         runOf.set(gen);
         awaitSignIn();
         File part = partialDir(ctx), game = gameDir(ctx);
@@ -557,19 +560,22 @@ public class GameDownload extends Service {
 
     // Each run has a generation; a thread of an older run (a fetch still blocked in a read when its run ended)
     // finds its generation out of date and stops without touching the counter, the files or the notification.
-    private static volatile int generation;
+    // One atomic counter for both writers: run() plussed it under GameDownload.class, cancelAll() under Runner.class.
+    // Two plain ++ under different locks could interleave and lose a bump, so a live run's recorded generation no
+    // longer matched the counter; stale() was then true and addDone/update silently dropped its bytes and status.
+    private static final AtomicInteger generation = new AtomicInteger();
     private static final ThreadLocal<Integer> runOf = new ThreadLocal<>();
     private static final Set<HttpURLConnection> open = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
 
     private static boolean stale() {
         Integer g = runOf.get();
-        return g != null && g != generation;
+        return g != null && g != generation.get();
     }
 
     // Ends every fetch of the current run at once: a blocked read in HttpURLConnection ignores interrupts but
     // throws when its connection is closed.
-    static synchronized void cancelAll() {
-        generation++;
+    static void cancelAll() {
+        generation.incrementAndGet();
         for (HttpURLConnection c : open) {
             try { c.disconnect(); } catch (Exception ignored) {}
         }
@@ -577,7 +583,9 @@ public class GameDownload extends Service {
     }
 
     private static synchronized void addDone(long n) {
-        if (!stale()) done += n;
+        if (stale()) return;
+        done += n;
+        if (n > 0) progressAt = SystemClock.elapsedRealtime();
     }
 
     // One file: fetched (resumed), checked against its hash, recorded as verified.
