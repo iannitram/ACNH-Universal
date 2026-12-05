@@ -1350,7 +1350,7 @@ std::vector<nx::plat::GamepadInfo> gamepads_connected(android_app* app) {
             if (!d) continue;
             const jint src = env->CallIntMethod(d, src_m);
             const bool virt = env->CallBooleanMethod(d, virt_m);
-            if (!virt && ((src & 0x401) == 0x401 || (src & 0x1000010) == 0x1000010)) {  // SOURCE_GAMEPAD / _JOYSTICK
+            if (nx::plat::is_physical_pad(src, virt)) {  // SOURCE_GAMEPAD / _JOYSTICK, by the whole mask
                 nx::plat::GamepadInfo pad{v[k], env->CallIntMethod(d, vendor_m), env->CallIntMethod(d, product_m), {}};
                 if (auto name = static_cast<jstring>(env->CallObjectMethod(d, name_m))) {
                     if (const char* c = env->GetStringUTFChars(name, nullptr)) {
