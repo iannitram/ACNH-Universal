@@ -444,7 +444,7 @@ final class Relay {
         try {
             String url = DropboxAuth.start(a);
             gen = DropboxAuth.current();
-            a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            DropboxAuth.openSignIn(a, url);
         } catch (Exception e) {
             return e.getMessage() == null ? e.toString() : e.getMessage();
         }
