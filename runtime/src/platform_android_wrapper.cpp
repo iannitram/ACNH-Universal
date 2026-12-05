@@ -1263,9 +1263,6 @@ bool pick_result(uint32_t id, std::string& path) {
 // ---- crash handler and entry ----------------------------------------------------------------------------------
 
 static void game_mode_sync(android_app* app);  // below: Android Game Mode (#681)
-namespace nx::plat {
-const std::string& gpu_device_name();
-}
 static void window_frame_rate(ANativeWindow* w);
 
 namespace {
@@ -1716,11 +1713,10 @@ static void window_frame_rate(ANativeWindow* w) {
         nx::log("android: window frame rate: ANativeWindow_setFrameRate not found");
         return;
     }
-    // A peer saw ANativeWindow_setFrameRate crash on a Mali device (#739): skipped there unless video.window_frame_rate = on.
+    // Set on every GPU by default; video.window_frame_rate = off skips it (policy: frame_rate_policy.h).
     const std::string mode = nx::config_get("video.window_frame_rate", "auto");
-    const std::string& gpu = nx::plat::gpu_device_name();
-    if (!nx::plat::should_set_window_frame_rate(mode, gpu)) {
-        nx::log("android: window frame rate: skipped (video.window_frame_rate=%s, gpu %s)", mode.c_str(), gpu.c_str());
+    if (!nx::plat::should_set_window_frame_rate(mode)) {
+        nx::log("android: window frame rate: skipped (video.window_frame_rate=%s)", mode.c_str());
         return;
     }
     const float fps = nx::config_get("video.frame_rate", "30") == "60" ? 60.f : 30.f;
