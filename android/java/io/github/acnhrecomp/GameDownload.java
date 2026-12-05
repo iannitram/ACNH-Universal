@@ -335,9 +335,11 @@ public class GameDownload extends Service {
             String failed = DropboxAuth.failure();
             if (failed != null) throw new Fatal("Dropbox sign-in: " + failed);
             if (SystemClock.elapsedRealtime() > until) throw new Fatal("The Dropbox sign-in did not finish. Try again.");
+            progressAt = SystemClock.elapsedRealtime();
             update("Waiting for the Dropbox sign-in in the browser");
             Thread.sleep(500);
         }
+        progressAt = SystemClock.elapsedRealtime();
     }
 
     // The game's file list (acnh_core::appgame::Manifest, written by acnh-universal manifest).
@@ -560,9 +562,8 @@ public class GameDownload extends Service {
 
     // Each run has a generation; a thread of an older run (a fetch still blocked in a read when its run ended)
     // finds its generation out of date and stops without touching the counter, the files or the notification.
-    // One atomic counter for both writers: run() plussed it under GameDownload.class, cancelAll() under Runner.class.
-    // Two plain ++ under different locks could interleave and lose a bump, so a live run's recorded generation no
-    // longer matched the counter; stale() was then true and addDone/update silently dropped its bytes and status.
+    // One atomic counter for both writers: run() plussed it under GameDownload.class, cancelAll() under Runner.class,
+    // so two plain ++ under different locks could interleave and lose a bump.
     private static final AtomicInteger generation = new AtomicInteger();
     private static final ThreadLocal<Integer> runOf = new ThreadLocal<>();
     private static final Set<HttpURLConnection> open = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
@@ -672,6 +673,7 @@ public class GameDownload extends Service {
                             && !anyCellular(cm))
                         return;
                 }
+            progressAt = SystemClock.elapsedRealtime();
             update(n == null ? "Waiting for the network" : "Waiting for Wi-Fi (the download never uses mobile data)");
             Thread.sleep(5000);
         }
@@ -770,6 +772,7 @@ public class GameDownload extends Service {
             int n;
             while ((n = in.read(buf)) > 0) {
                 md.update(buf, 0, n);
+                progressAt = SystemClock.elapsedRealtime();
                 if (Thread.interrupted()) throw new InterruptedException();
             }
         }

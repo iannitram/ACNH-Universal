@@ -194,6 +194,7 @@ public class Home extends Activity {
                     return;
                 }
                 GameDownload.status = t("Restarting the download", "Reiniciando o download");
+                GameDownload.progressAt = SystemClock.elapsedRealtime();
                 GameDownload.running = true;
                 say(t("The download had stopped moving: it starts again now.",
                         "O download tinha parado: ele recomeça agora."), false);
@@ -228,6 +229,7 @@ public class Home extends Activity {
         // the sign-in, and keeps the app awake for the browser's return to DropboxAuth's server.
         GameDownload.error = null;
         GameDownload.status = t("Starting the download", "Começando o download");
+        GameDownload.progressAt = SystemClock.elapsedRealtime();
         GameDownload.running = true;
         try {
             GameDownload.start(this);
