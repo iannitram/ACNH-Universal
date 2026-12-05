@@ -144,7 +144,8 @@ void zero(CPU& c) { c.x[0] = 0; }
 void CreateAudioRendererManagerByHipc(CPU& c) {
     static uint64_t dfc = find_symbol("_ZN2nn5audio31CreateAudioRendererManagerByDfcEv");
     if (!dfc) fatal("CreateAudioRendererManagerByDfc not found");
-    log("audio: AudioRenderer manager in process (DFC) instead of audren:u");
+    static std::once_flag logged;
+    std::call_once(logged, [] { log("audio: AudioRenderer manager in process (DFC) instead of audren:u"); });
     call(c, dfc);
 }
 
@@ -292,6 +293,7 @@ void ApplyI3dl2ReverbEffect(CPU& c) {
 NX_HLE("_ZN2nn5audio39AcquireAudioDeviceNotificationForOutputEPNS_2os11SystemEventE", AcquireAudioDeviceNotificationForOutput);
 NX_HLE("_ZN2nn5audio25ListAudioOutputDeviceNameEPNS0_15AudioDeviceNameEi", ListAudioOutputDeviceName);
 NX_HLE("_ZN2nn5audio30GetActiveAudioOutputDeviceNameEPNS0_15AudioDeviceNameE", GetActiveAudioOutputDeviceName);
+NX_HLE("_ZN2nn5audio24GetActiveAudioDeviceNameEPNS0_15AudioDeviceNameE", GetActiveAudioOutputDeviceName);
 NX_HLE("_ZN2nn5audio26SetAudioDeviceOutputVolumeEPKNS0_15AudioDeviceNameEf", zero);
 NX_HLE("_ZN2nn5audio41GetActiveAudioDeviceChannelCountForOutputEv", two);
 NX_HLE("_ZN2nn5audio27InitializeAudioOutParameterEPNS0_17AudioOutParameterE", InitializeAudioOutParameter);
