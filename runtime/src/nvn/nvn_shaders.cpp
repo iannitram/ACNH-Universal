@@ -6,6 +6,9 @@
 // "<stage>_t_cb<k>_<word hex>" (handle in c[k]), images "<stage>_i_..." likewise with a format suffix. The one thing
 // neither the names nor the numbers carry is the c[0] offset a storage buffer's address was loaded from; that comes
 // from the harness's results.tsv (apply_harness).
+//
+// SPIR-V freed after load (shader_for): Rafacasari/ACNHRecomp ae3953b (MIT),
+// https://github.com/Rafacasari/ACNHRecomp/commit/ae3953b352a8957e52af3a91c4a50f4f4aa2c6a1 (#742).
 #include "nvn_shaders.h"
 
 #include <algorithm>
@@ -401,8 +404,9 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
     info->masks_known = true;
     if (std::lock_guard lk(g_hdr_lock); g_hdr_replaced.count(hash)) info->hdr_replacement = true;
     // Only pipeline builds read the words again (shader_spirv): they are dropped here and read back from the .spv,
-    // which keeps ~90 MB of SPIR-V for ~2,300 shaders out of RAM.
-    info->spirv = {};
+    // which keeps ~90 MB of SPIR-V for ~2,300 shaders out of RAM. Not `= {}`: that empties the list but keeps its
+    // capacity, so nothing was freed (Rafacasari/ACNHRecomp ae3953b, MIT, #742).
+    info->spirv = std::vector<uint32_t>();
     slot = std::move(info);
     return slot.get();
 }
