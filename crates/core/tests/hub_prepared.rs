@@ -890,3 +890,347 @@ fn prepared_index_is_written_after_pull_and_never_served_by_hub() {
         b"do not serve"
     );
 }
+
+fn pull_pair(
+    server: &AppDirs,
+    client: &AppDirs,
+    source: &Path,
+) -> (acnh_core::Result<()>, acnh_core::Result<PathBuf>) {
+    std::thread::scope(|s| {
+        let (mut a, mut b) = MemoryTransport::pair();
+        let worker =
+            s.spawn(move || hub::serve_prepared(&mut a, server, "client", Os::Linux, source));
+        let client_res =
+            hub::pull_prepared_desktop(&mut b, client, "hub", Os::Linux, u64::MAX, &|| false);
+        let server_res = worker.join().unwrap();
+        (server_res, client_res)
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_serves_valid_aoc_symlink_as_real_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc/1000/Sub")).unwrap();
+    fs::write(game.join("aoc/1000/data"), b"dlc data").unwrap();
+    fs::write(game.join("aoc/1000/Sub/extra"), b"dlc extra").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc/1000"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    server_res.unwrap();
+    let dest = client_res.unwrap();
+    assert!(!fs::symlink_metadata(dest.join("aoc/1000"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read(dest.join("aoc/1000/data")).unwrap(), b"dlc data");
+    assert_eq!(
+        fs::read(dest.join("aoc/1000/Sub/extra")).unwrap(),
+        b"dlc extra"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_aoc_symlink_outside_game_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(game.join("aoc")).unwrap();
+    fs::create_dir_all(outside.join("aoc/1000")).unwrap();
+    fs::write(outside.join("aoc/1000/data"), b"nope").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(outside.join("aoc/1000"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_symlink_inside_followed_aoc_dir() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    let elsewhere = temp.path().join("elsewhere");
+    fs::create_dir_all(game.join("aoc/1000")).unwrap();
+    fs::write(&elsewhere, b"secret").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, game.join("aoc/1000/x")).unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc/1000"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_aoc_symlink_without_game_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc/1000")).unwrap();
+    fs::write(game.join("aoc/1000/data"), b"dlc data").unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc/1000"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_aoc_file_symlink() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc")).unwrap();
+    fs::write(game.join("aoc/1000.bin"), b"dlc file").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc/1000.bin"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_aoc_symlink_to_aoc_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc/1000")).unwrap();
+    fs::write(game.join("aoc/1000/data"), b"dlc data").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_serves_aoc_link_when_game_aoc_is_itself_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    // The game folder's aoc is a link to a folder elsewhere; build links into the real one.
+    let game = temp.path().join("game");
+    let dlc_store = temp.path().join("dlc-store");
+    fs::create_dir_all(dlc_store.join("1000")).unwrap();
+    fs::write(dlc_store.join("1000/data"), b"dlc data").unwrap();
+    fs::create_dir_all(&game).unwrap();
+    std::os::unix::fs::symlink(&dlc_store, game.join("aoc")).unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    std::os::unix::fs::symlink(game.join("aoc/1000"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    server_res.unwrap();
+    let dest = client_res.unwrap();
+    assert_eq!(fs::read(dest.join("aoc/1000/data")).unwrap(), b"dlc data");
+}
+
+#[cfg(unix)]
+#[test]
+fn linux_prepared_refuses_aoc_link_that_escapes_through_dotdot() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc/1000")).unwrap();
+    fs::create_dir_all(game.join("exefs")).unwrap();
+    fs::write(game.join("exefs/main"), b"not dlc").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    // Spelled under <game>/aoc, but resolves to <game>/exefs.
+    std::os::unix::fs::symlink(game.join("aoc/1000/../../exefs"), source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn prepared_refusal_reason_reaches_the_client() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    // A set without its required analysis is refused before the manifest.
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    fs::remove_file(source.join("analysis/main.bin")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert_eq!(
+        server_res.unwrap_err().to_string(),
+        "Build hub: prepared data is incomplete"
+    );
+    assert_eq!(
+        client_res.unwrap_err().to_string(),
+        "Build hub: the hub refused the prepared set: prepared data is incomplete"
+    );
+}
+
+// On Windows, `build` links `aoc/<n>` with a directory junction (platform::link_dir).
+#[cfg(windows)]
+#[test]
+fn windows_prepared_serves_valid_aoc_junction_and_refuses_one_outside_the_game() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc/1000/Sub")).unwrap();
+    fs::write(game.join("aoc/1000/data"), b"dlc data").unwrap();
+    fs::write(game.join("aoc/1000/Sub/extra"), b"dlc extra").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    acnh_core::platform::link_dir(&game.join("aoc/1000"), &source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    server_res.unwrap();
+    let dest = client_res.unwrap();
+    assert!(!acnh_core::platform::is_dir_link(&dest.join("aoc/1000")));
+    assert_eq!(fs::read(dest.join("aoc/1000/data")).unwrap(), b"dlc data");
+    assert_eq!(
+        fs::read(dest.join("aoc/1000/Sub/extra")).unwrap(),
+        b"dlc extra"
+    );
+
+    // A junction to a folder outside <game>/aoc is refused, and the client says why.
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(outside.join("1000")).unwrap();
+    fs::write(outside.join("1000/data"), b"nope").unwrap();
+    acnh_core::platform::link_dir(&outside.join("1000"), &source.join("aoc/1000")).unwrap();
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}

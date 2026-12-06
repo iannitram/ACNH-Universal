@@ -213,10 +213,41 @@ fn hash_file(path: &Path) -> Result<(u64, String)> {
     crate::fsutil::size_and_sha256(path)
 }
 
-// Walk only recognized roots, and reject symlinks rather than follow them.
-fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>) -> Result<()> {
-    let dir = root.join(relative);
-    match fs::symlink_metadata(&dir) {
+fn aoc_link_target(root: &Path, link: &Path) -> Option<PathBuf> {
+    if !crate::platform::is_dir_link(link) {
+        return None;
+    }
+    let source_file = root.join("game_source.txt");
+    let meta = fs::symlink_metadata(&source_file).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let text = fs::read_to_string(&source_file).ok()?;
+    let game_raw = text.lines().next()?.trim();
+    if game_raw.is_empty() {
+        return None;
+    }
+    // Canonicalize `<game>/aoc` itself, so a game folder whose `aoc` is a link (or spelled
+    // differently) still matches the canonical link target.
+    let aoc_root = fs::canonicalize(Path::new(game_raw).join("aoc")).ok()?;
+    let target = fs::canonicalize(link).ok()?;
+    if target.is_dir() && target.starts_with(&aoc_root) && target != aoc_root {
+        Some(target)
+    } else {
+        None
+    }
+}
+
+// Walk only recognized roots, and reject symlinks rather than follow them
+// (except vetted `aoc/<name>` directory links into `game_source.txt`).
+fn collect(
+    root: &Path,
+    dir: &Path,
+    relative: &str,
+    layout: &Layout,
+    items: &mut Vec<(Entry, PathBuf)>,
+) -> Result<()> {
+    match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
         Ok(m) if !m.is_dir() || m.file_type().is_symlink() => {
@@ -234,41 +265,111 @@ fn collect(root: &Path, relative: &str, layout: &Layout, files: &mut Vec<Entry>)
             continue;
         }
         let path = format!("{relative}/{name}");
+        let disk_path = entry.path();
         let kind = entry.file_type()?;
-        if kind.is_symlink() {
+        if kind.is_symlink() || crate::platform::is_dir_link(&disk_path) {
+            if relative == "aoc" {
+                if let Some(target) = aoc_link_target(root, &disk_path) {
+                    collect(root, &target, &path, layout, items)?;
+                    continue;
+                }
+            }
             return Err(hub_error("prepared path is a symlink"));
         }
         if kind.is_dir() {
-            collect(root, &path, layout, files)?;
+            collect(root, &disk_path, &path, layout, items)?;
         } else if kind.is_file() && allowed(&path, layout) {
-            let (size, hash) = hash_file(&file_path(root, &path, false)?)?;
-            files.push(Entry { path, size, hash });
+            let (size, hash) = hash_file(&disk_path)?;
+            items.push((Entry { path, size, hash }, disk_path));
         }
     }
     Ok(())
 }
 
-fn make_manifest(root: &Path, layout: &Layout) -> Result<Manifest> {
+fn make_manifest(root: &Path, layout: &Layout) -> Result<(Manifest, Vec<PathBuf>)> {
     require_dir(root)?;
-    let mut files = Vec::new();
+    let mut items = Vec::new();
     for &name in layout.root_files {
-        let (size, hash) = hash_file(&file_path(root, name, false)?)?;
-        files.push(Entry {
-            path: name.into(),
-            size,
-            hash,
-        });
+        let disk_path = file_path(root, name, false)?;
+        let (size, hash) = hash_file(&disk_path)?;
+        items.push((
+            Entry {
+                path: name.into(),
+                size,
+                hash,
+            },
+            disk_path,
+        ));
     }
     for dir in ["analysis", "aoc", "fonts", "mods"] {
-        collect(root, dir, layout, &mut files)?;
+        collect(root, &root.join(dir), dir, layout, &mut items)?;
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    items.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+    let (files, paths): (Vec<Entry>, Vec<PathBuf>) = items.into_iter().unzip();
     let result = Manifest {
         target: layout.name.into(),
         files,
     };
     validate(&result, layout)?;
-    Ok(result)
+    Ok((result, paths))
+}
+
+/// What a hub sends in place of the manifest when it can't serve the set, so the client can
+/// say why. Older clients read it as an invalid manifest and still fail cleanly.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Refusal {
+    refused: String,
+}
+
+const MAX_REASON: usize = 120;
+
+// Tell the client why the set was refused. Only the hub's own fixed messages go on the wire;
+// any other error (I/O, with whatever it names) becomes a plain line.
+fn send_refusal(t: &mut dyn Transport, channel: &mut Channel, error: &Error) {
+    let refused = match error {
+        Error::Hub(message) => message.clone(),
+        _ => "a build file is unavailable".into(),
+    };
+    if let Ok(text) = serde_json::to_vec(&Refusal { refused }) {
+        let _ = channel.send(t, b"prepared-manifest/v1", text);
+    }
+}
+
+// The reason a hub gave, cut to one short printable line.
+fn refusal_reason(text: &[u8]) -> Option<String> {
+    let refusal: Refusal = serde_json::from_slice(text).ok()?;
+    let reason: String = refusal
+        .refused
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_REASON)
+        .collect();
+    let reason = reason.trim();
+    (!reason.is_empty()).then(|| reason.to_string())
+}
+
+// Open a file vetted by `make_manifest` and make sure it is still that plain file: not a link,
+// the manifest's size, and (on Unix) the same inode as the one checked before opening.
+fn open_unchanged(path: &Path, size: u64) -> Result<File> {
+    let changed = || hub_error("a build file changed while serving");
+    let before = fs::symlink_metadata(path)?;
+    if !before.is_file() || before.file_type().is_symlink() || before.len() != size {
+        return Err(changed());
+    }
+    let file = File::open(path)?;
+    let after = file.metadata()?;
+    if !after.is_file() || after.len() != size {
+        return Err(changed());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return Err(changed());
+        }
+    }
+    Ok(file)
 }
 
 /// Serve prepared data for `target` (Android, Linux or Windows) to a locally remembered peer
@@ -287,7 +388,13 @@ pub fn serve_prepared(
         let peer = trusted(dirs, device)?;
         let key = pairing_key(&peer)?;
         let mut channel = handshake_for(t, &key, target, true, DATA_WIRE)?;
-        let manifest = make_manifest(root, layout)?;
+        let (manifest, paths) = match make_manifest(root, layout) {
+            Ok(made) => made,
+            Err(error) => {
+                send_refusal(t, &mut channel, &error);
+                return Err(error);
+            }
+        };
         let text = serde_json::to_vec(&manifest)
             .map_err(|_| hub_error("invalid prepared data manifest"))?;
         if text.len() > MAX_MANIFEST {
@@ -301,7 +408,7 @@ pub fn serve_prepared(
             if have.contains(&i) {
                 continue;
             }
-            let mut source = File::open(file_path(root, &entry.path, false)?)?;
+            let mut source = open_unchanged(&paths[i], entry.size)?;
             let mut remaining = entry.size;
             let mut index = 0u64;
             while remaining > 0 {
@@ -627,7 +734,20 @@ fn pull_verified_to_stage(
         Err(Error::Io(_)) => return Err(hub_error("prepared data is not available")),
         Err(error) => return Err(error),
     };
-    let text = channel.receive(t, b"prepared-manifest/v1", MAX_MANIFEST)?;
+    let text = match channel.receive(t, b"prepared-manifest/v1", MAX_MANIFEST) {
+        Ok(text) => text,
+        Err(Error::Io(_)) => {
+            return Err(hub_error(
+                "the hub refused the prepared set; see the hub's log",
+            ))
+        }
+        Err(error) => return Err(error),
+    };
+    if let Some(reason) = refusal_reason(&text) {
+        return Err(Error::Hub(format!(
+            "the hub refused the prepared set: {reason}"
+        )));
+    }
     let manifest: Manifest =
         serde_json::from_slice(&text).map_err(|_| hub_error("invalid prepared data manifest"))?;
     validate(&manifest, layout)?;
@@ -1027,5 +1147,72 @@ mod tests {
         assert!(recover_install(&dest, &backup, &stage, false).unwrap());
         assert_eq!(fs::read(dest.join("new")).unwrap(), b"new tree");
         assert!(!backup.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn make_manifest_refuses_symlinks_outside_aoc() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("prepared");
+        let game = temp.path().join("game");
+        fs::create_dir_all(root.join("analysis")).unwrap();
+        fs::create_dir_all(game.join("analysis")).unwrap();
+        fs::write(root.join("romfs.pak"), b"romfs").unwrap();
+        fs::write(root.join("spirv.pak"), b"spirv").unwrap();
+        fs::write(game.join("analysis/main.bin"), b"main").unwrap();
+        fs::write(
+            root.join("game_source.txt"),
+            format!("{}\n", game.display()),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            game.join("analysis/main.bin"),
+            root.join("analysis/main.bin"),
+        )
+        .unwrap();
+        let err = match make_manifest(&root, &LINUX) {
+            Ok(_) => panic!("expected symlink under analysis/ to be refused"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("prepared path is a symlink"));
+    }
+
+    #[test]
+    fn refusal_reason_is_one_short_printable_line() {
+        let text = serde_json::to_vec(&Refusal {
+            refused: format!("bad\n\x1b[31mset{}", "x".repeat(500)),
+        })
+        .unwrap();
+        let reason = refusal_reason(&text).unwrap();
+        assert!(reason.starts_with("bad[31mset"));
+        assert_eq!(reason.chars().count(), MAX_REASON);
+        assert!(!reason.chars().any(char::is_control));
+        assert_eq!(refusal_reason(br#"{"refused":" \n "}"#), None);
+        // A real manifest is never read as a refusal.
+        let manifest = serde_json::to_vec(&Manifest {
+            target: "linux".into(),
+            files: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(refusal_reason(&manifest), None);
+    }
+
+    #[test]
+    fn open_unchanged_refuses_a_file_that_changed_after_the_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("file");
+        fs::write(&path, b"four").unwrap();
+        assert!(open_unchanged(&path, 4).is_ok());
+        let changed = open_unchanged(&path, 5).unwrap_err().to_string();
+        assert!(changed.contains("a build file changed while serving"));
+        #[cfg(unix)]
+        {
+            let other = temp.path().join("other");
+            fs::write(&other, b"four").unwrap();
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+            let linked = open_unchanged(&path, 4).unwrap_err().to_string();
+            assert!(linked.contains("a build file changed while serving"));
+        }
     }
 }
