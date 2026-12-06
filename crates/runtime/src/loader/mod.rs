@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 #[cfg(target_os = "windows")]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -746,12 +746,25 @@ fn hle_address_or_internal(name: &str, fallback: HleFn) -> u64 {
     let leaf = fn_opt.is_some_and(is_leaf_fn);
     let addr = lay.thunk_base + (table.list.len() as u64) * 16;
     let c_name = CString::new(name).unwrap_or_else(|_| CString::new("?").unwrap());
+    let name_ptr = c_name.as_ptr(); // the CString's buffer: it stays put when the list grows
+    let idx = table.list.len();
     table.list.push(Thunk {
         name: c_name,
         fn_ptr,
         leaf,
     });
     table.by_name.insert(name.to_owned(), addr);
+    publish_thunk(
+        lay.thunk_base,
+        max_thunks,
+        idx,
+        FastThunk {
+            addr,
+            fn_ptr,
+            leaf,
+            name: name_ptr,
+        },
+    );
     addr
 }
 
@@ -1335,6 +1348,39 @@ mod tests {
         let s = unsafe { CStr::from_ptr(desc.as_ptr()) }.to_str().unwrap();
         assert_eq!(n, s.len());
         assert_eq!(s, "hle:test_hle_sym_61");
+    }
+
+    #[test]
+    fn a_thunk_call_takes_the_lock_free_path_and_keeps_its_name() {
+        extern "C-unwind" fn seen_name(c: *mut AcnhCpu) {
+            let name = T_MISSING_NAME.with(|cell| cell.get());
+            // SAFETY: test-only: `c` is the test's own CPU; the name is the thunk table's, kept for the process.
+            unsafe {
+                (*c).x[0] =
+                    u64::from(!name.is_null() && CStr::from_ptr(name) == c"test_hle_sym_683")
+            };
+        }
+        acnh_loader_register_hle(c"test_hle_sym_683".as_ptr(), Some(seen_name));
+        let addr = acnh_loader_hle_address(c"test_hle_sym_683".as_ptr());
+        let thunk = fast_thunk(addr).expect("a made thunk is published");
+        assert_eq!(thunk.addr, addr);
+        assert!(!thunk.leaf);
+        assert!(
+            fast_thunk(addr + 4).is_none(),
+            "the middle of a thunk is not one"
+        );
+        assert!(fast_thunk(0x1000).is_none());
+
+        let mut cpu = AcnhCpu::default();
+        call_internal(&mut cpu, addr);
+        assert_eq!(
+            cpu.x[0], 1,
+            "the thunk ran, with its name set for missing_stub"
+        );
+        assert!(
+            T_MISSING_NAME.with(|cell| cell.get()).is_null(),
+            "the name is put back after the call"
+        );
     }
 
     #[test]

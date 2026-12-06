@@ -433,8 +433,6 @@ jobs:
             echo "AR_aarch64_linux_android=$ARCHIVER"
           } >> "$GITHUB_ENV"
       - run: cargo build --locked --workspace --target aarch64-linux-android
-      - name: Android launcher (android_main, the cdylib the APK loads)
-        run: cargo build --locked -p acnh-app --target aarch64-linux-android --features android-launcher --lib
       - name: Android private-storage checks (#192)
         run: bash tests/android_app_check.sh
 

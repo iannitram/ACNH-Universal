@@ -1,8 +1,8 @@
 # Synthetic modules (no game code, M14) whose jump tables the recompilers must find: prepare/recomp/recomp_test.cpp
-# (C++), tests/jump_tables.py (Python) and crates/recomp/tests/jump_tables.rs (Rust) read them. Upstream 9dd6343 brought
-# the cases; #765 rewrote every module with invented addresses, registers, constants and case bodies (one upstream
-# module had copied part of a published disassembly of the game, and the others shared its instructions), keeping each
-# control-flow shape. Assembled by clang; numbers are hexadecimal, except the repeat counts.
+# (C++) and crates/recomp/tests/jump_tables.rs (Rust) read them. Upstream 9dd6343 brought the cases; #765 rewrote every
+# module with invented addresses, registers, constants and case bodies (one upstream module had copied part of a
+# published disassembly of the game, and the others shared its instructions), keeping each control-flow shape.
+# Assembled by clang; numbers are hexadecimal, except the repeat counts.
 #   symbol <name> <address>      a function's symbol
 #   end <address>                the end of the text, which starts at 1000 (no unwind information: functions end at the
 #                                next entry, or here)

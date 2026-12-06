@@ -2,7 +2,8 @@
 # Android private-storage checks (#192):
 # 1. android/AndroidManifest.xml sets android:allowBackup="false" and android:dataExtractionRules.
 # 2. android/res/xml/data_extraction_rules.xml excludes game/ from both cloud-backup and device-transfer.
-# 3. Home is the only MAIN/LAUNCHER activity and holds the app shortcuts; LauncherActivity (Slint) is not exported (#363).
+# 3. Home is the only MAIN/LAUNCHER activity and holds the app shortcuts (#363); no LauncherActivity (Slint) is declared
+#    and its Java class is gone (#784).
 # 4. Home takes nothing from outside beyond the icon (#364): NativeActivity is not exported, only SignInReturn holds the
 #    acnhrecomp filter, and no install_from extra is read or written. The on-phone Prepare is gone (#721).
 # 5. runtime/src/platform_android_wrapper.cpp (and the Rust platform module) does not reference data_root.txt or /storage/emulated/0/.
@@ -69,8 +70,8 @@ for act in app.findall("activity"):
             launchers.append(name)
     if any(m.get(A + "name") == "android.app.shortcuts" for m in act.findall("meta-data")):
         shortcut_owners.append(name)
-    if name.endswith(".LauncherActivity") and act.get(A + "exported") != "false":
-        sys.exit("AndroidManifest.xml: LauncherActivity (Slint) must not be exported (#363)")
+    if name.endswith(".LauncherActivity"):
+        sys.exit("AndroidManifest.xml: LauncherActivity (the Slint launcher) must not be declared: nothing opens it (#784)")
 home = "io.github.acnhrecomp.Home"
 if launchers != [home]:
     sys.exit(f"AndroidManifest.xml: Home must be the only MAIN/LAUNCHER activity, got {launchers!r} (#363)")
@@ -120,6 +121,12 @@ if '"install_from"' in home:
     sys.exit("install_from must not travel in an intent extra: Home is exported (#364)")
 PY
 
+# The Slint launcher left the Android app in #784: Home is the icon (#363) and nothing could start LauncherActivity.
+if [ -e "$root/android/java/io/github/acnhrecomp/LauncherActivity.java" ]; then
+    printf 'android_app_check: LauncherActivity.java must be gone with the Android Slint launcher (#784)\n' >&2
+    exit 1
+fi
+
 # The on-phone Prepare left the app in #721: no Prepare screen, service or native library remains.
 for gone in Prepare.java PrepareService.java PrepareNative.java; do
     if [ -e "$root/android/java/io/github/acnhrecomp/$gone" ]; then
@@ -157,4 +164,4 @@ if [ "$rc" -eq 0 ]; then
     exit 1
 fi
 
-printf 'android_app_check: private storage manifest, Home as launcher, no outside install_from or sign-in filter on Home, no on-phone Prepare, rules, and platform_android_wrapper.cpp OK\n'
+printf 'android_app_check: private storage manifest, Home as launcher, no LauncherActivity, no outside install_from or sign-in filter on Home, no on-phone Prepare, rules, and platform_android_wrapper.cpp OK\n'

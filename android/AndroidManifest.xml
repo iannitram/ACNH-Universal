@@ -34,15 +34,6 @@
                  android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules">
         <!-- Android Game Mode: performance and battery modes, no OS downscaling or FPS override (#681) -->
         <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config"/>
-        <!-- The Slint launcher (libacnh_app.so, built only when tools/build_android.sh is given the launcher option): not the icon's
-             activity, because on Android it cannot download, prepare or start the game (#363). Home is. Without the
-             library packed, nothing starts this activity. -->
-        <activity android:name="io.github.acnhrecomp.LauncherActivity" android:exported="false" android:launchMode="singleTask"
-                  android:screenOrientation="sensorLandscape" android:resizeableActivity="true"
-                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-                  android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation">
-            <meta-data android:name="android.app.lib_name" android:value="acnh_app"/>
-        </activity>
         <activity android:name="io.github.acnhrecomp.Home" android:exported="true" android:launchMode="singleTask"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode|density|navigation">
