@@ -1,4 +1,4 @@
-//! Analyse pass on hand-written AArch64 with eh_frame data (no game code).
+//! Analyse pass on hand-written AArch64 with eh_frame data (synthetic, no game code: M14).
 
 use acnh_recomp::analyse::{analyse, Function};
 use acnh_recomp::ehframe;
