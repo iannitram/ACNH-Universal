@@ -31,7 +31,8 @@ mod tests {
         image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 120, 200, 255]))
             .save(root.path().join("icon.png"))
             .unwrap();
-        let images = acnh_core::artwork::build(Some(root.path())).unwrap();
+        let images =
+            acnh_core::artwork::build(Some(root.path()), &root.path().join("none.png")).unwrap();
         assert_eq!(images.len(), acnh_core::artwork::ALL.len());
         for (art, bytes) in images {
             let image =

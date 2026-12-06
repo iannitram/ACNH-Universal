@@ -6,6 +6,7 @@ use acnh_core::bundle;
 use acnh_core::hub::{self, HostConfig, HubHost, RequestRecord};
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::recipe::Hub;
+use acnh_core::{artwork, prepare, steam};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -151,6 +152,128 @@ fn publishing_carries_the_desktop_fan_mods_beside_the_player() {
         bundle::from_text(&fs::read_to_string(dir.join("bundle.txt")).unwrap()).unwrap(),
         b
     );
+}
+
+// A 1x1 PNG: the launcher's picture, made up.
+const PICTURE: [u8; 70] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xe0, 0xaa, 0x38, 0xf1,
+    0x1f, 0x00, 0x04, 0x24, 0x02, 0x4a, 0x36, 0x33, 0xa1, 0x38, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+// The mods a desktop build carries (`tools/bundle_mods.sh`'s layout), made up.
+const MODS: [(&str, &[u8]); 3] = [
+    (
+        "mods/bundle.txt",
+        b"synthetic\nptbr/romfs/Pack/test.pack\nspeedfix60/romfs/param.bcsv\n",
+    ),
+    ("mods/ptbr/romfs/Pack/test.pack", b"synthetic translation"),
+    ("mods/speedfix60/romfs/param.bcsv", b"synthetic speedfix"),
+];
+
+// The prepared game a desktop hub serves beside the build (`<prepared>/<target>/`), made up.
+// Returns the folder the hub is given.
+fn prepared_source(folders: &Folders, target: Os) -> PathBuf {
+    let root = folders.path("prepared");
+    let source = root.join(target.key());
+    fs::create_dir_all(source.join("analysis")).unwrap();
+    fs::create_dir_all(source.join("fonts")).unwrap();
+    for (path, data) in [
+        ("analysis/main.bin", "synthetic analysis"),
+        ("romfs.pak", "synthetic romfs"),
+        ("spirv.pak", "synthetic shaders"),
+        ("fonts/shared_0.ttf", "synthetic font"),
+    ] {
+        fs::write(source.join(path), data).unwrap();
+    }
+    root
+}
+
+/// #668: `hub publish` then `hub pull --with-prepared`, as the command line does them. The
+/// build a desktop hub made carries its bundled mods and the launcher's picture, so the pulled
+/// device has `<install>/mods/` (60 fps) and steam-add finds the shortcut's artwork.
+#[test]
+fn a_pulled_desktop_install_has_the_bundled_mods_and_the_launcher_assets() {
+    for target in [Os::Linux, Os::Windows] {
+        let folders = Folders::new();
+        let install = install_folder(&folders, "install", 10, 1);
+        for (path, data) in MODS {
+            fs::create_dir_all(install.join(path).parent().unwrap()).unwrap();
+            fs::write(install.join(path), data).unwrap();
+        }
+        // The local build copies the launcher's assets beside the player.
+        let assets = folders.path("assets");
+        fs::create_dir_all(&assets).unwrap();
+        fs::write(assets.join("acnhrecomp.png"), PICTURE).unwrap();
+        fs::write(assets.join("acnhrecomp.ico"), b"synthetic icon").unwrap();
+        let warnings = prepare::install_launcher_assets(&assets, &install, target).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let builds = folders.path("builds");
+        let published = hub::publish_build(&builds, &install, target, "3.0.2", "abc").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = HubHost::start(
+            folders.dirs("hub"),
+            vec![listener],
+            HostConfig {
+                name: "hub".into(),
+                // The hub that builds this target: Strix Halo for Linux, the desktop for Windows.
+                role: acnh_core::recipe::hub_for(target),
+                builds: builds.clone(),
+                prepared: Some(prepared_source(&folders, target)),
+                pair: true,
+                announce: false,
+                on_request: None,
+            },
+        )
+        .unwrap();
+        let code = wait_for_code(&host);
+        let client = folders.dirs("client");
+        hub::pair_hub(host.address(), &client, "handheld", "hub", &code, target).unwrap();
+        let staged = hub::resume_dir(&client).unwrap();
+        let pulled =
+            hub::pull_hub(host.address(), &client, "handheld", "hub", target, &staged).unwrap();
+        assert_eq!(pulled, published);
+        bundle::install(&pulled, &staged, &client.install()).unwrap();
+        hub::pull_hub_prepared_desktop(
+            host.address(),
+            &client,
+            "handheld",
+            "hub",
+            target,
+            u64::MAX,
+            &|| false,
+        )
+        .unwrap();
+        host.stop();
+
+        let pulled_install = client.install();
+        for (path, data) in MODS {
+            assert_eq!(fs::read(pulled_install.join(path)).unwrap(), data, "{path}");
+        }
+        assert!(pulled_install.join("game/analysis/main.bin").is_file());
+        assert_eq!(
+            fs::read(pulled_install.join("acnhrecomp.png")).unwrap(),
+            PICTURE
+        );
+        assert_eq!(
+            pulled_install.join("acnhrecomp.ico").is_file(),
+            target == Os::Windows
+        );
+
+        // steam-add on the pulled device: its launcher has no assets of its own, so the
+        // artwork is made from the install's picture. Without it there is none.
+        let bare = folders.path("bare-launcher");
+        fs::create_dir_all(&bare).unwrap();
+        let picture = steam::launcher_picture_for(&bare, &pulled_install);
+        assert_eq!(picture, pulled_install.join("acnhrecomp.png"));
+        let images = artwork::build(None, &picture).unwrap();
+        assert_eq!(images.len(), artwork::ALL.len());
+        let nothing = steam::launcher_picture_for(&bare, &folders.path("install-without"));
+        assert!(artwork::build(None, &nothing).is_err());
+    }
 }
 
 #[test]
