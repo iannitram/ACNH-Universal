@@ -154,6 +154,24 @@ if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+include(FetchContent)
+# zstd (BSD): the NookKit message patches unpack and repack the game's Message/*.sarc.zs in memory
+# (runtime/src/nookkit.cpp). Fetched as a release archive on the first configure, static, library only. Here, above
+# the unit tests and the tests-only return() below, so nookkit_synthetic_test (#772) has it too.
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
+set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zstd
+    URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+    URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+    SOURCE_SUBDIR build/cmake
+    EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(zstd)
+
 # Unit tests of runtime pieces that build without the game (docs/nvn/WINDOWS-PLAN.md, "Test plan"): ctest.
 option(NX_TESTS "Build the standalone unit tests" OFF)
 if(NX_TESTS AND NOT ANDROID)
@@ -217,7 +235,12 @@ if(NX_TESTS AND NOT ANDROID)
     target_include_directories(guest_path_test PRIVATE runtime/src)
     add_test(NAME guest_path COMMAND guest_path_test)
     # Not run: upstream's recomplauncher_test reads the launcher's file code, which we ported to Rust and deleted (#496, 34c20dd).
-    # Not built: upstream's nookkit_test needs the game's RomFS and the player configure's zstd (below the return()).
+    # Not built: upstream's nookkit_test needs the game's RomFS. nookkit_synthetic_test runs NookKit's patches on
+    # tiny MSBT, BCSV, BYML and SARC files it makes itself (#772).
+    add_executable(nookkit_synthetic_test tests/nookkit_synthetic_test.cpp runtime/src/nookkit.cpp)
+    target_include_directories(nookkit_synthetic_test PRIVATE runtime/src runtime/include)
+    target_link_libraries(nookkit_synthetic_test PRIVATE libzstd_static)
+    add_test(NAME nookkit_synthetic COMMAND nookkit_synthetic_test)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
@@ -929,22 +952,7 @@ target_link_libraries(${NX_GAME} PRIVATE nx_save_storage)
 target_sources(${NX_GAME} PRIVATE runtime/src/hle_olsc.cpp)  # the Island Backup, kept with the saves (saves/mod.rs)
 
 target_sources(${NX_GAME} PRIVATE runtime/src/save_unlink.cpp)
-include(FetchContent)
-# zstd (BSD): the NookKit message patches unpack and repack the game's Message/*.sarc.zs in memory
-# (runtime/src/nookkit.cpp). Fetched as a release archive on the first configure, static, library only.
-set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
-set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
-set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(zstd
-    URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
-    URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
-    SOURCE_SUBDIR build/cmake
-    EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(zstd)
+# zstd: fetched above the unit tests (nookkit_synthetic_test links it too).
 target_sources(${NX_GAME} PRIVATE runtime/src/nookkit.cpp)
 target_link_libraries(${NX_GAME} PRIVATE libzstd_static)
 if(WIN32)
