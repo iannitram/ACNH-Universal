@@ -181,7 +181,7 @@ if(NX_TESTS AND NOT ANDROID)
     # The Android AAudio output against a fake AAudio (#751); needs pthreads only.
     find_package(Threads REQUIRED)
     add_executable(android_audio_test tests/android_audio_test.cpp)
-    target_include_directories(android_audio_test PRIVATE tests/fake_aaudio)
+    target_include_directories(android_audio_test PRIVATE tests/fake_aaudio runtime/include)
     target_link_libraries(android_audio_test PRIVATE Threads::Threads)
     add_test(NAME android_audio COMMAND android_audio_test)
     add_executable(pad_keys_test tests/pad_keys_test.cpp)
@@ -262,7 +262,7 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(shader_cache_test tests/shader_cache_test.cpp runtime/src/nvn/nvn_shaders.cpp
                    runtime/src/nvn/nvn_spirv_reflect.cpp)
     target_compile_definitions(shader_cache_test PRIVATE NX_SHADERS_STANDALONE)
-    target_include_directories(shader_cache_test PRIVATE runtime/src/nvn)
+    target_include_directories(shader_cache_test PRIVATE runtime/src/nvn runtime/include)
     if(EXISTS "${CMAKE_SOURCE_DIR}/private/wonder/spirv")  # the game's own shaders: never in the repository
         add_test(NAME shader_cache COMMAND shader_cache_test "${CMAKE_SOURCE_DIR}/private/wonder")
     endif()
