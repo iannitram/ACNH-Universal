@@ -7,8 +7,18 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The fixed loopback port registered with save-relay's OAuth clients.
+/// The fixed loopback port registered with save-relay's OAuth clients: the first choice.
 pub const PORT: u16 = 53710;
+
+/// The backup loopback port, tried when [`PORT`] is busy (#818). It is below every desktop's
+/// dynamic port range (Windows and macOS 49152-65535, Linux 32768-60999), so the system never
+/// hands it to another program, and outside the Hyper-V/WinNAT reserved ranges. Dropbox accepts
+/// it only once the app registration lists `http://127.0.0.1:28710/`; Google's desktop client
+/// takes any loopback port.
+pub const BACKUP_PORT: u16 = 28710;
+
+/// The ports [`Loopback::bind`] tries, in order.
+pub const PORTS: [u16; 2] = [PORT, BACKUP_PORT];
 
 /// How long a desktop browser sign-in waits for the redirect before timing out.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(300);
@@ -33,8 +43,8 @@ pub struct Reply<'a> {
 /// Why waiting for the OAuth loopback redirect did not succeed.
 #[derive(Debug)]
 pub enum LoopbackError {
-    /// Another program is already listening on the loopback port.
-    PortInUse(u16),
+    /// Another program is already listening on every loopback port tried (in the order tried).
+    PortInUse(Vec<u16>),
     /// The caller's cancel check returned true.
     Cancelled,
     /// No valid redirect arrived before the deadline.
@@ -46,12 +56,17 @@ pub enum LoopbackError {
 impl fmt::Display for LoopbackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PortInUse(port) => {
-                write!(
+            Self::PortInUse(ports) => match ports.as_slice() {
+                [port] => write!(
                     f,
                     "port {port} is in use: close what holds it and try again"
-                )
-            }
+                ),
+                _ => write!(
+                    f,
+                    "ports {} are in use: close what holds them and try again",
+                    join_ports(ports)
+                ),
+            },
             Self::Cancelled => f.write_str(super::CANCELLED),
             Self::TimedOut => f.write_str("the sign-in did not finish in time"),
             Self::Io(err) => err.fmt(f),
@@ -78,6 +93,15 @@ impl From<LoopbackError> for Error {
     }
 }
 
+/// `[53710, 28710]` as `53710 and 28710` (`a, b and c` for more), as the faces name busy ports.
+pub fn join_ports(ports: &[u16]) -> String {
+    let words: Vec<String> = ports.iter().map(u16::to_string).collect();
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
 /// A bound loopback listener waiting for the browser's OAuth redirect on `127.0.0.1`.
 pub struct Loopback {
     listener: TcpListener,
@@ -85,16 +109,30 @@ pub struct Loopback {
 }
 
 impl Loopback {
-    /// Bind the fixed OAuth loopback port (`53710`) on `127.0.0.1`.
+    /// Bind the OAuth loopback port on `127.0.0.1`: [`PORT`] (`53710`), or [`BACKUP_PORT`]
+    /// (`28710`) when it is busy. When both are, the error names both.
     pub fn bind() -> Result<Self, LoopbackError> {
-        Self::bind_port(PORT)
+        Self::bind_first(&PORTS)
+    }
+
+    /// Bind the first of `ports` that is free, in order. When none is, the error is
+    /// [`LoopbackError::PortInUse`] naming every one. Faces pass [`PORTS`] (through
+    /// [`Loopback::bind`]); tests pass ports they hold themselves.
+    pub fn bind_first(ports: &[u16]) -> Result<Self, LoopbackError> {
+        for &port in ports {
+            match Self::bind_port(port) {
+                Err(LoopbackError::PortInUse(_)) => continue,
+                other => return other,
+            }
+        }
+        Err(LoopbackError::PortInUse(ports.to_vec()))
     }
 
     pub(crate) fn bind_port(port: u16) -> Result<Self, LoopbackError> {
         // Any bind failure is reported as a busy port, as both faces did before: Windows answers
         // a port held exclusively by another program with "access denied", not "in use".
-        let listener =
-            TcpListener::bind(("127.0.0.1", port)).map_err(|_| LoopbackError::PortInUse(port))?;
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .map_err(|_| LoopbackError::PortInUse(vec![port]))?;
         listener.set_nonblocking(true).map_err(LoopbackError::Io)?;
         let bound_port = listener.local_addr().map_err(LoopbackError::Io)?.port();
         Ok(Self {
@@ -106,6 +144,18 @@ impl Loopback {
     /// The port this listener is bound to.
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The redirect URI the sign-in must name for this listener: `http://127.0.0.1:<port>/`
+    /// with the port actually bound.
+    pub fn redirect_uri(&self) -> String {
+        redirect_uri(self.port)
+    }
+
+    /// The full redirect URL for a request target returned by [`Loopback::wait`], on the port
+    /// actually bound.
+    pub fn redirect_url(&self, target: &str) -> String {
+        format!("http://127.0.0.1:{}{target}", self.port)
     }
 
     /// Wait up to `timeout` for a redirect to `/` carrying `code=` or `error=`, polling
@@ -267,9 +317,9 @@ fn head_complete(data: &[u8]) -> bool {
     head_end(data).is_some()
 }
 
-/// Build the full loopback redirect URL for a request target returned by [`Loopback::wait`].
-pub fn redirect_url(target: &str) -> String {
-    format!("http://127.0.0.1:{PORT}{target}")
+/// The redirect URI for a loopback listener on `port`: `http://127.0.0.1:<port>/`.
+pub fn redirect_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/")
 }
 
 fn parse_request_target(line: &str) -> Option<&str> {
@@ -315,8 +365,88 @@ mod tests {
     fn busy_port_reports_port_number() {
         let first = Loopback::bind_port(0).unwrap();
         let err = Loopback::bind_port(first.port()).err().unwrap();
-        assert!(matches!(err, LoopbackError::PortInUse(p) if p == first.port()));
+        assert!(matches!(&err, LoopbackError::PortInUse(p) if p == &[first.port()]));
         assert!(err.to_string().contains(&first.port().to_string()));
+    }
+
+    #[test]
+    fn backup_port_is_28710() {
+        assert_eq!(BACKUP_PORT, 28710);
+        assert_eq!(PORTS, [53710, 28710], "53710 stays the first choice");
+    }
+
+    /// Hold `port` for the test, or `None` when something on this machine already has it (the
+    /// test then skips rather than fails).
+    fn hold(port: u16) -> Option<TcpListener> {
+        TcpListener::bind(("127.0.0.1", port)).ok()
+    }
+
+    /// One test at a time holds the real ports, so two of them cannot trip each other.
+    static REAL_PORTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_busy_53710_falls_back_to_28710() {
+        let _lock = REAL_PORTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(_held) = hold(PORT) else {
+            return; // Skipped: something on this machine already has 53710.
+        };
+        let listener = match Loopback::bind() {
+            Ok(listener) => listener,
+            // Skipped: something on this machine already has 28710.
+            Err(LoopbackError::PortInUse(_)) => return,
+            Err(err) => panic!("{err}"),
+        };
+        assert_eq!(listener.port(), BACKUP_PORT);
+        assert_eq!(listener.redirect_uri(), "http://127.0.0.1:28710/");
+        assert_eq!(
+            listener.redirect_url("/?code=abc&state=xyz"),
+            "http://127.0.0.1:28710/?code=abc&state=xyz"
+        );
+    }
+
+    #[test]
+    fn both_real_ports_busy_names_both() {
+        let _lock = REAL_PORTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (Some(_first), Some(_backup)) = (hold(PORT), hold(BACKUP_PORT)) else {
+            return; // Skipped: something on this machine already has one of them.
+        };
+        let err = Loopback::bind().err().expect("both ports are held");
+        assert!(
+            matches!(&err, LoopbackError::PortInUse(p) if p == &[PORT, BACKUP_PORT]),
+            "{err:?}"
+        );
+        let text = err.to_string();
+        assert!(text.contains("53710") && text.contains("28710"), "{text}");
+        assert_eq!(
+            text,
+            "ports 53710 and 28710 are in use: close what holds them and try again"
+        );
+        let core: crate::error::Error = err.into();
+        assert!(core.to_string().contains("53710 and 28710"), "{core}");
+    }
+
+    #[test]
+    fn bind_first_takes_the_next_free_port_and_names_every_busy_one() {
+        let first = Loopback::bind_port(0).unwrap();
+        let second = Loopback::bind_port(0).unwrap();
+        let next = Loopback::bind_first(&[first.port(), 0]).unwrap();
+        assert_ne!(next.port(), first.port());
+        assert_eq!(
+            next.redirect_uri(),
+            format!("http://127.0.0.1:{}/", next.port())
+        );
+        let err = Loopback::bind_first(&[first.port(), second.port()])
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&err, LoopbackError::PortInUse(p) if p == &[first.port(), second.port()]),
+            "{err:?}"
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!("ports {} and {}", first.port(), second.port())),
+            "{text}"
+        );
     }
 
     fn send_request(port: u16, target: &str) -> String {

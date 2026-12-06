@@ -24,10 +24,15 @@ pub struct SyncEnv<'a> {
     pub dirs: std::result::Result<AppDirs, String>,
     pub creds: &'a dyn CredentialStore,
     pub transport: Arc<dyn Transport>,
-    /// Opens a desktop sign-in page and waits for the browser to come back: gives the
-    /// redirect's request target (`/?code=..&state=..`).
-    pub redirect: &'a dyn Fn(&str, &mut dyn Write) -> Result<String>,
+    /// The desktop sign-in: listens on the loopback address first, hands its redirect URI to
+    /// the [`StartSignIn`] (which starts the sign-in and gives the page to open), opens that
+    /// page and waits for the browser to come back: gives the redirect (`/?code=..&state=..`,
+    /// with or without the `http://127.0.0.1:<port>` in front).
+    pub redirect: &'a dyn Fn(&mut StartSignIn<'_>, &mut dyn Write) -> Result<String>,
 }
+
+/// Starts a desktop sign-in for the given redirect URI and gives the page the browser opens.
+pub type StartSignIn<'s> = dyn FnMut(&str) -> Result<String> + 's;
 
 impl<'a> SyncEnv<'a> {
     pub(crate) fn dirs(&self) -> Result<AppDirs> {
@@ -127,8 +132,14 @@ fn sign_in(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     // from the injected environment, so the start and the finish take the same flow.
     let game_mode = oauth::in_game_mode(cx.var);
     if game_mode {
-        let prompt =
-            relay::start_sign_in_with_mode(service, &dirs, creds, transport.clone(), game_mode)?;
+        let prompt = relay::start_sign_in_with_mode(
+            service,
+            &dirs,
+            creds,
+            transport.clone(),
+            game_mode,
+            "",
+        )?;
         writeln!(cx.out, "{}", prompt.message)?;
         writeln!(cx.out, "page: {}", prompt.url)?;
         if let Some(code) = &prompt.code {
@@ -143,9 +154,19 @@ fn sign_in(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
         };
         relay::finish_sign_in(service, &dirs, creds, transport, &answer)?;
     } else {
-        let prompt =
-            relay::start_sign_in_with_mode(service, &dirs, creds, transport.clone(), game_mode)?;
-        let target = (cx.sync.redirect)(&prompt.url, cx.out)?;
+        // Listen first, so the sign-in names the port actually bound (53710, else 28710).
+        let mut start = |redirect_uri: &str| -> Result<String> {
+            let prompt = relay::start_sign_in_with_mode(
+                service,
+                &dirs,
+                creds,
+                transport.clone(),
+                game_mode,
+                redirect_uri,
+            )?;
+            Ok(prompt.url)
+        };
+        let target = (cx.sync.redirect)(&mut start, cx.out)?;
         relay::finish_sign_in(service, &dirs, creds, transport, &target)?;
     }
     writeln!(cx.out, "save sync is on: {}", service.label())?;
@@ -255,11 +276,23 @@ fn off(cx: &mut Context<'_>) -> Result<i32> {
     Ok(0)
 }
 
-/// The desktop sign-in: open the page in the browser and wait on the loopback address the
-/// sign-in comes back to (the one save-relay's registrations allow).
-fn browser_redirect(url: &str, out: &mut dyn Write) -> Result<String> {
-    let listener = Loopback::bind()?;
-    if oauth::open_browser(url).is_err() {
+/// The desktop sign-in: listen on the loopback address the sign-in comes back to (53710, or
+/// 28710 when that is busy: the ones save-relay's registrations allow), start the sign-in for
+/// it, open the page in the browser and wait.
+fn browser_redirect(start: &mut StartSignIn<'_>, out: &mut dyn Write) -> Result<String> {
+    browser_redirect_on(&loopback::PORTS, start, out)
+}
+
+/// [`browser_redirect`] trying `ports` in order: tests hold ports of their own. When every one
+/// is busy, the error names them all and nothing is started.
+pub fn browser_redirect_on(
+    ports: &[u16],
+    start: &mut StartSignIn<'_>,
+    out: &mut dyn Write,
+) -> Result<String> {
+    let listener = Loopback::bind_first(ports)?;
+    let url = start(&listener.redirect_uri())?;
+    if oauth::open_browser(&url).is_err() {
         writeln!(out, "Open this page in your browser: {url}")?;
     } else {
         writeln!(out, "Finish signing in in your browser.")?;
@@ -268,5 +301,6 @@ fn browser_redirect(url: &str, out: &mut dyn Write) -> Result<String> {
         page: "<!DOCTYPE html><html><body><p>You can close this page and go back to ACNH Universal.</p></body></html>",
         retry_accept_errors: false,
     };
-    Ok(listener.wait(loopback::DEFAULT_WAIT, &|| false, reply)?)
+    let target = listener.wait(loopback::DEFAULT_WAIT, &|| false, reply)?;
+    Ok(listener.redirect_url(&target))
 }

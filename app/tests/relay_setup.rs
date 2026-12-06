@@ -833,6 +833,162 @@ fn a_cancel_that_lands_while_the_browser_opens_does_not_keep_the_port() {
     setup.cancel_sign_in();
 }
 
+/// A desktop setup over `transport` (opened afresh for each step) that opens no browser but
+/// hands the sign-in page to `browser`, trying `ports` for its loopback listener.
+fn desktop_setup(
+    machine: &Machine,
+    transport: fn() -> Arc<dyn Transport>,
+    browser: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ports: Vec<u16>,
+) -> SystemSetup {
+    let creds = machine.creds.clone();
+    SystemSetup::with(
+        machine.dirs.clone(),
+        Arc::new(move || {
+            (
+                Box::new(Shared(creds.clone())) as Box<dyn CredentialStore>,
+                transport(),
+            )
+        }),
+        Arc::new(|| false),
+        browser,
+        "desktop".into(),
+    )
+    .with_ports(ports)
+}
+
+#[allow(clippy::arc_with_non_send_sync)]
+fn fake_dropbox() -> Arc<dyn Transport> {
+    Arc::new(save_relay::fake::FakeDropbox::new())
+}
+
+/// A query value of `url`, percent-decoded (enough for `state` and `redirect_uri`).
+fn url_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    let value = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(&format!("{name}=")))?;
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            out.push(u8::from_str_radix(&value[i + 1..i + 3], 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// #818: every sign-in port busy: the page names each one, and nothing is started.
+#[test]
+fn a_sign_in_with_both_ports_busy_names_both() {
+    let machine = Machine::new();
+    let first = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let backup = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let ports = vec![
+        first.local_addr().unwrap().port(),
+        backup.local_addr().unwrap().port(),
+    ];
+    let setup = desktop_setup(
+        &machine,
+        fake_dropbox,
+        Arc::new(|_| panic!("no browser while the ports are busy")),
+        ports.clone(),
+    );
+    let error = setup
+        .start_sign_in(Service::Dropbox, &|| false)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "Other programs are using the sign-in ports {} and {}. Close them and try again.",
+            ports[0], ports[1]
+        )
+    );
+}
+
+/// #818, on the real ports: with 53710 and 28710 both held the page names both. Skips when
+/// either is already taken on this machine.
+#[test]
+fn the_real_sign_in_ports_busy_are_named_53710_and_28710() {
+    let _port = PORT.lock().unwrap_or_else(|e| e.into_inner());
+    let (Ok(_first), Ok(_backup)) = (
+        std::net::TcpListener::bind(("127.0.0.1", 53710)),
+        std::net::TcpListener::bind(("127.0.0.1", 28710)),
+    ) else {
+        eprintln!("skipped: 53710 or 28710 is already in use on this machine");
+        return;
+    };
+    let machine = Machine::new();
+    let setup = desktop_setup(
+        &machine,
+        fake_dropbox,
+        Arc::new(|_| panic!("no browser while the ports are busy")),
+        acnh_core::relay::loopback::PORTS.to_vec(),
+    );
+    let error = setup
+        .start_sign_in(Service::GoogleDrive, &|| false)
+        .unwrap_err();
+    assert!(error.contains("53710 and 28710"), "{error}");
+}
+
+/// #818: the first port busy, the sign-in listens on the next, names that port in the page it
+/// opens, and finishes from the browser coming back there.
+#[test]
+fn a_busy_first_port_signs_in_on_the_next_one() {
+    // The waiting desktop sign-in is one per process: tests that start one take turns.
+    let _port = PORT.lock().unwrap_or_else(|e| e.into_inner());
+    let machine = Machine::new();
+    let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let held_port = held.local_addr().unwrap().port();
+    let opened = Arc::new(std::sync::Mutex::new(None::<std::thread::JoinHandle<()>>));
+    let browser = {
+        let opened = opened.clone();
+        Arc::new(move |url: &str| {
+            let redirect = url_param(url, "redirect_uri").expect("a redirect_uri");
+            let state = url_param(url, "state").expect("a state");
+            let port: u16 = redirect
+                .trim_start_matches("http://127.0.0.1:")
+                .trim_end_matches('/')
+                .parse()
+                .expect("a loopback port");
+            assert_ne!(port, held_port, "the busy port was named");
+            let code = save_relay::fake::SIGN_IN_CODE;
+            *opened.lock().unwrap() = Some(std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                write!(
+                    stream,
+                    "GET /?code={code}&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                )
+                .unwrap();
+                let mut answer = String::new();
+                let _ = stream.read_to_string(&mut answer);
+                assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+            }));
+            true
+        })
+    };
+    // Port 0 stands in for the backup: whatever free port the system gives.
+    let setup = desktop_setup(&machine, fake_dropbox, browser, vec![held_port, 0]);
+    let prompt = setup.start_sign_in(Service::Dropbox, &|| false).unwrap();
+    assert!(prompt.browser && !prompt.needs_code);
+    assert!(
+        !prompt.url.contains(&format!("%3A{held_port}%2F")),
+        "{}",
+        prompt.url
+    );
+    let account = setup
+        .finish_sign_in(Service::Dropbox, "", &|| false)
+        .unwrap();
+    assert_eq!(account.service, Service::Dropbox);
+    opened.lock().unwrap().take().unwrap().join().unwrap();
+}
+
 #[test]
 fn back_closes_settings_at_once_and_the_recheck_runs_after_it_closes() {
     let machine = Machine::new();

@@ -820,24 +820,30 @@ pub fn setup_nextcloud(
 /// Start a Google Drive or Dropbox sign-in in the shape the launcher's page can draw: the
 /// browser flow on a desktop, or save-relay's code flow in Game Mode (`oauth::in_game_mode`,
 /// read from this process's environment). Nothing is set up until `finish_sign_in` succeeds.
+/// `redirect_uri` is the loopback address the browser comes back to, from the port the caller
+/// actually bound (`loopback::Loopback::redirect_uri`: 53710, or 28710 when that is busy); the
+/// code flow ignores it.
 pub fn start_sign_in(
     service: Service,
     dirs: &AppDirs,
     creds: &dyn CredentialStore,
     transport: Arc<dyn Transport>,
+    redirect_uri: &str,
 ) -> Result<SignInPrompt> {
     let game_mode = oauth::in_game_mode(&|name| std::env::var(name).ok());
-    start_sign_in_with_mode(service, dirs, creds, transport, game_mode)
+    start_sign_in_with_mode(service, dirs, creds, transport, game_mode, redirect_uri)
 }
 
 /// `start_sign_in` with Game Mode decided by the caller, so a caller that already looked (the
-/// CLI, through its injected environment) starts the flow it then finishes.
+/// CLI, through its injected environment) starts the flow it then finishes. The waiting
+/// sign-in keeps `redirect_uri`, so the code exchange sends the same one (#818).
 pub fn start_sign_in_with_mode(
     service: Service,
     dirs: &AppDirs,
     creds: &dyn CredentialStore,
     transport: Arc<dyn Transport>,
     game_mode: bool,
+    redirect_uri: &str,
 ) -> Result<SignInPrompt> {
     if !service.uses_oauth() {
         return Err(Error::Saves(
@@ -856,8 +862,7 @@ pub fn start_sign_in_with_mode(
 
     let client = platform_client(service, &clients);
     let sign_in =
-        oauth::start_platform_sign_in(provider, client, save_relay::clients::DROPBOX_REDIRECT, now)
-            .map_err(map_err)?;
+        oauth::start_platform_sign_in(provider, client, redirect_uri, now).map_err(map_err)?;
     let (device, root) = setup_identity(&store)?;
     let prompt = SignInPrompt {
         service: service.key().to_string(),
