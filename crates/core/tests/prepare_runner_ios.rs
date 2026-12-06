@@ -502,6 +502,7 @@ fn the_work_tree_check_fails_closed_when_git_cannot_answer() {
     // Git is missing: neither answer nor a word that this is no repository.
     let mut missing = Fake::with_ios_tools();
     missing.tools.retain(|(name, _)| *name != "git:stderr");
+    missing.no_git = true;
     let error =
         prepare_with(&req, Hub::Mac, &mut missing, Path::new("/h"), &mut |_| {}).unwrap_err();
     assert!(matches!(error, Error::Build(message) if message.contains("cannot tell")));
