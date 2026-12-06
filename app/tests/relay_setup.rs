@@ -382,6 +382,7 @@ fn settings_shows_the_account_changes_it_and_turns_off() {
     assert!(settings.vm.account.is_some());
     settings.take_changed();
     settings.press_turn_off();
+    assert_eq!(settings.vm.message, "Turning off save sync…");
     settle_off(&mut settings);
     assert!(settings.take_changed(), "Continue checks save sync again");
     assert!(fake.account().is_none());
@@ -390,6 +391,8 @@ fn settings_shows_the_account_changes_it_and_turns_off() {
         "Save sync: off. This device plays without syncing."
     );
     assert_eq!(settings.vm.sign_in_label(), "Set up save sync");
+    // One status line: no message under it repeats that save sync is off (#790).
+    assert_eq!(settings.vm.message, "");
 }
 
 #[test]
