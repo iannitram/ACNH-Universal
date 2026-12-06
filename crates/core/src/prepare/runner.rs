@@ -6,7 +6,9 @@ use crate::fsutil::GitTree;
 /// Runs the script of a stage. `Err` holds the log lines of a failed run; a line
 /// `== <stage>` in them names the stage the script was in (`Stage::from_line`).
 pub trait ScriptRunner {
-    /// Run `args` (a `Step::Script`) for `stage`, and come back when that stage of it is over.
+    /// Run the script command `args` for `stage`, and come back when that stage of it is over.
+    /// `run_script` calls it for the delivery scripts (`build_ios.sh`, `package_*.sh`,
+    /// `build_android.sh`) and `bundle_mods_optional` for `bundle_mods.sh`.
     fn run(&mut self, stage: Stage, args: &[String]) -> std::result::Result<(), Vec<String>>;
 
     /// The Rust tools stage. The default runs it (`rust_tools`).
