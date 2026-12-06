@@ -181,7 +181,7 @@ fi
 . tools/versions.env # VK_HEADERS: one list of tool versions for CI, Prepare and the scripts (#328)
 # The movies' VP9 decoder, linked in when it was built (CMakeLists.txt, NX_VPX_ANDROID): $VPX is NX_VPX_DIR's, set above.
 [ -f "$VPX/lib/libvpx.a" ] ||
-  echo "WARNING: no libvpx in $VPX: the game's movies will be BLACK in this app (tools/build_libvpx_android.sh builds it)"
+  echo "WARNING: no libvpx in $VPX: the game's movies will be BLACK in this app (NX_VPX_DIR=$NX_VPX_DIR tools/build_libvpx.sh android builds it)"
 
 echo "== configure ($BUILD) [version $VNAME ($VCODE)]"
 cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -269,7 +269,7 @@ fi
 ACNH_KEY_PASS=$KEY_PASS "$BT/apksigner" sign --ks "$KEY" --ks-key-alias "$KEY_ALIAS" --ks-pass env:ACNH_KEY_PASS \
   --out "$OUT/$GAME.apk" "$OUT/aligned.apk"
 ls -la "$OUT/$GAME.apk"
-[ -f "$VPX/lib/libvpx.a" ] || echo "WARNING: built without libvpx: the game's movies are BLACK (tools/build_libvpx_android.sh)"
+[ -f "$VPX/lib/libvpx.a" ] || echo "WARNING: built without libvpx in $VPX: the game's movies are BLACK (NX_VPX_DIR=$NX_VPX_DIR tools/build_libvpx.sh android builds it)"
 
 if [ $INSTALL = 1 ]; then
   echo "== install"
