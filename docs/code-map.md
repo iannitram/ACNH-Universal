@@ -325,7 +325,7 @@ CI (M15), `.github/workflows/check.yml`; runs on `main` cancel each other, so mo
 |---|---|---|---|
 | `no-game-data` | ubuntu-24.04 | `tools/check_no_game_data.sh` over every tracked file, and `tests/no_game_data_test.sh` | green |
 | `pins` | ubuntu-24.04 | `tools/check_pins.sh` and `tests/check_pins_test.sh`: toolchain, save-relay `rev`, Action SHAs, `--locked`, the checksum table | green |
-| `deny` (`Dependencies (cargo deny)`) | ubuntu-24.04 | cargo-deny 0.22.1 with `deny.toml`: advisories, licences, sources; four advisories are ignored with reasons and need a follow-up issue | green |
+| `deny` (`Dependencies (cargo deny)`) | ubuntu-24.04 | cargo-deny 0.22.1 with `deny.toml`: advisories, licences, sources; five advisories are ignored, each with its reason and what removes it in `deny.toml`: RUSTSEC-2026-0192 `ttf-parser` unmaintained (#804), RUSTSEC-2026-0194/-0195 `quick-xml` 0.32 via save-relay (#553), RUSTSEC-2026-0620 `curve25519-dalek` via spake2 and RUSTSEC-2026-0543 `chrono` via Slint (owner rulings, until upstream releases) | green |
 | `rust` (Linux, Windows) | ubuntu-24.04, windows-2025 | fmt, clippy and tests (default and all features), the save-relay link check; on Linux the emitter smoke test and Unicorn oracle (fails on a corpus instruction the emitter stops handling) | green |
 | `cpp` | ubuntu-24.04 | CMake with `NX_TESTS`, every `*_test` but `shader_cache_test`, `acnh_prepare` and `fake_shader_tool` built for `prepare_e2e`, ctest but `prepare_e2e_zig`, `tests/game_root_check.sh`, `tests/package_source_test.sh` | green |
 | `boot-smoke` | ubuntu-24.04 | SDL3 3.4.16 and Vulkan-Headers 1.4.357 from source, `tools/boot_smoke.sh` | green |
