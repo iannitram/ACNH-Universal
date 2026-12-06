@@ -213,23 +213,44 @@ fn hash_file(path: &Path) -> Result<(u64, String)> {
     crate::fsutil::size_and_sha256(path)
 }
 
+/// `game_source.txt` holds one path; anything longer than this is not one.
+const MAX_GAME_SOURCE: u64 = 4 * 1024;
+
+// The game folder named on the first line of `<root>/game_source.txt`: a plain file no
+// bigger than `MAX_GAME_SOURCE`, naming an absolute path.
+fn game_source(root: &Path) -> Option<PathBuf> {
+    let source_file = root.join("game_source.txt");
+    let meta = fs::symlink_metadata(&source_file).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_GAME_SOURCE {
+        return None;
+    }
+    // Read at most one byte past the cap, so a file that grew after the check is refused too.
+    let mut bytes = Vec::new();
+    File::open(&source_file)
+        .ok()?
+        .take(MAX_GAME_SOURCE + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_GAME_SOURCE {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let game = Path::new(text.lines().next()?.trim());
+    // A relative path would resolve against the hub's working directory.
+    if game.as_os_str().is_empty() || !game.is_absolute() {
+        return None;
+    }
+    Some(game.to_path_buf())
+}
+
 fn aoc_link_target(root: &Path, link: &Path) -> Option<PathBuf> {
     if !crate::platform::is_dir_link(link) {
         return None;
     }
-    let source_file = root.join("game_source.txt");
-    let meta = fs::symlink_metadata(&source_file).ok()?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return None;
-    }
-    let text = fs::read_to_string(&source_file).ok()?;
-    let game_raw = text.lines().next()?.trim();
-    if game_raw.is_empty() {
-        return None;
-    }
+    let game = game_source(root)?;
     // Canonicalize `<game>/aoc` itself, so a game folder whose `aoc` is a link (or spelled
     // differently) still matches the canonical link target.
-    let aoc_root = fs::canonicalize(Path::new(game_raw).join("aoc")).ok()?;
+    let aoc_root = fs::canonicalize(game.join("aoc")).ok()?;
     let target = fs::canonicalize(link).ok()?;
     if target.is_dir() && target.starts_with(&aoc_root) && target != aoc_root {
         Some(target)
@@ -349,17 +370,59 @@ fn refusal_reason(text: &[u8]) -> Option<String> {
     (!reason.is_empty()).then(|| reason.to_string())
 }
 
-// Open a file vetted by `make_manifest` and make sure it is still that plain file: not a link,
-// the manifest's size, and (on Unix) the same inode as the one checked before opening.
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT`: the file is a symbolic link, junction or other
+/// reparse point.
+#[cfg(any(windows, test))]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+#[cfg(any(windows, test))]
+fn is_reparse_point(attributes: u32) -> bool {
+    attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+// Open `path` without following a link at it. On Windows that is `FILE_FLAG_OPEN_REPARSE_POINT`,
+// which opens a reparse point itself, so `opened_plain` sees its attribute. On Unix the inode
+// check in `open_unchanged` catches a swap.
+fn open_no_follow(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+    }
+}
+
+// What was opened is a plain file of the manifest's size, and (on Windows) not a reparse point.
+fn opened_plain(after: &fs::Metadata, size: u64) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if is_reparse_point(after.file_attributes()) {
+            return false;
+        }
+    }
+    after.is_file() && !after.file_type().is_symlink() && after.len() == size
+}
+
+// Open a file vetted by `make_manifest` and make sure it is still that plain file: not a link
+// (on Windows, not a reparse point), the manifest's size, and (on Unix) the same inode as the
+// one checked before opening.
 fn open_unchanged(path: &Path, size: u64) -> Result<File> {
     let changed = || hub_error("a build file changed while serving");
     let before = fs::symlink_metadata(path)?;
     if !before.is_file() || before.file_type().is_symlink() || before.len() != size {
         return Err(changed());
     }
-    let file = File::open(path)?;
+    let file = open_no_follow(path)?;
     let after = file.metadata()?;
-    if !after.is_file() || after.len() != size {
+    if !opened_plain(&after, size) {
         return Err(changed());
     }
     #[cfg(unix)]
@@ -1175,6 +1238,158 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.to_string().contains("prepared path is a symlink"));
+    }
+
+    // A prepared root with `aoc/1000` linked (as `build` links it) into `<game>/aoc/1000`, and
+    // `game_source.txt` holding `source`.
+    fn linked_aoc_root(temp: &Path, source: &[u8]) -> PathBuf {
+        let root = temp.join("prepared");
+        let game = temp.join("game");
+        fs::create_dir_all(root.join("aoc")).unwrap();
+        fs::create_dir_all(root.join("analysis")).unwrap();
+        fs::create_dir_all(game.join("aoc/1000")).unwrap();
+        fs::write(root.join("analysis/main.bin"), b"main").unwrap();
+        fs::write(root.join("romfs.pak"), b"romfs").unwrap();
+        fs::write(root.join("spirv.pak"), b"spirv").unwrap();
+        fs::write(game.join("aoc/1000/data"), b"dlc").unwrap();
+        crate::platform::link_dir(&game.join("aoc/1000"), &root.join("aoc/1000")).unwrap();
+        fs::write(root.join("game_source.txt"), source).unwrap();
+        root
+    }
+
+    #[test]
+    fn game_source_must_be_absolute_and_small() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let root = temp.path();
+        let source = root.join("game_source.txt");
+
+        fs::write(
+            &source,
+            format!(
+                "{}
+ignored
+",
+                game.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(game_source(root), Some(game.clone()));
+
+        for relative in ["game", "./game", "../game", "", "   "] {
+            fs::write(
+                &source,
+                format!(
+                    "{relative}
+"
+                ),
+            )
+            .unwrap();
+            assert_eq!(game_source(root), None, "{relative:?} should be refused");
+        }
+
+        // Exactly at the cap is read; one byte over is refused.
+        let line = game.display().to_string();
+        let pad = MAX_GAME_SOURCE as usize - line.len() - 1;
+        fs::write(
+            &source,
+            format!(
+                "{line}
+{}",
+                "x".repeat(pad)
+            ),
+        )
+        .unwrap();
+        assert_eq!(fs::metadata(&source).unwrap().len(), MAX_GAME_SOURCE);
+        assert_eq!(game_source(root), Some(game.clone()));
+        fs::write(
+            &source,
+            format!(
+                "{line}
+{}",
+                "x".repeat(pad + 1)
+            ),
+        )
+        .unwrap();
+        assert_eq!(game_source(root), None);
+
+        fs::remove_file(&source).unwrap();
+        assert_eq!(game_source(root), None);
+    }
+
+    #[test]
+    fn aoc_link_is_refused_when_game_source_is_relative_or_too_big() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let root = linked_aoc_root(
+            temp.path(),
+            format!(
+                "{}
+",
+                game.display()
+            )
+            .as_bytes(),
+        );
+        let (manifest, _) = make_manifest(&root, &LINUX).unwrap();
+        assert!(manifest.files.iter().any(|f| f.path == "aoc/1000/data"));
+
+        // A relative path would resolve against the hub's working directory: refused.
+        fs::write(
+            root.join("game_source.txt"),
+            b"game
+",
+        )
+        .unwrap();
+        let err = make_manifest(&root, &LINUX)
+            .err()
+            .expect("relative path refused");
+        assert!(err.to_string().contains("prepared path is a symlink"));
+
+        let big = format!(
+            "{}
+{}",
+            game.display(),
+            " ".repeat(MAX_GAME_SOURCE as usize)
+        );
+        fs::write(root.join("game_source.txt"), big).unwrap();
+        let err = make_manifest(&root, &LINUX)
+            .err()
+            .expect("oversized file refused");
+        assert!(err.to_string().contains("prepared path is a symlink"));
+    }
+
+    #[test]
+    fn reparse_point_attribute_is_recognized() {
+        assert!(!is_reparse_point(0));
+        // FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_NORMAL
+        assert!(!is_reparse_point(0x20 | 0x80));
+        assert!(is_reparse_point(FILE_ATTRIBUTE_REPARSE_POINT));
+        // FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_REPARSE_POINT, as a file symlink reports.
+        assert!(is_reparse_point(0x20 | FILE_ATTRIBUTE_REPARSE_POINT));
+    }
+
+    // The check `open_unchanged` makes after opening: a file link opened in place of the plain
+    // file (a swap between the manifest and the open) is the link itself, and is refused.
+    #[cfg(windows)]
+    #[test]
+    fn windows_opened_file_link_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        let link = temp.path().join("link");
+        fs::write(&real, b"four").unwrap();
+        let file = open_no_follow(&real).unwrap();
+        assert!(opened_plain(&file.metadata().unwrap(), 4));
+        // Making a file symlink needs Developer Mode or an elevated shell. Without it the
+        // attribute test above still covers the check.
+        if std::os::windows::fs::symlink_file(&real, &link).is_err() {
+            return;
+        }
+        let opened = open_no_follow(&link).unwrap();
+        let meta = opened.metadata().unwrap();
+        use std::os::windows::fs::MetadataExt;
+        assert!(is_reparse_point(meta.file_attributes()));
+        assert!(!opened_plain(&meta, 4));
+        assert!(open_unchanged(&link, 4).is_err());
     }
 
     #[test]
