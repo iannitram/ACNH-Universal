@@ -25,7 +25,18 @@ pub const RC_OUT_OF_MEMORY: u32 = 0xD001;
 pub const RC_INVALID_HANDLE: u32 = 0xE401;
 pub const RC_TIMEOUT: u32 = 0xEA01;
 pub const RC_CANCELLED: u32 = 0xEC01;
-pub const RC_OUT_OF_RANGE: u32 = 0xDC01;
+// Horizon kernel results are module 1: `(description << 9) | 1`. Values and names follow
+// switchbrew.org's Error codes page (module 1 table) and Atmosphere's
+// libvapours/include/vapours/results/svc_results.hpp (#750). 0xDC01 is description 110,
+// InvalidMemoryRegion, so it is not used for IPC size refusals.
+pub const RC_INVALID_SIZE: u32 = 0xCA01; // 101 InvalidSize
+pub const RC_OUT_OF_RANGE: u32 = 0xEE01; // 119 OutOfRange
+/// A reply that does not fit the receiver's message buffer. Horizon's kernel refuses it with
+/// svc::ResultMessageTooLarge (description 260) when it copies a message into a buffer that is
+/// too small: mesosphere `kern_k_server_session.cpp`, `R_UNLESS(dst_buffer_size >=
+/// src_end_offset * sizeof(u32), svc::ResultMessageTooLarge())` on both the request and the
+/// reply path (#750).
+pub const RC_MESSAGE_TOO_LARGE: u32 = 0x20801; // 260 MessageTooLarge
 pub const RC_INVALID_ENUM: u32 = 0xF001;
 pub const RC_IPC_DOMAIN_NOT_FOUND: u32 = 0xF601;
 pub const RC_INVALID_STATE: u32 = 0xFA01;
@@ -444,6 +455,16 @@ mod tests {
     fn release_calls(ptr: *mut c_void) -> usize {
         // SAFETY: count_release never frees the counter, so the pointer is still valid here.
         unsafe { (*(ptr as *const AtomicUsize)).load(Ordering::SeqCst) }
+    }
+
+    #[test]
+    fn result_codes_match_horizon_numbering() {
+        // Module 1 (kernel), `(description << 9) | 1`, per switchbrew's Error codes page (#750).
+        let kernel = |desc: u32| (desc << 9) | 1;
+        assert_eq!(RC_INVALID_SIZE, kernel(101));
+        assert_eq!(RC_OUT_OF_RANGE, kernel(119));
+        assert_eq!(RC_MESSAGE_TOO_LARGE, kernel(260));
+        assert_eq!(RC_MESSAGE_TOO_LARGE, 0x20801);
     }
 
     #[test]
