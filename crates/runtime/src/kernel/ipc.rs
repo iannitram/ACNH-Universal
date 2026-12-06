@@ -254,8 +254,10 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         host_log(&format!(
             "ipc: message area of {size:#x} bytes is too small"
         ));
-        // Horizon refuses a zero or unaligned SendSyncRequestWithUserBuffer size with
-        // svc::ResultInvalidSize (mesosphere `kern_svc_ipc.cpp`; switchbrew SVC page) (#750).
+        // This checks only that the area holds a header and a result word (zero included); it
+        // makes no alignment check. Horizon refuses a bad SendSyncRequestWithUserBuffer size
+        // with svc::ResultInvalidSize (mesosphere `kern_svc_ipc.cpp`; switchbrew SVC page), so
+        // this refusal uses the same code (#750, #766).
         return RC_INVALID_SIZE;
     }
     let (sess_service, sess_domain, sess_dom) = {
