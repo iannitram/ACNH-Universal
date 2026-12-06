@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::env::var_os("SteamGamepadUI").is_some(),
         ),
     };
-    run(config, Box::new(|_| Vec::new()))
+    run(config)
 }
 
 #[cfg(test)]

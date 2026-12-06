@@ -1,5 +1,5 @@
-//! Shared Slint launcher shell used by both the desktop binary (`main.rs`) and the
-//! Android `NativeActivity` entry point (`android_launcher.rs`).
+//! The Slint launcher shell the desktop binary (`main.rs`) runs. Android opens upstream's
+//! Java `Home` instead (#363), so no Android entry point runs it (#784).
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -399,13 +399,9 @@ fn set_about(window: &MainWindow) {
     window.set_about_fixes(slint::ModelRc::new(slint::VecModel::from(fixes)));
 }
 
-/// Per-frame hook that polls platform-specific navigation events (e.g. Android `KeyEvent`s).
-pub type ExtraNav = Box<dyn FnMut(&mut Devices) -> Vec<Nav>>;
-
 /// Create the Slint `MainWindow`, attach all view models and input handlers, and run the event
-/// loop. `extra_nav` is polled each frame alongside `gilrs` (used on Android for controller
-/// `KeyEvent`s from `android-activity`).
-pub fn run(config: ShellConfig, mut extra_nav: ExtraNav) -> Result<(), Box<dyn std::error::Error>> {
+/// loop.
+pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     let window = MainWindow::new()?;
     window.window().set_fullscreen(config.fullscreen);
     set_about(&window);
@@ -692,7 +688,6 @@ pub fn run(config: ShellConfig, mut extra_nav: ExtraNav) -> Result<(), Box<dyn s
         if !weak.upgrade().is_some_and(|w| w.get_window_focused()) {
             navs.clear();
         }
-        navs.extend(extra_nav(&mut devices.borrow_mut()));
         if navs.contains(&Nav::Quit) {
             navs.retain(|nav| *nav != Nav::Quit);
             quit_when_idle(&weak, &session.borrow());
