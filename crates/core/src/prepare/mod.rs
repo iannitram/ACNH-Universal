@@ -19,7 +19,7 @@ use crate::platform::{AppDirs, Os, Vars};
 use crate::recipe::{hub_for, output, serves, Hub, Stage, STAGES};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -718,6 +718,7 @@ mod tests {
 
     /// A second Prepare with the same sources keeps the player; a changed source builds it.
     #[test]
+    #[cfg_attr(not(feature = "recomp"), ignore = "needs the recompiler")]
     fn a_changed_player_stamp_rebuilds_and_the_same_one_does_not() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
