@@ -63,6 +63,59 @@ pub(super) fn default_jobs(requested: u32) -> u32 {
         .max(1)
 }
 
+/// Compute `(profile, pch, warning)` for `module` using the shared `speedfix_args` lookup.
+fn module_profile(
+    req: &Request,
+    root: &Path,
+    module: &str,
+    hooks: &str,
+    version: &str,
+    game_src: &Path,
+) -> (String, Option<PathBuf>, Option<String>) {
+    let (variant, warning) = speedfix_args(
+        req.fan_mods.speedfix,
+        module,
+        version,
+        game_src,
+        root,
+        &req.out,
+        false,
+    );
+    let pch = variant.get(1).map(PathBuf::from);
+    let mut args = Vec::new();
+    if module == "main" && hooks != "-" {
+        args.push("--hooks".to_owned());
+        args.push(hooks.to_owned());
+    }
+    args.extend(variant);
+    let profile = if args.is_empty() {
+        "none".to_owned()
+    } else {
+        args.join(" ")
+    };
+    (profile, pch, warning)
+}
+
+/// The profile a module's `gen/<module>/profile.txt` should hold: the `--hooks` and
+/// `--variant` arguments `rust_recompile` passes it, or `none`. Shared with Prepare's
+/// stage-done check so a cached recompile is skipped only when its profile is the wanted one.
+/// `root` is the runner's root, the same one `rust_recompile` gets, so both look for the
+/// SpeedFix patch in the same `<root>/private/mods_cache/`.
+pub fn wanted_profile(req: &Request, root: &Path, module: &str) -> Result<String> {
+    let ver_ini = std::fs::read_to_string(req.out.join("version.ini"))
+        .ok()
+        .and_then(|s| Config::parse(&s).ok())
+        .unwrap_or_default();
+    let hooks = ver_ini.get("hooks").unwrap_or("-");
+    let version = ver_ini.get("version").unwrap_or("unknown");
+    let game_src = std::fs::read_to_string(req.out.join("game_source.txt"))
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .unwrap_or_else(|| req.game.root.clone());
+    let (profile, _, _) = module_profile(req, root, module, hooks, version, &game_src);
+    Ok(profile)
+}
+
 /// A `gen/<module>` already made in the game's source folder, taken in place of a recompile
 /// when the hash Rust recorded beside it (`gen/.recomp-hash`, the file `prepare` writes) is
 /// the current one and its profile is the wanted one.
@@ -86,7 +139,8 @@ pub(super) fn prepared_gen(
     }
 }
 
-pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()> {
+pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
     let ver_ini = std::fs::read_to_string(req.out.join("version.ini"))
         .ok()
         .and_then(|s| Config::parse(&s).ok())
@@ -113,29 +167,16 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
         ("subsdk0", 0x40_1800_0000u64),
         ("main", 0x40_0000_0000u64),
     ] {
-        let mut h = Vec::new();
         let hooks_path = if module == "main" && hooks != "-" {
-            h.push("--hooks".to_owned());
-            h.push(hooks.clone());
             Some(root.join(&hooks))
         } else {
             None
         };
-        let variant = speedfix_args(
-            req.fan_mods.speedfix,
-            module,
-            &version,
-            &game_src,
-            &req.out,
-            false,
-        )?;
-        let pch = variant.get(1).cloned();
-        h.extend(variant);
-        let profile = if h.is_empty() {
-            "none".to_owned()
-        } else {
-            h.join(" ")
-        };
+        let (profile, pch, warning) =
+            module_profile(req, root, module, &hooks, &version, &game_src);
+        if let Some(warning) = warning {
+            warnings.push(warning);
+        }
 
         let gen = req.out.join("gen").join(module);
         let table = gen.join("table.cpp");
@@ -148,9 +189,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
             || !prof_matches
             || (module == "main"
                 && req.fan_mods.speedfix
-                && pch
-                    .as_deref()
-                    .is_some_and(|p| mtime_newer(Path::new(p), &table)))
+                && pch.as_deref().is_some_and(|p| mtime_newer(p, &table)))
             || (module == "main" && hooks != "-" && mtime_newer(&root.join(&hooks), &table));
 
         if !stale {
@@ -172,7 +211,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
             jobs: jobs as usize,
             only: None,
             hooks: hooks_path,
-            variant: pch.map(PathBuf::from),
+            variant: pch,
         };
         let result = acnh_recomp::recompile(&opts, &mut |line| {
             let _ = writeln!(log_file, "{line}");
@@ -183,7 +222,7 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<()
         }
         crate::platform::atomic_write(&prof_file, format!("{profile}\n").as_bytes())?;
     }
-    Ok(())
+    Ok(warnings)
 }
 
 #[cfg(test)]

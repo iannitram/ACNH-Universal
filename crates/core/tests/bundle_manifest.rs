@@ -78,6 +78,27 @@ fn manifest_skips_device_owned() {
 }
 
 #[test]
+fn manifest_lists_the_desktop_fan_mods() {
+    let d = tmp("man-mods");
+    put(&d, "acnh", b"player");
+    put(&d, "mods/bundle.txt", b"version\nspeedfix60/romfs/a.bin\n");
+    put(&d, "mods/speedfix60/romfs/a.bin", b"speedfix data");
+    put(&d, "mods/ptbr/romfs/Pack/a.msbt", b"text");
+    let b = manifest(&d, Os::Linux, "3.0.2", "c").unwrap();
+    fs::remove_dir_all(&d).unwrap();
+    let paths: Vec<_> = b.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "acnh",
+            "mods/bundle.txt",
+            "mods/ptbr/romfs/Pack/a.msbt",
+            "mods/speedfix60/romfs/a.bin",
+        ]
+    );
+}
+
+#[test]
 fn manifest_refuses_a_forbidden_file() {
     for rel in [
         "acnh.NSP",

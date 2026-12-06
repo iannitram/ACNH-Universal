@@ -5,8 +5,7 @@ running Project Dodo, and with a Switch running [ldn_mitm](https://github.com/sp
 the same network. The runtime speaks ldn_mitm's LAN protocol, reimplemented from its description (no code taken).
 Nintendo's online servers are never contacted.
 
-It works in either network mode, next to Nextendo Online: only `online.enabled=1` turns it on. For Dodo Codes and
-Search for a friend on Nextendo Network, see [NEXTENDO.md](NEXTENDO.md).
+It is turned on by `online.enabled=1`.
 
 On the Switch, local play is `nn::ldn` (a wireless network between consoles, no router) carrying the game's own
 traffic (Pia) over UDP. The game calls both as APIs the runtime implements by name (`runtime/src/hle_ldn.cpp`,

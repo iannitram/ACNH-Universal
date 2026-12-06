@@ -304,9 +304,21 @@ pub(super) fn bundle_mods_optional(
     let args = bundle_mods_args(dest, cache);
     let made = runner
         .run(Stage::Build, &args)
-        .and_then(|()| runner.finish())
-        .is_ok();
-    made.then(|| mods.to_path_buf())
+        .and_then(|()| runner.finish());
+    if let Err(log) = made {
+        let reason = log
+            .iter()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| "the bundling script failed".to_owned());
+        // A warning, not an error: the build goes on at 30 fps, and the message names why.
+        runner.warn(&format!(
+            "the bundled mods (mods/speedfix60, mods/ptbr) were not made: {reason}"
+        ));
+        return None;
+    }
+    Some(mods.to_path_buf())
 }
 
 /// What the `ios` target does after the shared stages (which skip the host player's build, as
@@ -437,8 +449,8 @@ pub(super) fn android_apk_folder(out: &Path) -> PathBuf {
 
 /// The arguments of `tools/build_android.sh`: `NX_VPX_DIR` for libvpx (persisted under the
 /// prepared folder so it is not rebuilt on every run), the recompiled code in `gen`, the CMake
-/// build folder and the output folder, all under the prepared folder; no on-phone Prepare tools
-/// (the game comes prepared from this computer, not from the phone).
+/// build folder and the output folder, all under the prepared folder. `--no-phone-prepare` is
+/// passed for old callers; the script accepts and ignores it (#721).
 pub(super) fn build_android_args(gen: &Path, build: &Path, apk: &Path, vpx: &Path) -> Vec<String> {
     vec![
         "env".to_owned(),

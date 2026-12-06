@@ -125,6 +125,8 @@ void window_size(uint32_t& w, uint32_t& h);  // client size in pixels
 void screen_size(uint32_t& w, uint32_t& h);  // the display's own size, landscape (Android; the window on PC)
 // The render scale to use when the player sets none: 1 on fast GPUs, less on slower ones (Android).
 float default_render_scale();
+// video.mode's default: "docked" (1080p) or "handheld" (720p). Android picks it by device class (#670); "docked" elsewhere.
+std::string default_video_mode();
 // The Saves page's Sync now (issue #260): save sync inside the game (Save Relay; crates/runtime relay.rs) on Android
 // and iOS. Elsewhere the launcher syncs, and `offered` is false. The codes are relay.rs's SyncReady and SyncNow.
 enum SaveSyncReady { kSyncReady = 0, kSyncOff, kSyncStartedOff, kSyncBusy, kSyncSignedOut, kSyncNotBooted };
@@ -160,31 +162,31 @@ bool save_sync_set_up();
 [[noreturn]] void open_start_screen();
 // Android: `url` in the app `package` when it is installed (Instagram, GitHub), else in the browser (platform_android).
 bool open_url_in_app(const std::string& url, const char* package);  // false: nothing opened it
-// Nextendo's sign-in page (`url`, whose redirect_uri is the loopback listener) in the app's own screen, a WebView
-// (android/java SignIn), so the app stays in front while the player signs in; the browser when that screen can't start.
-bool open_sign_in(const std::string& url);
-// An HTTPS request on java.net.HttpURLConnection (Android's TLS and certificate store): nextendo_http.cpp, as Android
-// has no curl. status 0 and `error` when nothing came back.
-bool https_request(const std::string& method, const std::string& url,
-                   const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
-                   int& status, std::string& out, std::string& error);
 #endif
 // platform/thermal.rs: the share of the asked rows the GPU keeps up with now (dynamic resolution; 1 elsewhere).
 float dynamic_render_scale();
 // The settings' defaults that differ on phones: there the 3D picture's rows follow the GPU ("auto", above) and FSR
 // brings it to the screen's size.
 #if defined(__ANDROID__)
+inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "auto";
 inline constexpr const char* kDefaultUpscaler = "fsr";
 inline constexpr const char* kDefaultAspect = "auto";  // the whole phone screen (20:9 ...), no side bars
+inline constexpr const char* kDefaultFullscreen = "0";  // the phone's game is always the screen; kept as before
 #elif defined(__APPLE__) && TARGET_OS_IPHONE
+inline constexpr bool kComputer = false;
 inline constexpr const char* kDefaultResolution = "native";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "auto";  // iPad / iPhone screen's own shape
+inline constexpr const char* kDefaultFullscreen = "0";  // the iPad's game is always the screen; kept as before
 #else
-inline constexpr const char* kDefaultResolution = "native";
+inline constexpr bool kComputer = true;
+// Computers render at 1080 rows unless config.ini or a preset chooses another resolution (#669).
+inline constexpr const char* kDefaultResolution = "1080";
 inline constexpr const char* kDefaultUpscaler = "linear";
 inline constexpr const char* kDefaultAspect = "16:9";
+// A computer opens borderless fullscreen unless config.ini or NX_FULLSCREEN chooses a window (#710).
+inline constexpr const char* kDefaultFullscreen = "1";
 #endif
 
 // NpadButton bits (console layout: A is the right face button, B the bottom one).

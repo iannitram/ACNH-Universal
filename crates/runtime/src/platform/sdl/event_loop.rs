@@ -62,6 +62,11 @@ pub extern "C" fn acnh_platform_sdl_start() -> bool {
     if !ok {
         eprintln!("SDL_Init: {}", sdl_error());
     }
+    // A Mac that sleeps mid-game: audio paused before, resumed after (issue #477).
+    #[cfg(target_os = "macos")]
+    if ok {
+        super::sleep::install();
+    }
     ok
 }
 
@@ -103,6 +108,14 @@ fn toggle_fullscreen() {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
+fn fullscreen_setting_would_change(enter: bool) -> bool {
+    let now = if enter { "1" } else { "0" };
+    // The fallback is the computer default (borderless fullscreen, #710), so SDL's start-up
+    // ENTER_FULLSCREEN event is not mistaken for a change worth writing to config.ini.
+    crate::config::config_get("video.fullscreen", crate::config::DEFAULT_FULLSCREEN) != now
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "ios"))]
 fn set_fullscreen_setting(enter: bool) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     crate::ffi::host_log(if enter {
@@ -110,8 +123,8 @@ fn set_fullscreen_setting(enter: bool) {
     } else {
         "platform: window left full screen"
     });
-    let now = if enter { "1" } else { "0" };
-    if crate::config::config_get("video.fullscreen", "0") != now {
+    if fullscreen_setting_would_change(enter) {
+        let now = if enter { "1" } else { "0" };
         crate::config::config_set("video.fullscreen", now);
         crate::config::config_save();
     }
@@ -210,6 +223,7 @@ unsafe fn dispatch(event: &mut SdlEvent) {
 fn turn() {
     super::drain();
     super::drain_host_work();
+    super::pads::apply_rumble();
     super::sample_input();
 }
 
@@ -425,4 +439,40 @@ unsafe fn create_metal_surface(
         unsafe { *surface = handle };
     }
     result
+}
+
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entering_fullscreen_at_startup_does_not_write_the_default() {
+        let _lock = crate::test_lock::lock();
+        let dir =
+            std::env::temp_dir().join(format!("acnh_event_loop_fullscreen_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_root = std::env::var_os("NX_DATA_ROOT");
+        let old_fullscreen = std::env::var_os("NX_FULLSCREEN");
+        std::env::remove_var("NX_FULLSCREEN");
+        std::env::set_var("NX_DATA_ROOT", &dir);
+        crate::config::config_load();
+
+        // The window opens in fullscreen on a computer; SDL's ENTER_FULLSCREEN event must not
+        // look like a change just because the default is "1" and the old fallback was "0".
+        assert!(!fullscreen_setting_would_change(true));
+        assert!(!crate::config::config_all()
+            .iter()
+            .any(|(key, _)| key == "video.fullscreen"));
+
+        match old_root {
+            Some(value) => std::env::set_var("NX_DATA_ROOT", value),
+            None => std::env::remove_var("NX_DATA_ROOT"),
+        }
+        match old_fullscreen {
+            Some(value) => std::env::set_var("NX_FULLSCREEN", value),
+            None => std::env::remove_var("NX_FULLSCREEN"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

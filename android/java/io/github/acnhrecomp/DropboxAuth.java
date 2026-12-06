@@ -14,6 +14,7 @@
 package io.github.acnhrecomp;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 
@@ -69,6 +70,23 @@ final class DropboxAuth {
     static boolean signOutAll(Context c) {
         prefs(c).edit().clear().apply();
         return Relay.signOut(c);
+    }
+
+    // Opens the sign-in page: in a Chrome Custom Tab when Chrome is installed (Firefox's Allow answers 404, #673),
+    // else in the default browser.
+    static void openSignIn(android.app.Activity a, String url) {
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        i.setPackage("com.android.chrome");
+        android.os.Bundle b = new android.os.Bundle();
+        b.putBinder("android.support.customtabs.extra.SESSION", null);
+        i.putExtras(b);
+        try {
+            a.startActivity(i);
+            return;
+        } catch (android.content.ActivityNotFoundException e) {
+            // no Chrome: the default browser is the next best, Firefox's 404 aside
+        }
+        a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
     }
 
     private static String enc(String s) {

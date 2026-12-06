@@ -30,6 +30,9 @@ sha2 = "0.10"
 sha1 = "0.10"
 # Manifest and Dropbox response parsing; bounded recursion, no hand-rolled parser.
 serde_json = "1.0"
+# Warnings for optional cleanups (the keychain item the login file replaces, #431); library
+# code returns what it can and logs the rest, never printing (tests/no_prints.rs).
+log = "0.4"
 # Pure-Rust TrueType parsing and composite outline traversal for the fonts stage.
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 # `http` (ureq with rustls) and `keyring` on the desktops, `http` alone on iOS (the app's

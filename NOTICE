@@ -64,24 +64,29 @@ SOFTWARE.
 - Capstone, the ARM64 disassembler the recompiler uses through the `capstone` crate: [aquynh/capstone](https://github.com/aquynh/capstone),
   BSD-3-Clause; its LLVM-derived tables are under the LLVM licence (licences/capstone/).
 
+## Shipped with the desktop preparation
+
+- `zig`, the compiler the desktop preparation runs (`tools/zig/` in the release):
+  [ziglang/zig](https://github.com/ziglang/zig), MIT.
+- The shader tool `tools/shaders/spirv_harness` the desktop preparation runs, built from Ryujinx/Ryubing's shader
+  translator (the Ryubing fork, [ryubing/ryujinx](https://git.ryujinx.app/ryubing/ryujinx), or the
+  [Codeberg mirror](https://codeberg.org/Software_arch/Ryubing); see `acnh-universal dev shader-tool`): MIT.
+
 ## Linked into the players and the Android app
 
 - `libvpx`: [webm/libvpx](https://github.com/webm/libvpx), BSD-3-Clause; VP8 and VP9 decoding for the opening movie
   (built by tools/build_libvpx.sh, or taken from the system).
 - `libvorbis`: [xiph/vorbis](https://github.com/xiph/vorbis), BSD-3-Clause; Vorbis audio for the movies.
-- `mbedTLS`: [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls), Apache-2.0 or GPL-2.0-or-later (dual-licensed;
-  the Apache-2.0 text is shipped with the Android app); the network stack of the Nextendo Online player.
+- `aes`: [RustCrypto/block-ciphers](https://github.com/RustCrypto/block-ciphers), MIT OR Apache-2.0; AES block
+  cipher for the save unlinker.
+- `ctr`: [RustCrypto/block-modes](https://github.com/RustCrypto/block-modes), MIT OR Apache-2.0; CTR mode for the
+  save unlinker.
 - `libadrenotools`: [bylaws/libadrenotools](https://github.com/bylaws/libadrenotools), BSD-2-Clause; loads the
   Turnip GPU driver on Android. Built with two open pull requests of other people's applied to it, copied unchanged with
   their credit: bylaws/libadrenotools pull 27 and bylaws/liblinkernsbypass pull 6 (Henrik Rydgard), in
   `third_party/patches/libadrenotools/` with the licence text (#462).
 - Turnip, the Mesa Turnip Vulkan driver for Adreno (`libvulkan_freedreno.so`, packed into the Android APK by
   tools/build_android.sh when it was built): [Mesa](https://gitlab.freedesktop.org/mesa/mesa), MIT.
-- `zig` (`libzig.so` in the APK, for the on-phone Prepare): [ziglang/zig](https://github.com/ziglang/zig), MIT.
-  Its licence text is in the APK.
-- The shader tool `libspirv_harness.so` in the APK, built from Ryujinx/Ryubing's shader translator (the Ryubing fork,
-  [ryubing/ryujinx](https://git.ryujinx.app/ryubing/ryujinx), or the
-  [Codeberg mirror](https://codeberg.org/Software_arch/Ryubing); see `acnh-universal dev shader-tool`): MIT.
 - `MoltenVK`: [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK), Apache-2.0; Vulkan on Metal in the
   iOS player (tools/build_ios.sh).
 - `SDL3`: [libsdl-org/SDL](https://github.com/libsdl-org/SDL), Zlib; window, input and audio of the players.

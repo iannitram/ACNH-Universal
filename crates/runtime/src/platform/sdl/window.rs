@@ -50,6 +50,13 @@ fn setting(key: &str) -> String {
     std::env::var(format!("NX_{}", key.to_ascii_uppercase())).unwrap_or_default()
 }
 
+/// `NX_FULLSCREEN`, or the computer default when neither config.ini nor the environment sets it
+/// (#710). `config_apply` writes the same default into the environment before the window is made.
+fn fullscreen_requested() -> bool {
+    std::env::var("NX_FULLSCREEN").unwrap_or_else(|_| crate::config::DEFAULT_FULLSCREEN.to_string())
+        == "1"
+}
+
 fn parse_resolution(text: &str) -> Option<(i32, i32)> {
     let (w, h) = text.split_once('x')?;
     Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
@@ -184,7 +191,7 @@ fn create_on_main() {
         // SAFETY: `win` is valid.
         unsafe {
             SDL_RaiseWindow(win);
-            if setting("fullscreen") == "1" {
+            if fullscreen_requested() {
                 SDL_SetWindowFullscreen(win, true);
             }
         }
@@ -311,7 +318,7 @@ pub extern "C" fn acnh_platform_picture_shown() {
             }
             SDL_ShowWindow(win);
             SDL_RaiseWindow(win);
-            if setting("fullscreen") == "1" {
+            if fullscreen_requested() {
                 SDL_SetWindowFullscreen(win, true);
             }
         }

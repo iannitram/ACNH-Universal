@@ -125,7 +125,58 @@ pub(crate) fn svc_signal_process_wide_key(key: u64, count: i32) -> u32 {
     RC_OK
 }
 
-pub(crate) fn svc_wait_for_address(addr: u64, wait_type: u32, value: i32, timeout: i64) -> u32 {
+const MAIN_THREAD_ID: u64 = 0x50;
+
+static MAIN_WAIT_COUNT: AtomicU64 = AtomicU64::new(0);
+static MAIN_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+static MAIN_WAIT_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static MAIN_WAIT_MAX_ADDR: AtomicU64 = AtomicU64::new(0);
+static MAIN_WAIT_MAX_LR: AtomicU64 = AtomicU64::new(0);
+static MAIN_WAIT_ACTIVE_ADDR: AtomicU64 = AtomicU64::new(0);
+static MAIN_WAIT_ACTIVE_LR: AtomicU64 = AtomicU64::new(0);
+
+/// Reset and format the main thread's `svcWaitForAddress` (e.g. `nn::os::WaitLightEvent`) activity over the last
+/// interval for the 1 Hz movie-playback diagnostic line.
+pub(crate) fn format_main_wait_diag() -> String {
+    let count = MAIN_WAIT_COUNT.swap(0, Ordering::Relaxed);
+    let total_ns = MAIN_WAIT_NS.swap(0, Ordering::Relaxed);
+    let max_ns = MAIN_WAIT_MAX_NS.swap(0, Ordering::Relaxed);
+    let max_addr = MAIN_WAIT_MAX_ADDR.swap(0, Ordering::Relaxed);
+    let max_lr = MAIN_WAIT_MAX_LR.swap(0, Ordering::Relaxed);
+    let active_addr = MAIN_WAIT_ACTIVE_ADDR.load(Ordering::Relaxed);
+    let active_lr = MAIN_WAIT_ACTIVE_LR.load(Ordering::Relaxed);
+    let describe = |pc: u64| {
+        if pc == 0 {
+            String::from("0")
+        } else if HOST.get().is_some() {
+            host_describe(pc)
+        } else {
+            format!("{pc:#x}")
+        }
+    };
+    let active = if active_addr != 0 {
+        format!(" active={active_addr:x}@{}", describe(active_lr))
+    } else {
+        String::new()
+    };
+    if count == 0 && active_addr == 0 {
+        return String::from("none");
+    }
+    format!(
+        "waits={count} total={:.1}ms max={:.1}ms addr={max_addr:x}@{}{active}",
+        total_ns as f64 / 1e6,
+        max_ns as f64 / 1e6,
+        describe(max_lr),
+    )
+}
+
+pub(crate) fn svc_wait_for_address(
+    addr: u64,
+    wait_type: u32,
+    value: i32,
+    timeout: i64,
+    caller_lr: u64,
+) -> u32 {
     let self_t = current_thread();
     if addr == trace_addr() && addr != 0 {
         let h = self_t
@@ -166,17 +217,37 @@ pub(crate) fn svc_wait_for_address(addr: u64, wait_type: u32, value: i32, timeou
     if timeout == 0 {
         return RC_TIMEOUT;
     }
-    {
+    let is_main = {
         let mut d = self_t.data.lock_or_recover();
         d.wake = false;
         d.wait_addr = addr;
         d.wait_result = 0;
-    }
+        d.id == MAIN_THREAD_ID
+    };
+    let wait_start = if is_main {
+        MAIN_WAIT_ACTIVE_LR.store(caller_lr, Ordering::Relaxed);
+        MAIN_WAIT_ACTIVE_ADDR.store(addr, Ordering::Relaxed);
+        Some(Instant::now())
+    } else {
+        None
+    };
     kstate()
         .lock_or_recover()
         .addr_waiters
         .push(Arc::clone(&self_t));
-    if !block_thread(&self_t, timeout) {
+    let woken = block_thread(&self_t, timeout);
+    if let Some(t0) = wait_start {
+        MAIN_WAIT_ACTIVE_ADDR.store(0, Ordering::Relaxed);
+        let ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        MAIN_WAIT_COUNT.fetch_add(1, Ordering::Relaxed);
+        MAIN_WAIT_NS.fetch_add(ns, Ordering::Relaxed);
+        if ns >= MAIN_WAIT_MAX_NS.load(Ordering::Relaxed) {
+            MAIN_WAIT_MAX_NS.store(ns, Ordering::Relaxed);
+            MAIN_WAIT_MAX_ADDR.store(addr, Ordering::Relaxed);
+            MAIN_WAIT_MAX_LR.store(caller_lr, Ordering::Relaxed);
+        }
+    }
+    if !woken {
         let mut ks = kstate().lock_or_recover();
         remove_thread(&mut ks.addr_waiters, &self_t);
         return RC_TIMEOUT;
@@ -267,6 +338,35 @@ pub(crate) fn svc_signal_to_address(addr: u64, sig_type: u32, value: i32, count:
     RC_OK
 }
 
+/// Park `self_t` on its condvar until `sync_seq` advances (from `notify_all_locked`), `cancel` is set, or
+/// `deadline` expires. Returns `true` only if `deadline` expired with no wake/cancel.
+///
+/// Re-checking `sync_seq` and `cancel` under `self_t.data` after releasing `KERNEL_LOCK` closes the lost-wakeup
+/// window where `notify_all_locked()` or `svcCancelSynchronization` ran between `KERNEL_LOCK.unlock_all()` and
+/// `cv.wait`.
+pub(crate) fn wait_sync_park(self_t: &Arc<KThread>, seq: u64, deadline: Option<Instant>) -> bool {
+    let mut d = self_t.data.lock_or_recover();
+    if let Some(dl) = deadline {
+        while d.sync_seq == seq && !d.cancel {
+            let now = Instant::now();
+            if now >= dl {
+                return true;
+            }
+            let (guard, res) = self_t.cv.wait_timeout_or_recover(d, dl - now);
+            d = guard;
+            if res.timed_out() && d.sync_seq == seq && !d.cancel {
+                return true;
+            }
+        }
+        false
+    } else {
+        while d.sync_seq == seq && !d.cancel {
+            d = self_t.cv.wait_or_recover(d);
+        }
+        false
+    }
+}
+
 pub(crate) fn svc_wait_synchronization(
     c: &mut AcnhCpu,
     handles_ptr: u64,
@@ -333,36 +433,19 @@ pub(crate) fn svc_wait_synchronization(
         if timeout == 0 {
             return RC_TIMEOUT;
         }
-        {
+        let seq = {
             let mut d = self_t.data.lock_or_recover();
             if d.cancel {
                 d.cancel = false;
                 return RC_CANCELLED;
             }
-        }
+            d.sync_seq
+        };
         let depth = KERNEL_LOCK.unlock_all();
-        if let Some(dl) = deadline {
-            let now = Instant::now();
-            if now >= dl {
-                KERNEL_LOCK.relock_all(depth);
-                if ready_idx(&handles).is_none() {
-                    return RC_TIMEOUT;
-                }
-                continue;
-            }
-            let d = self_t.data.lock_or_recover();
-            let (_g, res) = self_t.cv.wait_timeout_or_recover(d, dl - now);
-            let timed_out = res.timed_out();
-            drop(_g);
-            KERNEL_LOCK.relock_all(depth);
-            if timed_out && ready_idx(&handles).is_none() {
-                return RC_TIMEOUT;
-            }
-        } else {
-            let d = self_t.data.lock_or_recover();
-            let _g = self_t.cv.wait_or_recover(d);
-            drop(_g);
-            KERNEL_LOCK.relock_all(depth);
+        let timed_out = wait_sync_park(&self_t, seq, deadline);
+        KERNEL_LOCK.relock_all(depth);
+        if timed_out && ready_idx(&handles).is_none() {
+            return RC_TIMEOUT;
         }
     }
 }
@@ -428,6 +511,10 @@ pub(crate) fn alloc_handle() -> u32 {
 pub(crate) fn notify_all_locked() {
     let waiters: Vec<Arc<KThread>> = kstate().lock_or_recover().sync_waiters.clone();
     for t in waiters {
+        {
+            let mut d = t.data.lock_or_recover();
+            d.sync_seq = d.sync_seq.wrapping_add(1);
+        }
         t.cv.notify_one();
     }
 }
@@ -786,7 +873,9 @@ pub(crate) fn svc_impl(c: &mut AcnhCpu, imm: u32, pc: u64) {
             };
             (host().vm_set)(c.x[0], c.x[1], st, 0);
         }
-        0x34 => rc = svc_wait_for_address(c.x[0], c.x[1] as u32, c.x[2] as i32, c.x[3] as i64),
+        0x34 => {
+            rc = svc_wait_for_address(c.x[0], c.x[1] as u32, c.x[2] as i32, c.x[3] as i64, c.x[30])
+        }
         0x35 => rc = svc_signal_to_address(c.x[0], c.x[1] as u32, c.x[2] as i32, c.x[3] as i32),
         0x36 => {}
         0x45 => {

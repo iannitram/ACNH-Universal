@@ -86,6 +86,14 @@ fn mac_packages_without_the_mods_when_they_cannot_be_fetched() {
     let mut fake = Fake::with_mac_tools();
     fake.fail_bundle = true;
     let zip = prepare_with(&req, Hub::Mac, &mut fake, Path::new("/h"), &mut |_| {}).unwrap();
+    // The failure is reported, not swallowed: the package goes on without the mods.
+    assert!(
+        fake.warnings
+            .iter()
+            .any(|warning| warning.contains("could not resolve host")),
+        "{:?}",
+        fake.warnings
+    );
     let n = fake.args.len();
     assert!(fake.args[n - 2].iter().any(|a| a == "tools/bundle_mods.sh"));
     assert_eq!(fake.args[n - 1][0], "tools/package_mac.sh");

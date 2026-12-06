@@ -21,4 +21,28 @@ inline std::string glyph_layout(const std::string& setting, const std::string& k
     return kind == "xbox" || kind == "playstation" || kind == "generic" ? "xbox" : "console";
 }
 
+// The button-icon archive picked for a pad: the icon style (controls.glyphs) and the face-button layout (input.layout),
+// both settings and the kind of pad in hand ("" for none). "auto" style follows the pad (an unnamed pad, "generic",
+// takes the Xbox icons; no pad keeps the Switch ones); an unknown style is "switch".
+struct GlyphPick {
+    std::string style, layout;
+    bool operator==(const GlyphPick& o) const { return style == o.style && layout == o.layout; }
+    bool operator!=(const GlyphPick& o) const { return !(*this == o); }
+};
+
+inline GlyphPick glyph_pick(const std::string& style_setting, const std::string& layout_setting,
+                            const std::string& kind) {
+    std::string style = style_setting;
+    if (style == "auto") style = kind == "generic" ? "xbox" : kind;
+    if (style != "xbox" && style != "playstation" && style != "switch") style = "switch";
+    return {style, glyph_layout(layout_setting, kind)};
+}
+
+// The game opens the archive once, while booting, so a pad that connects afterwards (or changes kind) is only seen
+// by it at its next open. This tells the runtime when that has happened: `served` is the pick the game was given
+// ("" style: none yet) and `now` the pick for the pad in hand.
+inline bool glyph_pick_stale(const GlyphPick& served, const GlyphPick& now) {
+    return !served.style.empty() && served != now;
+}
+
 }  // namespace nx

@@ -26,6 +26,9 @@ player = ["dep:cmake"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(acnh_sdl_host)'] }
 
 [dependencies]
+# AES-128 in CTR mode for the save unlinker (src/aes_ctr.rs), the RustCrypto family already in the lock (cipher 0.5).
+aes = "0.9"
+ctr = "0.10"
 
 # The plain POSIX and Mach calls of the Linux and macOS hosts (src/platform/unix.rs). Android has
 # its own host and does not use it.
@@ -48,6 +51,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Performance",
     "Win32_System_Threading",
 ] }
+
+# Sleep and wake of the Mac (`src/platform/sdl/sleep.rs`, issue #477): the same crates the iPad
+# player already uses, here for an NSWorkspace observer (AppKit is linked by SDL).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+block2 = "0.6"
 
 # The save-relay adapter in the iPad's player (`src/relay.rs`, issue #172): the same
 # `acnh_core::relay` as the Mac and the PC. `keyring` stays off (the Keychain store is
@@ -73,6 +83,10 @@ acnh-core = { path = "../core", features = ["relay", "hub"] }
 save-relay = { git = "https://github.com/iannitram/save-relay", rev = "1bb84b888f43c531afe3181b0888098979df71cb", default-features = false, features = ["ffi"] }
 serde_json = "1"
 
+# The lib tests use it on every target.
+[dev-dependencies]
+tempfile = "3"
+
 # The tests include `src/relay.rs` and run it with fakes on every desktop runner.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dev-dependencies]
 acnh-core = { path = "../core", features = ["relay"] }
@@ -80,7 +94,6 @@ save-relay = { git = "https://github.com/iannitram/save-relay", rev = "1bb84b888
 serde_json = "1"
 # `tests/ios_appgame.rs`: decoy files and their hashes.
 sha2 = "0.10"
-tempfile = "3"
 
 [build-dependencies]
 cbindgen = { version = "0.27", default-features = false }

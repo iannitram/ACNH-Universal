@@ -44,7 +44,10 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -61,6 +64,9 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.net.ssl.SSLException;
 
 public class GameDownload extends Service {
     // Where the game waits, inside save-relay's Dropbox app folder.
@@ -72,9 +78,17 @@ public class GameDownload extends Service {
     private static final int JOB_ID = 230;
     private static final int TRIES = 30;  // network errors in a row before it stops
 
+    // Shown while the download server is blocked but Dropbox's API server answers: the player can fix this.
+    static final String BLOCKED = "This network blocks Dropbox's download server (content.dropboxapi.com). "
+            + "Try another Wi-Fi network or a VPN. Still trying...";
+    private static final String BLOCKED_GIVE_UP = "This network blocks Dropbox's download server "
+            + "(content.dropboxapi.com). Try another Wi-Fi network or a VPN, then open the app to go on.";
+
     // What the home screen draws while it is open (read on its own thread; written here).
     static volatile boolean running;
     static volatile long done, total;
+    // When a current run last added bytes, so Home can tell a working download from one that stopped moving.
+    static volatile long progressAt;
     static volatile String status = "", error;
     static volatile boolean finished;
 
@@ -151,6 +165,7 @@ public class GameDownload extends Service {
         running = true;
         finished = false;
         error = null;
+        progressAt = SystemClock.elapsedRealtime();  // a fresh run counts as moving before its first byte
         if (sharedWake == null) {
             sharedWake = appCtx.getSystemService(PowerManager.class)
                     .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "acnh:download");
@@ -187,6 +202,20 @@ public class GameDownload extends Service {
         Runner.cancelAll();
         running = false;
         releaseWake();
+    }
+
+    // Ends a stuck run; its worker relaunches for the same sink, which never hears a stop (its stopSelf could end the
+    // service a new start just reached) (#672). False with no live worker, or one already stopped: the caller starts.
+    static boolean restartWorker() {
+        synchronized (GameDownload.class) {
+            if (worker == null || !worker.isAlive() || stopping) return false;
+            worker.interrupt();
+            stopping = true;
+            restart = true;
+            running = true;
+        }
+        Runner.cancelAll();
+        return true;
     }
 
     private static void releaseWake() {
@@ -331,9 +360,11 @@ public class GameDownload extends Service {
             String failed = DropboxAuth.failure();
             if (failed != null) throw new Fatal("Dropbox sign-in: " + failed);
             if (SystemClock.elapsedRealtime() > until) throw new Fatal("The Dropbox sign-in did not finish. Try again.");
+            progressAt = SystemClock.elapsedRealtime();
             update("Waiting for the Dropbox sign-in in the browser");
             Thread.sleep(500);
         }
+        progressAt = SystemClock.elapsedRealtime();
     }
 
     // The game's file list (acnh_core::appgame::Manifest, written by acnh-universal manifest).
@@ -381,8 +412,7 @@ public class GameDownload extends Service {
     }
 
     private void run() throws Exception {
-        final int gen;
-        synchronized (GameDownload.class) { gen = ++generation; }
+        final int gen = generation.incrementAndGet();
         runOf.set(gen);
         awaitSignIn();
         File part = partialDir(ctx), game = gameDir(ctx);
@@ -557,19 +587,21 @@ public class GameDownload extends Service {
 
     // Each run has a generation; a thread of an older run (a fetch still blocked in a read when its run ended)
     // finds its generation out of date and stops without touching the counter, the files or the notification.
-    private static volatile int generation;
+    // One atomic counter for both writers: run() plussed it under GameDownload.class, cancelAll() under Runner.class,
+    // so two plain ++ under different locks could interleave and lose a bump.
+    private static final AtomicInteger generation = new AtomicInteger();
     private static final ThreadLocal<Integer> runOf = new ThreadLocal<>();
     private static final Set<HttpURLConnection> open = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
 
     private static boolean stale() {
         Integer g = runOf.get();
-        return g != null && g != generation;
+        return g != null && g != generation.get();
     }
 
     // Ends every fetch of the current run at once: a blocked read in HttpURLConnection ignores interrupts but
     // throws when its connection is closed.
-    static synchronized void cancelAll() {
-        generation++;
+    static void cancelAll() {
+        generation.incrementAndGet();
         for (HttpURLConnection c : open) {
             try { c.disconnect(); } catch (Exception ignored) {}
         }
@@ -577,7 +609,9 @@ public class GameDownload extends Service {
     }
 
     private static synchronized void addDone(long n) {
-        if (!stale()) done += n;
+        if (stale()) return;
+        done += n;
+        if (n > 0) progressAt = SystemClock.elapsedRealtime();
     }
 
     // One file: fetched (resumed), checked against its hash, recorded as verified.
@@ -603,6 +637,39 @@ public class GameDownload extends Service {
         lists.verify(key);
     }
 
+    // True for the network errors a blocked TLS handshake or a dropped connection makes: the ones worth telling apart
+    // from Dropbox answering a bad status (it did answer). The cause chain is walked because the stack may wrap them.
+    static boolean connectionFailed(Exception e) {
+        Throwable t = e;
+        for (int i = 0; t != null && i < 5; i++, t = t.getCause())
+            if (t instanceof SSLException || t instanceof SocketException || t instanceof SocketTimeoutException)
+                return true;
+        return false;
+    }
+
+    // Whether Dropbox's API server answers from this network. Any HTTP status counts (400/401 included); only a failed
+    // connection means the whole network is down, not just the download server.
+    private static boolean apiReachable() {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL("https://api.dropboxapi.com/2/check/app").openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setDoOutput(true);
+            try (OutputStream o = c.getOutputStream()) {
+                o.write("{}".getBytes(StandardCharsets.UTF_8));
+            }
+            c.getResponseCode();
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     private void download(Item it, File f) throws Exception {
         long have = f.isFile() ? f.length() : 0;
         if (have > it.size) {
@@ -615,17 +682,38 @@ public class GameDownload extends Service {
             return;
         }
         int errors = 0;
+        int failures = 0;  // connection failures in a row: the API is probed on the third
+        boolean blocked = false, probed = false;  // this streak: the API answers while the download server does not
         while (have < it.size) {
             if (Thread.interrupted()) throw new InterruptedException();
             try {
                 fetch(REMOTE + "/" + it.path, have, f, false);
                 errors = 0;
+                failures = 0;
+                blocked = false;
+                probed = false;
             } catch (InterruptedException | Fatal e) {
                 throw e;
             } catch (Exception e) {
-                if (f.isFile() && f.length() > have) errors = 0;  // it was getting somewhere: a dropped connection
-                if (++errors >= TRIES) throw new Fatal("The download keeps failing (" + e.getMessage() + "). Open the app to try again.");
-                update("Waiting for the network (" + e.getMessage() + ")");
+                boolean grew = f.isFile() && f.length() > have;  // it was getting somewhere: a dropped connection
+                if (grew) errors = 0;
+                if (grew || !connectionFailed(e)) {
+                    failures = 0;
+                    blocked = false;
+                    probed = false;
+                } else {
+                    failures++;
+                }
+                if (++errors >= TRIES) {
+                    if (blocked) throw new Fatal(BLOCKED_GIVE_UP);
+                    throw new Fatal("The download keeps failing (" + e.getMessage()
+                            + "). Open the app to try again.");
+                }
+                if (failures >= 3 && !probed) {
+                    probed = true;
+                    blocked = apiReachable();
+                }
+                update(blocked ? BLOCKED : "Waiting for the network (" + e.getMessage() + ")");
                 Thread.sleep(Math.min(60_000L, 2000L * errors));
             }
             have = f.isFile() ? f.length() : 0;
@@ -635,14 +723,30 @@ public class GameDownload extends Service {
     private interface Call { byte[] run() throws Exception; }
 
     private byte[] withRetries(Call call) throws Exception {
+        int failures = 0;  // connection failures in a row: the API is probed on the third
+        boolean blocked = false, probed = false;  // this streak: the API answers while the download server does not
         for (int errors = 0; ; ) {
             try {
                 return call.run();
             } catch (InterruptedException | Fatal e) {
                 throw e;
             } catch (Exception e) {
-                if (++errors >= TRIES) throw e;
-                update("Waiting for the network (" + e.getMessage() + ")");
+                if (!connectionFailed(e)) {
+                    failures = 0;
+                    blocked = false;
+                    probed = false;
+                } else {
+                    failures++;
+                }
+                if (failures >= 3 && !probed) {
+                    probed = true;
+                    blocked = apiReachable();
+                }
+                if (++errors >= TRIES) {
+                    if (blocked) throw new Fatal(BLOCKED_GIVE_UP);
+                    throw e;
+                }
+                update(blocked ? BLOCKED : "Waiting for the network (" + e.getMessage() + ")");
                 Thread.sleep(Math.min(60_000L, 2000L * errors));
             }
         }
@@ -664,6 +768,7 @@ public class GameDownload extends Service {
                             && !anyCellular(cm))
                         return;
                 }
+            progressAt = SystemClock.elapsedRealtime();
             update(n == null ? "Waiting for the network" : "Waiting for Wi-Fi (the download never uses mobile data)");
             Thread.sleep(5000);
         }
@@ -762,6 +867,7 @@ public class GameDownload extends Service {
             int n;
             while ((n = in.read(buf)) > 0) {
                 md.update(buf, 0, n);
+                progressAt = SystemClock.elapsedRealtime();
                 if (Thread.interrupted()) throw new InterruptedException();
             }
         }

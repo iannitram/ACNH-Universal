@@ -62,6 +62,8 @@
 #include <acnh_runtime.h>
 
 #include "controller_kind.h"
+#include "device_class.h"
+#include "frame_rate_policy.h"
 #include "config.h"
 #include "driver_trial.h"
 #include "platform_android.h"
@@ -76,6 +78,11 @@
 namespace nx {
 void boot();
 }
+
+// Set once the game thread starts (#758). Cleared only just before this process asks for the start screen on its way
+// out (restart_app, open_start_screen): that new Home may begin in this process before _exit, and must not give way
+// to a game that is ending.
+static std::atomic<bool> g_game_running{false};
 
 // Save sync (issue #81; crates/runtime relay_android.rs, the JNI side in relay_android.cpp): the home screen pulls the
 // island before it starts the game; the game pushes it when it quits (synchronously, before the process ends) and
@@ -110,8 +117,8 @@ std::atomic<bool> g_visible{false};
 std::atomic<uint64_t> g_shown_count{0};  // window_shown_count
 
 // This thread's JNIEnv: attached for the scope when it was not already, and detached again at its end. A thread that
-// ends while attached aborts the app (ART: "Native thread exited without calling DetachCurrentThread"), which is what
-// the short-lived threads of Nextendo's sign-in and requests are.
+// ends while attached aborts the app (ART: "Native thread exited without calling DetachCurrentThread"), which is why
+// short-lived JNI threads use this scope.
 struct JniScope {
     JNIEnv* env = nullptr;
     bool attached = false;
@@ -244,6 +251,7 @@ void restart_app() {
     // word): a push not done in ~3 s stays marked waiting, and the new start right after sends it first.
     nx::log("relay: pushing the island before the restart");
     relay_after_game(true);
+    g_game_running.store(false);  // the Home asked for below starts the launcher, not back into this game (#758)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -268,6 +276,7 @@ void restart_app() {
 void open_start_screen() {
     nx::log("relay: pushing the island before returning to the start screen");
     relay_after_game(true);  // bounded, as the restart (#677)
+    g_game_running.store(false);  // the Home asked for below shows the start screen (#758)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
         jobject act = g_app->activity->clazz;
@@ -295,7 +304,7 @@ void open_start_screen() {
 }
 
 bool open_url_in_app(const std::string& url, const char* package) {
-    JniScope jni;  // Nextendo's sign-in thread opens the browser and then ends
+    JniScope jni;  // this thread may end after opening the browser
     JNIEnv* env = jni.env;
     if (!env) return false;
     jobject act = g_app->activity->clazz;
@@ -324,143 +333,6 @@ bool open_url_in_app(const std::string& url, const char* package) {
     }
     nx::log("app: nothing opens %s", url.c_str());
     return false;
-}
-
-bool open_sign_in(const std::string& url) {
-    {
-        JniScope jni;  // Nextendo's sign-in thread, which then waits for the redirect
-        JNIEnv* env = jni.env;
-        if (!env) return false;
-        jobject act = g_app->activity->clazz;
-        jclass actc = env->GetObjectClass(act);
-        jclass ic = env->FindClass("android/content/Intent");
-        if (!env->ExceptionCheck() && ic) {
-            jobject intent = env->NewObject(ic, env->GetMethodID(ic, "<init>", "()V"));
-            jobject pkg = env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageName", "()Ljava/lang/String;"));
-            env->CallObjectMethod(intent, env->GetMethodID(ic, "setClassName", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                                  pkg, env->NewStringUTF("io.github.acnhrecomp.SignIn"));
-            env->CallObjectMethod(intent, env->GetMethodID(ic, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                                  env->NewStringUTF("url"), env->NewStringUTF(url.c_str()));
-            // No FLAG_ACTIVITY_NEW_TASK: the screen goes on top of the game, in its task, and closing it returns there.
-            if (!env->ExceptionCheck())
-                env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
-            if (!env->ExceptionCheck()) {
-                nx::log("app: Nextendo's sign-in page opened in the app");
-                return true;
-            }
-        }
-        env->ExceptionClear();
-    }
-    nx::log("app: the sign-in screen did not start: the browser instead");
-    return open_url_in_app(url, nullptr);
-}
-
-// nextendo_http.cpp on Android, where there is no curl: java.net.HttpURLConnection, so Android's own TLS and its
-// certificate store check nextendo.network. Redirects are followed (same protocol); errors read the error stream.
-bool https_request(const std::string& method, const std::string& url,
-                   const std::vector<std::pair<std::string, std::string>>& headers, const std::string& body,
-                   int& status, std::string& out, std::string& error) {
-    status = 0, out.clear(), error.clear();
-    JniScope jni;
-    JNIEnv* env = jni.env;
-    if (!env) {
-        error = "no Java VM";
-        return false;
-    }
-    std::vector<jobject> refs;  // local references, released at the end (a request can run on a long-lived thread)
-    auto keep = [&](jobject o) { if (o) refs.push_back(o); return o; };
-    auto failed = [&](const char* what) {
-        if (!env->ExceptionCheck()) return false;
-        jthrowable t = env->ExceptionOccurred();
-        env->ExceptionClear();
-        error = what;
-        if (t) {
-            // The exception's class (java.net.SocketTimeoutException), never its message: this text goes into the log,
-            // which players post, and a connection's message can have the phone's own address.
-            jclass tc = env->GetObjectClass(t), cc = env->GetObjectClass(tc);
-            if (jmethodID name = env->GetMethodID(cc, "getName", "()Ljava/lang/String;")) {
-                if (jstring m = static_cast<jstring>(env->CallObjectMethod(tc, name)); m && !env->ExceptionCheck()) {
-                    const char* c = env->GetStringUTFChars(m, nullptr);
-                    if (c) error += std::string(": ") + c, env->ReleaseStringUTFChars(m, c);
-                    env->DeleteLocalRef(m);
-                }
-            }
-            if (env->ExceptionCheck()) env->ExceptionClear();
-            env->DeleteLocalRef(cc), env->DeleteLocalRef(tc), env->DeleteLocalRef(t);
-        }
-        return true;
-    };
-    auto done = [&](bool ok) {
-        for (jobject o : refs) env->DeleteLocalRef(o);
-        return ok;
-    };
-    jclass urlc = static_cast<jclass>(keep(env->FindClass("java/net/URL")));
-    jclass connc = static_cast<jclass>(keep(env->FindClass("java/net/HttpURLConnection")));
-    jclass osc = static_cast<jclass>(keep(env->FindClass("java/io/OutputStream")));
-    jclass isc = static_cast<jclass>(keep(env->FindClass("java/io/InputStream")));
-    if (failed("Java classes") || !urlc || !connc || !osc || !isc) return done(false);
-    jobject u = keep(env->NewObject(urlc, env->GetMethodID(urlc, "<init>", "(Ljava/lang/String;)V"),
-                                    keep(env->NewStringUTF(url.c_str()))));
-    if (failed("bad URL")) return done(false);
-    jobject conn = keep(env->CallObjectMethod(u, env->GetMethodID(urlc, "openConnection", "()Ljava/net/URLConnection;")));
-    if (failed("could not open the connection") || !conn) return done(false);
-    // Every call that may throw is checked before the next one: JNI must not be called with an exception pending.
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setRequestMethod", "(Ljava/lang/String;)V"),
-                        keep(env->NewStringUTF(method.c_str())));
-    if (failed("bad method")) return done(false);
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setConnectTimeout", "(I)V"), jint(15000));  // as curl's
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setReadTimeout", "(I)V"), jint(45000));
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setInstanceFollowRedirects", "(Z)V"), jboolean(JNI_TRUE));
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "setUseCaches", "(Z)V"), jboolean(JNI_FALSE));
-    if (failed("could not set up the connection")) return done(false);
-    jmethodID setp = env->GetMethodID(connc, "setRequestProperty", "(Ljava/lang/String;Ljava/lang/String;)V");
-    for (const auto& [k, v] : headers) {
-        env->CallVoidMethod(conn, setp, keep(env->NewStringUTF(k.c_str())), keep(env->NewStringUTF(v.c_str())));
-        if (failed("bad request header")) return done(false);
-    }
-    if (!body.empty()) {
-        env->CallVoidMethod(conn, env->GetMethodID(connc, "setDoOutput", "(Z)V"), jboolean(JNI_TRUE));
-        jobject os = keep(env->CallObjectMethod(conn, env->GetMethodID(connc, "getOutputStream", "()Ljava/io/OutputStream;")));
-        if (failed("could not connect") || !os) return done(false);
-        jbyteArray b = static_cast<jbyteArray>(keep(env->NewByteArray(jsize(body.size()))));
-        if (failed("out of memory") || !b) return done(false);
-        env->SetByteArrayRegion(b, 0, jsize(body.size()), reinterpret_cast<const jbyte*>(body.data()));
-        env->CallVoidMethod(os, env->GetMethodID(osc, "write", "([B)V"), b);
-        if (failed("could not send the request")) return done(false);
-        env->CallVoidMethod(os, env->GetMethodID(osc, "close", "()V"));
-        if (failed("could not send the request")) return done(false);
-    }
-    status = env->CallIntMethod(conn, env->GetMethodID(connc, "getResponseCode", "()I"));
-    if (failed("no response") || status <= 0) {  // -1: not a valid HTTP response
-        if (status <= 0 && error.empty()) error = "not a valid HTTP response";
-        status = 0;
-        return done(false);
-    }
-    jobject in = keep(env->CallObjectMethod(conn, env->GetMethodID(connc, status >= 400 ? "getErrorStream" : "getInputStream",
-                                                                    "()Ljava/io/InputStream;")));
-    if (env->ExceptionCheck()) env->ExceptionClear(), in = nullptr;  // no body (a 204, or an error without one)
-    if (in) {
-        jbyteArray buf = static_cast<jbyteArray>(keep(env->NewByteArray(16384)));
-        if (failed("out of memory") || !buf) return done(false);
-        jmethodID rd = env->GetMethodID(isc, "read", "([B)I");
-        for (;;) {
-            const jint n = env->CallIntMethod(in, rd, buf);
-            if (failed("the response was cut off")) return done(false);
-            if (n < 0) break;
-            const size_t at = out.size();
-            out.resize(at + size_t(n));
-            env->GetByteArrayRegion(buf, 0, n, reinterpret_cast<jbyte*>(out.data() + at));
-            if (out.size() > (16u << 20)) {  // the account API's answers are small
-                error = "response too large";
-                break;
-            }
-        }
-        env->CallVoidMethod(in, env->GetMethodID(isc, "close", "()V"));
-        if (env->ExceptionCheck()) env->ExceptionClear();
-    }
-    env->CallVoidMethod(conn, env->GetMethodID(connc, "disconnect", "()V"));
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    return done(error.empty());
 }
 
 void sleep_ns(int64_t ns) {
@@ -836,31 +708,42 @@ float scale_for_gpu(const std::string& name) {
     return mali >= 76 ? k900 : 2.0f / 3;
 }
 
-// scale_for_gpu of this phone's GPU (queried once, before the game starts its renderer).
-float default_render_scale() {
-    static float scale = [] {
+// The Vulkan device name of this phone's GPU (queried once, before the game starts its renderer; "" when unreadable).
+const std::string& gpu_device_name() {
+    static const std::string name = [] {
         auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(vulkan_get_instance_proc_addr());
-        if (!gipa) return 2.0f / 3;
+        if (!gipa) return std::string();
         auto create = reinterpret_cast<PFN_vkCreateInstance>(gipa(nullptr, "vkCreateInstance"));
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.apiVersion = VK_API_VERSION_1_1;
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         ci.pApplicationInfo = &app;
         VkInstance inst = VK_NULL_HANDLE;
-        if (!create || create(&ci, nullptr, &inst) != VK_SUCCESS) return 2.0f / 3;
+        if (!create || create(&ci, nullptr, &inst) != VK_SUCCESS) return std::string();
         auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(gipa(inst, "vkEnumeratePhysicalDevices"));
         auto props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(gipa(inst, "vkGetPhysicalDeviceProperties"));
         auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(gipa(inst, "vkDestroyInstance"));
-        uint32_t n = 1;
+        std::string n;
+        uint32_t cnt = 1;
         VkPhysicalDevice pd = VK_NULL_HANDLE;
-        float s = 2.0f / 3;
-        if (enumerate(inst, &n, &pd) >= 0 && n && pd) {
+        if (enumerate(inst, &cnt, &pd) >= 0 && cnt && pd) {
             VkPhysicalDeviceProperties p{};
             props(pd, &p);
-            s = scale_for_gpu(p.deviceName);
-            nx::log("gpu: %s -> default render scale %.2f", p.deviceName, s);
+            n = p.deviceName;
         }
         destroy(inst, nullptr);
+        return n;
+    }();
+    return name;
+}
+
+// scale_for_gpu of this phone's GPU.
+float default_render_scale() {
+    static float scale = [] {
+        const std::string& name = gpu_device_name();
+        if (name.empty()) return 2.0f / 3;
+        const float s = scale_for_gpu(name);
+        nx::log("gpu: %s -> default render scale %.2f", name.c_str(), s);
         return s;
     }();
     return scale;
@@ -1395,21 +1278,6 @@ struct sigaction g_previous[32];  // the handlers before ours (debuggerd's)
 
 void crash(int sig, siginfo_t* info, void* uc);
 
-// Something else in the process that sets its own fault handler (the WebView of Nextendo's sign-in may, as Chromium
-// does) takes the faults the game needs (write_watch_fault). Ours is put back on top when the game is in front again.
-// The newcomer is not chained: it likely saved ours as its previous one, and chaining back would loop on a real crash.
-void keep_signal_handlers() {
-    for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) {
-        struct sigaction cur{};
-        if (sigaction(s, nullptr, &cur) != 0 || ((cur.sa_flags & SA_SIGINFO) && cur.sa_sigaction == crash)) continue;
-        struct sigaction sa{};
-        sa.sa_sigaction = crash;
-        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-        sigaction(s, &sa, nullptr);
-        nx::log("app: signal %d had another handler: the game's own is back on top", s);
-    }
-}
-
 void crash(int sig, siginfo_t* info, void* uc) {
     if ((sig == SIGSEGV || sig == SIGBUS) && nx::plat::write_watch_fault(info->si_addr)) return;  // memory.rs
     nx::log("CRASH: signal %d, fault address %p", sig, info->si_addr);
@@ -1501,7 +1369,7 @@ std::vector<nx::plat::GamepadInfo> gamepads_connected(android_app* app) {
             if (!d) continue;
             const jint src = env->CallIntMethod(d, src_m);
             const bool virt = env->CallBooleanMethod(d, virt_m);
-            if (!virt && ((src & 0x401) == 0x401 || (src & 0x1000010) == 0x1000010)) {  // SOURCE_GAMEPAD / _JOYSTICK
+            if (nx::plat::is_physical_pad(src, virt)) {  // SOURCE_GAMEPAD / _JOYSTICK, by the whole mask
                 nx::plat::GamepadInfo pad{v[k], env->CallIntMethod(d, vendor_m), env->CallIntMethod(d, product_m), {}};
                 if (auto name = static_cast<jstring>(env->CallObjectMethod(d, name_m))) {
                     if (const char* c = env->GetStringUTFChars(name, nullptr)) {
@@ -1565,7 +1433,6 @@ void on_cmd(android_app* app, int32_t cmd) {
         case APP_CMD_RESUME:
             nx::plat::driver_trial_paused(false);
             game_mode_sync(app);  // the player may have picked another mode in the game dashboard
-            keep_signal_handlers();  // back from Nextendo's sign-in screen, whose WebView may have set its own
             acnh_relay_android_resume(g_root.c_str(), g_cache_dir.c_str());  // a mark the pause could not write back
             audio_pause(false);
             rumble_resumed(true);
@@ -1784,6 +1651,12 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_Home_nativeLoadGa
     return env->NewStringUTF(nx::plat::load_game(str(folder), str(files)).c_str());
 }
 
+// The home screen asks this before doing anything (#758). With the game already running in this process, a second
+// NativeActivity would take over its window and the picture would stop for good, so the home screen gives way to it.
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_acnhrecomp_Home_nativeGameRunning(JNIEnv*, jclass) {
+    return g_game_running.load() ? JNI_TRUE : JNI_FALSE;
+}
+
 // The in-app download (android/java/.../GameDownload.java) refuses a game whose file list names another NX_GAME_ABI
 // before fetching it (#367): the same check load_game makes on the game library.
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_GameDownload_nativeGameAbi(JNIEnv* env, jclass) {
@@ -1853,6 +1726,12 @@ static void window_frame_rate(ANativeWindow* w) {
         nx::log("android: window frame rate: ANativeWindow_setFrameRate not found");
         return;
     }
+    // Set on every GPU by default; video.window_frame_rate = off skips it (policy: frame_rate_policy.h).
+    const std::string mode = nx::config_get("video.window_frame_rate", "auto");
+    if (!nx::plat::should_set_window_frame_rate(mode)) {
+        nx::log("android: window frame rate: skipped (video.window_frame_rate=%s)", mode.c_str());
+        return;
+    }
     const float fps = nx::config_get("video.frame_rate", "30") == "60" ? 60.f : 30.f;
     const int r = fn(w, fps, 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */);
     nx::log("android: window frame rate %.0f fps: %s", fps, r == 0 ? "set" : "refused");
@@ -1919,6 +1798,110 @@ static void pgo_writer(void*) {
 }
 #endif
 
+// ---- the device class (issue #670, runtime/src/device_class.h) ------------------------------------------------
+
+// The display's smallest side in dp, from the largest window it allows (WindowManager.getMaximumWindowMetrics, API
+// 30): a game started in split screen still counts the whole display. Before API 30, or if that fails, the current
+// configuration's smallest width. -1 when nothing answers.
+static int display_smallest_dp(JNIEnv* env, jobject act) {
+    int sw = -1;
+    jclass actc = env->GetObjectClass(act);
+    jmethodID get_wm = env->GetMethodID(actc, "getWindowManager", "()Landroid/view/WindowManager;");
+    if (env->ExceptionCheck()) env->ExceptionClear(), get_wm = nullptr;
+    jobject wm = get_wm ? env->CallObjectMethod(act, get_wm) : nullptr;
+    if (env->ExceptionCheck()) env->ExceptionClear(), wm = nullptr;
+    if (wm && android_get_device_api_level() >= 30) {
+        jclass wmc = env->GetObjectClass(wm);
+        jmethodID max = env->GetMethodID(wmc, "getMaximumWindowMetrics", "()Landroid/view/WindowMetrics;");
+        if (env->ExceptionCheck()) env->ExceptionClear(), max = nullptr;
+        jobject metrics = max ? env->CallObjectMethod(wm, max) : nullptr;
+        if (env->ExceptionCheck()) env->ExceptionClear(), metrics = nullptr;
+        if (metrics) {
+            jclass mc = env->GetObjectClass(metrics);
+            jmethodID get_bounds = env->GetMethodID(mc, "getBounds", "()Landroid/graphics/Rect;");
+            if (env->ExceptionCheck()) env->ExceptionClear(), get_bounds = nullptr;
+            jobject bounds = get_bounds ? env->CallObjectMethod(metrics, get_bounds) : nullptr;
+            if (env->ExceptionCheck()) env->ExceptionClear(), bounds = nullptr;
+            const int32_t dpi = nx::plat::g_app && nx::plat::g_app->config ? AConfiguration_getDensity(nx::plat::g_app->config) : 0;
+            if (bounds && dpi > 0) {
+                jclass rc = env->GetObjectClass(bounds);
+                // One JNI call at a time, each checked: none may run with an exception pending.
+                auto int_of = [&](const char* name) {
+                    jmethodID m = env->GetMethodID(rc, name, "()I");
+                    if (env->ExceptionCheck()) env->ExceptionClear(), m = nullptr;
+                    int v = m ? env->CallIntMethod(bounds, m) : 0;
+                    if (env->ExceptionCheck()) env->ExceptionClear(), v = 0;
+                    return v;
+                };
+                const int w = int_of("width");
+                const int h = w > 0 ? int_of("height") : 0;
+                if (w > 0 && h > 0) sw = std::min(w, h) * 160 / dpi;
+                env->DeleteLocalRef(rc);
+            }
+            if (bounds) env->DeleteLocalRef(bounds);
+            env->DeleteLocalRef(mc);
+            env->DeleteLocalRef(metrics);
+        }
+        env->DeleteLocalRef(wmc);
+    }
+    if (wm) env->DeleteLocalRef(wm);
+    env->DeleteLocalRef(actc);
+    if (sw <= 0 && nx::plat::g_app && nx::plat::g_app->config) sw = AConfiguration_getSmallestScreenWidthDp(nx::plat::g_app->config);
+    return sw;
+}
+
+// Whether the device has a hinge: PackageManager.hasSystemFeature("android.hardware.sensor.hinge_angle").
+static bool has_hinge(JNIEnv* env, jobject act) {
+    jclass actc = env->GetObjectClass(act);
+    jmethodID get_pm = env->GetMethodID(actc, "getPackageManager", "()Landroid/content/pm/PackageManager;");
+    if (env->ExceptionCheck()) env->ExceptionClear(), get_pm = nullptr;
+    jobject pm = get_pm ? env->CallObjectMethod(act, get_pm) : nullptr;
+    bool hinge = false;
+    if (env->ExceptionCheck()) env->ExceptionClear(), pm = nullptr;
+    if (pm) {
+        jclass pmc = env->GetObjectClass(pm);
+        jmethodID has = env->GetMethodID(pmc, "hasSystemFeature", "(Ljava/lang/String;)Z");
+        if (env->ExceptionCheck()) env->ExceptionClear(), has = nullptr;
+        jstring name = has ? env->NewStringUTF("android.hardware.sensor.hinge_angle") : nullptr;
+        if (name) hinge = env->CallBooleanMethod(pm, has, name);
+        if (env->ExceptionCheck()) env->ExceptionClear(), hinge = false;
+        if (name) env->DeleteLocalRef(name);
+        env->DeleteLocalRef(pmc);
+        env->DeleteLocalRef(pm);
+    }
+    env->DeleteLocalRef(actc);
+    return hinge;
+}
+
+// This device's class target, found once (the first call is in android_main, before config.ini is applied).
+// No JNI (no activity yet): a phone, the lighter target.
+static nx::plat::ClassTarget device_target() {
+    static const nx::plat::ClassTarget target = [] {
+        int sw = -1;
+        bool hinge = false;
+        JNIEnv* env = nullptr;
+        ANativeActivity* act = nx::plat::g_app ? nx::plat::g_app->activity : nullptr;
+        if (act && act->vm && act->clazz && act->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
+            sw = display_smallest_dp(env, act->clazz);
+            hinge = has_hinge(env, act->clazz);
+        }
+        const auto c = nx::plat::classify_device(sw, hinge);
+        const auto t = nx::plat::class_target(c);
+        nx::log("android: device class %s (display %d dp, hinge %s): %s, %d fps", nx::plat::device_class_name(c), sw,
+                hinge ? "yes" : "no", t.docked ? "docked 1080p" : "handheld 720p", t.fps);
+        return t;
+    }();
+    return target;
+}
+
+// video.mode as started before config.ini: config.txt's NX_HANDHELD, or the device class's (android_main).
+static bool g_started_handheld = true;
+
+namespace nx::plat {
+// The settings screen's default for video.mode (shown when config.ini has none): what was applied at start.
+std::string default_video_mode() { return g_started_handheld ? "handheld" : "docked"; }
+}  // namespace nx::plat
+
 extern "C" void android_main(android_app* app) {
     using namespace nx::plat;
     g_app = app;
@@ -1946,10 +1929,19 @@ extern "C" void android_main(android_app* app) {
         }
         // NX_HANDHELD=0 in config.txt (the launcher's TV mode): docked, 1080p. services/am_set.rs tests only whether the variable
         // exists, so "0" must remove it.
+        // Without either, the device class's target (#670): a tablet docked (1080p), a phone or foldable handheld
+        // (720p). config.ini's video.mode, applied next, still wins either way. Found here in every case, on this
+        // thread: the settings screen asks again later from a game thread, which must not attach to Java.
+        const nx::plat::ClassTarget target = device_target();
         if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
             unsetenv("NX_HANDHELD");
-        else
+        else if (!target.docked)
             setenv("NX_HANDHELD", "1", 0);
+        // Handheld as config_is_handheld (crates/runtime/src/config.rs) reads the variable: a value of "", "false" or
+        // "off" is docked, though the variable exists. Not just whether it exists, or the settings default would
+        // disagree with the mode the game runs in.
+        const char* hv = getenv("NX_HANDHELD");
+        g_started_handheld = hv && hv[0] && hv[0] != '0' && std::strcmp(hv, "false") != 0 && std::strcmp(hv, "off") != 0;
     }
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.
     // Without it the game language, frame generation and the frame rate chosen there were ignored on Android.
@@ -2035,6 +2027,7 @@ extern "C" void android_main(android_app* app) {
             start_thread(pgo_writer, nullptr, 1 << 20);
 #endif
             start_thread(game_thread, nullptr, 256ull << 20);  // the guest main thread; deep host recursion
+            g_game_running.store(true);
         }
         if (started) sleep_ns(2'000'000);
         // The phone's keyboard while one of the settings screen's text fields is being edited (TextInput.java). It is

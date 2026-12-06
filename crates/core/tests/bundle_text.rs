@@ -185,6 +185,19 @@ fn forbidden_parts_anywhere() {
 }
 
 #[test]
+fn desktop_fan_mods_under_mods_are_allowed() {
+    all(
+        "mods/bundle.txt mods/ptbr/romfs/a.msbt mods/speedfix60/romfs/exefs/main",
+        false,
+    );
+    // The name checks still hold inside the fan mods, and `root/mods` is still device-owned.
+    all(
+        "mods/speedfix60/romfs/prod.keys mods/libacnh_game.so root/mods/x",
+        true,
+    );
+}
+
+#[test]
 fn forbidden_device_owned_first_part_only() {
     all(
         "root root/a root/config.ini root/mods/ptbr/x logs logs/x",

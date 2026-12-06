@@ -17,6 +17,7 @@
 
 #include <nx/runtime.h>
 
+#include "controller_kind.h"
 #include "platform.h"
 #include "platform_android.h"
 
@@ -168,7 +169,7 @@ struct Motors {
         if (!ok()) return;
         const bool virt = env->CallBooleanMethod(dev, is_virtual);
         // SOURCE_GAMEPAD / SOURCE_JOYSTICK, as the controllers platform_android_wrapper.cpp looks for
-        if (!ok() || virt || ((src & 0x401) != 0x401 && (src & 0x1000010) != 0x1000010)) return;
+        if (!ok() || !nx::plat::is_physical_pad(src, virt)) return;
 
         jobject vibrator = nullptr, manager = nullptr;
         jsize count = 0;

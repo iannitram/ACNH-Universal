@@ -89,10 +89,26 @@ if(MSVC)
     # /EHs, not /EHsc: the player catches C++ exceptions (nx::LongJmp), and clang-cl has them off. The "c" would let the
     # compiler assume an extern "C" function never throws, so it may drop the catch around a call such as
     # acnh_loader_call, which throws the guest's longjmp (issue #682; tests/eh_extern_c_test.cpp).
-    # CMake's own default CMAKE_CXX_FLAGS holds /EHsc for MSVC and clang-cl, and a later /EHs does not cancel it:
-    # it is replaced here (every target below, the player and the tests, takes the flags from this directory).
-    string(REPLACE "/EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    # CMake's own default flags hold /EHsc (and clang-cl spells it -EHsc) for MSVC and clang-cl, and a later /EHs does
+    # not cancel it: it is replaced here, in the base flags and every configuration's (every target below, the player
+    # and the tests, takes the flags from this directory).
+    string(REGEX REPLACE "[-/]EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+    foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+        string(REGEX REPLACE "[-/]EHsc" "/EHs" CMAKE_CXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+    endforeach()
     add_compile_options(/EHs)
+    if(MSVC OR CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        foreach(flags
+                CMAKE_CXX_FLAGS
+                CMAKE_CXX_FLAGS_DEBUG
+                CMAKE_CXX_FLAGS_RELEASE
+                CMAKE_CXX_FLAGS_RELWITHDEBINFO
+                CMAKE_CXX_FLAGS_MINSIZEREL)
+            if("${${flags}}" MATCHES "EHsc")
+                message(FATAL_ERROR "${flags} still contains EHsc (${${flags}}); it must be /EHs so the player can catch C++ exceptions (issue #682)")
+            endif()
+        endforeach()
+    endif()
     if(NX_X86_LEVEL STREQUAL "v3")
         add_compile_options(/arch:AVX2)
     endif()
@@ -153,9 +169,21 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(aspect_test tests/aspect_test.cpp runtime/src/nvn/nvn_aspect.cpp)
     target_include_directories(aspect_test PRIVATE runtime/src/nvn)
     add_test(NAME aspect COMMAND aspect_test)
+    add_executable(device_class_test tests/device_class_test.cpp)
+    target_include_directories(device_class_test PRIVATE runtime/src)
+    add_test(NAME device_class COMMAND device_class_test)
+    add_executable(frame_rate_policy_test tests/frame_rate_policy_test.cpp)
+    target_include_directories(frame_rate_policy_test PRIVATE runtime/src)
+    add_test(NAME frame_rate_policy COMMAND frame_rate_policy_test)
     add_executable(pacing_test tests/pacing_test.cpp)
     target_include_directories(pacing_test PRIVATE runtime/src runtime/src/nvn)
     add_test(NAME pacing COMMAND pacing_test)
+    # The Android AAudio output against a fake AAudio (#751); needs pthreads only.
+    find_package(Threads REQUIRED)
+    add_executable(android_audio_test tests/android_audio_test.cpp)
+    target_include_directories(android_audio_test PRIVATE tests/fake_aaudio)
+    target_link_libraries(android_audio_test PRIVATE Threads::Threads)
+    add_test(NAME android_audio COMMAND android_audio_test)
     add_executable(pad_keys_test tests/pad_keys_test.cpp)
     target_include_directories(pad_keys_test PRIVATE runtime/src runtime/include)
     add_test(NAME pad_keys COMMAND pad_keys_test)
@@ -172,16 +200,6 @@ if(NX_TESTS AND NOT ANDROID)
     target_compile_definitions(test_virtual_pad_test PRIVATE NX_TEST_VIRTUAL_PAD_STANDALONE)
     target_include_directories(test_virtual_pad_test PRIVATE runtime/src)
     add_test(NAME test_virtual_pad COMMAND test_virtual_pad_test)
-    add_executable(nextendo_test tests/nextendo_test.cpp runtime/src/nextendo.cpp runtime/src/nextendo_http.cpp)
-    target_compile_definitions(nextendo_test PRIVATE NX_LAUNCHER_UI)
-    target_include_directories(nextendo_test PRIVATE runtime/src)
-    if(WIN32)
-        target_link_libraries(nextendo_test PRIVATE ws2_32 bcrypt shell32)
-    else()
-        find_package(Threads REQUIRED)
-        target_link_libraries(nextendo_test PRIVATE Threads::Threads)
-    endif()
-    add_test(NAME nextendo COMMAND nextendo_test)
     add_executable(driver_trial_test tests/driver_trial_test.cpp)
     target_include_directories(driver_trial_test PRIVATE runtime/src)
     add_test(NAME driver_trial COMMAND driver_trial_test)
@@ -194,17 +212,6 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(guest_path_test tests/guest_path_test.cpp)
     target_include_directories(guest_path_test PRIVATE runtime/src)
     add_test(NAME guest_path COMMAND guest_path_test)
-    add_executable(hostnet_test tests/hostnet_test.cpp runtime/src/hle_hostnet.cpp)
-    target_include_directories(hostnet_test PRIVATE runtime/src runtime/include)
-    if(WIN32)
-        target_link_libraries(hostnet_test PRIVATE ws2_32)
-    else()
-        target_link_libraries(hostnet_test PRIVATE Threads::Threads)
-    endif()
-    add_test(NAME hostnet COMMAND hostnet_test)
-    add_executable(mod_import_test tests/mod_import_test.cpp)
-    target_link_libraries(mod_import_test PRIVATE nx_mod_manager)
-    add_test(NAME mod_import COMMAND mod_import_test)
     # Not run: upstream's recomplauncher_test reads the launcher's file code, which we ported to Rust and deleted (#496, 34c20dd).
     # Not built: upstream's nookkit_test needs the game's RomFS and the player configure's zstd (below the return()).
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
@@ -356,18 +363,6 @@ add_library(nx_save_storage STATIC runtime/src/save_storage.cpp runtime/src/save
     runtime/src/save_lock.cpp)
 target_include_directories(nx_save_storage PUBLIC ${CMAKE_SOURCE_DIR}/runtime/src)
 
-add_library(nx_mod_manager STATIC runtime/src/mod_manager.cpp)
-target_include_directories(nx_mod_manager PUBLIC ${CMAKE_SOURCE_DIR}/runtime/src)
-target_link_libraries(nx_mod_manager PUBLIC nx_save_storage)
-if(WIN32)
-    set(ZLIB_USE_STATIC_LIBS ON)  # vcpkg's static zlib: the launcher ships no zlib1.dll
-endif()
-find_package(ZLIB QUIET)
-if(ZLIB_FOUND)
-    target_link_libraries(nx_mod_manager PRIVATE ZLIB::ZLIB)
-    target_compile_definitions(nx_mod_manager PRIVATE NX_HAVE_ZLIB)
-endif()
-
 # What the player and lib<game>_game must agree on (the CPU context, the module tables, the runtime's calls): a game
 # library built from other headers is refused at start, asking for the game folder to be prepared again. Computed
 # before the game's targets and the preparation (prepare/prepare.cmake), which compiles the game folder's libraries
@@ -386,11 +381,11 @@ if(NOT ANDROID AND NOT IOS)
 endif()
 
 # The game folder's preparation (prepare/README.md): the recompiler (nx_recomp, acnh_recomp), the game library's build
-# and the stages (nx_gamelib, nx_prepare) and the command line acnh_prepare, on desktop; on Android the app's own
-# libacnh_prepare.so (prepare_jni.cpp), which the APK carries with or without the game set up here. Not in a desktop
-# build with the generated code (NX_GEN_PROBE, used below too: made by the Rust recompiler (crates/recomp)).
+# and the stages (nx_gamelib, nx_prepare) and the command line acnh_prepare, on desktop only: the APK carries no
+# on-phone preparation (#721). Not in a desktop build with the generated code (NX_GEN_PROBE, used below too: made by
+# the Rust recompiler (crates/recomp)).
 file(GLOB NX_GEN_PROBE "${NX_GEN_DIR}/main/*.cpp")
-if(ANDROID OR NOT NX_GEN_PROBE)
+if(NOT ANDROID AND NOT NX_GEN_PROBE)
     include(prepare/recomp/recomp.cmake)
     include(prepare/prepare.cmake)  # the game library's build (gamelib), the stages, acnh_prepare
 endif()
@@ -474,12 +469,9 @@ set(NX_RUNTIME_SOURCES
     runtime/src/services_wrapper.cpp
     runtime/src/input_wrapper.cpp
     runtime/src/touch_layout_wrapper.cpp
-    runtime/src/hle_hostnet.cpp
     runtime/src/hle_vsock.cpp
     runtime/src/ldn_link.cpp
     runtime/src/ldn_lan.cpp
-    runtime/src/nextendo.cpp
-    runtime/src/nextendo_http.cpp
     runtime/src/audio_wrapper.cpp
     runtime/src/nfp_host.cpp
     runtime/src/acnh_amiibo_hook.cpp
@@ -876,6 +868,11 @@ if(NX_RUNTIME_ARCHIVE OR NX_RUNTIME_INCLUDE)
         if(NOT APPLE AND NOT ANDROID)
             target_link_libraries(${NX_GAME} PRIVATE rt util)
         endif()
+        if(APPLE AND NOT IOS)
+            # The Mac's sleep and wake observer (crates/runtime/src/platform/sdl/sleep.rs, #477) uses objc2 and
+            # NSNotificationCenter: the Objective-C runtime and Foundation.
+            target_link_libraries(${NX_GAME} PRIVATE objc "-framework Foundation")
+        endif()
     elseif(WIN32)
         target_link_libraries(${NX_GAME} PRIVATE userenv ntdll)
     endif()
@@ -924,32 +921,8 @@ target_sources(${NX_GAME} PRIVATE runtime/src/saves_wrapper.cpp)
 target_link_libraries(${NX_GAME} PRIVATE nx_save_storage)
 target_sources(${NX_GAME} PRIVATE runtime/src/hle_olsc.cpp)  # the Island Backup, kept with the saves (saves/mod.rs)
 
-# Mbed TLS (Apache-2.0): the game's nn::ssl connections (NEX, the island services) and the signed account id_token
-# for Nextendo Online (docs/NEXTENDO.md). Fetched as a release archive on the first configure.
+target_sources(${NX_GAME} PRIVATE runtime/src/save_unlink.cpp)
 include(FetchContent)
-set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
-set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
-# Its threading layer (runtime/src/mbedtls/nx_mbedtls_config.h): TLS is used from several threads.
-set(MBEDTLS_USER_CONFIG_FILE "${CMAKE_SOURCE_DIR}/runtime/src/mbedtls/nx_mbedtls_config.h" CACHE FILEPATH "" FORCE)
-if(NOT WIN32)
-    set(LINK_WITH_PTHREAD ON CACHE BOOL "" FORCE)
-endif()
-FetchContent_Declare(mbedtls
-    URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
-    URL_HASH SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
-    EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(mbedtls)
-if(WIN32)  # threading_alt.h, which <mbedtls/threading.h> includes with MBEDTLS_THREADING_ALT
-    foreach(t mbedcrypto mbedx509 mbedtls)
-        target_include_directories(${t} PUBLIC "${CMAKE_SOURCE_DIR}/runtime/src/mbedtls")
-    endforeach()
-endif()
-target_sources(${NX_GAME} PRIVATE runtime/src/hle_ssl.cpp runtime/src/hle_npns.cpp runtime/src/nextendo_token.cpp
-    runtime/src/nextendo_status.cpp runtime/src/save_unlink.cpp)
-target_link_libraries(${NX_GAME} PRIVATE mbedtls mbedx509 mbedcrypto)
 # zstd (BSD): the NookKit message patches unpack and repack the game's Message/*.sarc.zs in memory
 # (runtime/src/nookkit.cpp). Fetched as a release archive on the first configure, static, library only.
 set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)

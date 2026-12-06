@@ -387,6 +387,9 @@ pub use svc::*;
 mod ipc;
 #[allow(unused_imports)]
 pub use ipc::*;
+pub(crate) mod ipc_trace;
+#[allow(unused_imports)]
+pub use ipc_trace::*;
 mod diag;
 #[allow(unused_imports)]
 pub use diag::*;
@@ -638,5 +641,48 @@ mod tests {
             0,
             "fallback CPU at {ptr:p} is not 16-byte aligned"
         );
+    }
+
+    #[test]
+    fn sync_wait_does_not_lose_notify_before_park() {
+        let t = KThread::new(0x1237, 4, 0, 0, 0, 0, 0, 0, 0);
+        let seq = t.data.lock().unwrap().sync_seq;
+        {
+            let _kl = KERNEL_LOCK.lock();
+            kstate().lock().unwrap().sync_waiters.push(Arc::clone(&t));
+            // Notify happens in the window after releasing KERNEL_LOCK and before cv.wait.
+            notify_all_locked();
+            remove_thread(&mut kstate().lock().unwrap().sync_waiters, &t);
+        }
+        let timed_out = wait_sync_park(&t, seq, None);
+        assert!(
+            !timed_out,
+            "a notify before cv.wait must wake wait_sync_park immediately"
+        );
+    }
+
+    #[test]
+    fn sync_wait_wakes_on_cancel_and_times_out_when_idle() {
+        let t = KThread::new(0x1238, 5, 0, 0, 0, 0, 0, 0, 0);
+        let seq = t.data.lock().unwrap().sync_seq;
+        // Timed wait with no notify or cancel must time out.
+        assert!(wait_sync_park(
+            &t,
+            seq,
+            Some(Instant::now() + Duration::from_millis(10))
+        ));
+
+        // Concurrent cancel + notify wakes an indefinite park promptly.
+        let t2 = Arc::clone(&t);
+        let waiter = std::thread::spawn(move || wait_sync_park(&t2, seq, None));
+        std::thread::sleep(Duration::from_millis(5));
+        {
+            let _kl = KERNEL_LOCK.lock();
+            kstate().lock().unwrap().sync_waiters.push(Arc::clone(&t));
+            t.data.lock().unwrap().cancel = true;
+            notify_all_locked();
+            remove_thread(&mut kstate().lock().unwrap().sync_waiters, &t);
+        }
+        assert!(!waiter.join().unwrap());
     }
 }

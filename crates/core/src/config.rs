@@ -7,9 +7,10 @@
 //!
 //! Rules: a line splits at its first `=`; spaces around the key and the value are trimmed;
 //! an empty line, or a line whose first non-space character is `#` or `;`, is a comment; a
-//! line `[name]` is a section header and is kept but means nothing (upstream writes keys with
-//! their section). Unknown keys are kept. Writing keeps every line in place and changes only
-//! the value of a key that is set.
+//! line `[name]` starts a section, so a bare key under it is `name.key` (a key that already
+//! has a dot keeps its spelling, as the runtime reads it). Unknown keys are kept. Writing
+//! keeps every line in place and changes only the value of a key that is set, under its
+//! section when it has one.
 
 use crate::error::{Error, Result};
 
@@ -26,6 +27,22 @@ pub enum Line {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Config {
     pub lines: Vec<Line>,
+}
+
+/// The name inside a `[name]` line, or `None` for any other line.
+fn section_name(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    Some(trimmed.strip_prefix('[')?.strip_suffix(']')?.trim())
+}
+
+/// The key an entry has in the file: a bare key under `[section]` is `section.key`; a key
+/// that already names its section, or that has no section above it, keeps its spelling.
+fn full_key<'a>(key: &'a str, section: &str) -> std::borrow::Cow<'a, str> {
+    if !section.is_empty() && !key.contains('.') {
+        std::borrow::Cow::Owned(format!("{section}.{key}"))
+    } else {
+        std::borrow::Cow::Borrowed(key)
+    }
 }
 
 impl Config {
@@ -79,39 +96,73 @@ impl Config {
         matches!(self.get(key), Some("1" | "true" | "on"))
     }
 
-    /// The value of the last `key` entry, or `None`.
+    /// The value of the last entry for `key`, or `None`. An entry under `[section]` is
+    /// found as `section.key`, and the flat `section.key` form still works.
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.lines.iter().rev().find_map(|line| match line {
-            Line::Entry {
-                key: entry_key,
-                value,
-            } if entry_key == key => Some(value.as_str()),
-            _ => None,
-        })
+        let mut section = String::new();
+        let mut found = None;
+        for line in &self.lines {
+            match line {
+                Line::Other(text) => {
+                    if let Some(name) = section_name(text) {
+                        section.clear();
+                        section.push_str(name);
+                    }
+                }
+                Line::Entry {
+                    key: entry_key,
+                    value,
+                } => {
+                    if full_key(entry_key, &section).as_ref() == key {
+                        found = Some(value.as_str());
+                    }
+                }
+            }
+        }
+        found
     }
 
-    /// Set `key` to `value`: every entry with that key gets the value; with none, one entry
-    /// is added at the end.
+    /// Set `key` to `value`: every entry with that key gets the value, the one under its
+    /// section changed in place; with none, one entry is added at the end.
     pub fn set(&mut self, key: &str, value: &str) {
         let mut found = false;
+        let mut section = String::new();
         for line in &mut self.lines {
-            if let Line::Entry {
-                key: entry_key,
-                value: entry_value,
-            } = line
-            {
-                if entry_key == key {
-                    entry_value.clear();
-                    entry_value.push_str(value);
-                    found = true;
+            match line {
+                Line::Other(text) => {
+                    if let Some(name) = section_name(text) {
+                        section.clear();
+                        section.push_str(name);
+                    }
+                }
+                Line::Entry {
+                    key: entry_key,
+                    value: entry_value,
+                } => {
+                    let matches = full_key(entry_key, &section).as_ref() == key;
+                    if matches {
+                        entry_value.clear();
+                        entry_value.push_str(value);
+                        found = true;
+                    }
                 }
             }
         }
         if !found {
-            self.lines.push(Line::Entry {
+            let entry = Line::Entry {
                 key: key.to_owned(),
                 value: value.to_owned(),
-            });
+            };
+            // A bare key added after a `[section]` would be read as `section.key`: it goes
+            // above the first section header instead, where it stays flat.
+            let first_section = self
+                .lines
+                .iter()
+                .position(|line| matches!(line, Line::Other(text) if section_name(text).is_some()));
+            match first_section {
+                Some(at) if !key.contains('.') => self.lines.insert(at, entry),
+                _ => self.lines.push(entry),
+            }
         }
     }
 

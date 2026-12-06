@@ -227,6 +227,12 @@ impl Os {
         }
     }
 
+    /// Whether this is one of the desktop computers (Linux, Windows, macOS). Android and iOS
+    /// keep their own defaults.
+    pub fn is_computer(self) -> bool {
+        matches!(self, Os::Linux | Os::Windows | Os::Mac)
+    }
+
     /// "linux", "windows", "mac", "ios", "android".
     pub fn key(self) -> &'static str {
         match self {

@@ -25,9 +25,9 @@ pub(super) fn cloud_download_and_sync(
     let sr_vars = save_relay::platform::PathVars::current()
         .map_err(|e| acnh_core::Error::Saves(e.to_string()))?;
     let sr_dirs = save_relay::platform::AppDirs::from_vars(&sr_vars);
-    let creds = save_relay::creds::KeyringStore::new();
+    let creds = acnh_core::relay::system_credentials(dirs);
     let transport = Arc::new(save_relay::http::UreqTransport::new());
-    let relay = acnh_core::relay::open(&sr_dirs, &creds, transport)?
+    let relay = acnh_core::relay::open(&sr_dirs, &*creds, transport)?
         .ok_or_else(|| acnh_core::Error::Saves("Save sync is not set up. Sign in first.".into()))?;
     std::fs::create_dir_all(&dirs.data)?;
     let mut last = u8::MAX;

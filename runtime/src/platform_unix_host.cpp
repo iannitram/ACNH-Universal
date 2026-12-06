@@ -36,6 +36,7 @@
 #include "bug_report.h"
 #include "platform.h"
 #include "host_guard.h"
+#include "device_class.h"
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
 #include "test_virtual_pad.h"  // TEST ONLY: the scripted gamepad (test_virtual_pad.cpp)
 #endif
@@ -57,6 +58,8 @@ void game_clock_save();                       // time.rs: a faster clock's gaine
 extern "C" void acnh_relay_after_game(const char* data_root);
 // The small .ipa's downloaded game (runtime/src/appgame_ios.mm, issue #231).
 extern "C" const char* nx_appgame_game_dir();
+// Whether this is an iPad (runtime/src/appgame_ios.mm, issue #693).
+extern "C" bool nx_ios_is_ipad();
 #endif
 
 namespace nx::plat {
@@ -132,6 +135,17 @@ uint64_t wait_vblank() { return 0; }  // no display vblank to wait on here: serv
 
 void screen_size(uint32_t& w, uint32_t& h) { window_size(w, h); }
 float default_render_scale() { return 1.0f; }
+#if TARGET_OS_IPHONE
+// video.mode as started before config.ini: NX_HANDHELD from the launch environment, or the device class's (#693).
+static bool g_started_handheld = false;
+#endif
+std::string default_video_mode() {
+#if TARGET_OS_IPHONE
+    return g_started_handheld ? "handheld" : "docked";
+#else
+    return "docked";
+#endif
+}
 #if !TARGET_OS_IPHONE
 // No save sync inside the game on the Mac: the launcher syncs (platform.h, SaveSync). The iPad's is in
 // platform_wrapper.cpp, over the relay's Rust exports.
@@ -250,6 +264,23 @@ extern "C" void acnh_platform_host_touch_clear() try { touch_input_clear(); } NX
 // ---- entry calls the Rust main makes ----------------------------------------------------------------------------
 
 extern "C" bool acnh_platform_host_config_apply() try {
+#if TARGET_OS_IPHONE
+    // NX_HANDHELD=0 from the launch environment (a development run): docked, 1080p; services/am_set.rs tests only
+    // whether the variable exists, so "0" must remove it. Otherwise the device class's target (#693): an iPad is
+    // docked (1080p), an iPhone handheld (720p). config.ini's video.mode, applied next, still wins either way.
+    const bool ipad = nx_ios_is_ipad();
+    const auto c = classify_ios(ipad);
+    const auto t = class_target(c);
+    nx::log("ios: device class %s (%s): %s, %d fps", device_class_name(c), ipad ? "iPad" : "iPhone",
+            t.docked ? "docked 1080p" : "handheld 720p", t.fps);
+    if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
+        unsetenv("NX_HANDHELD");
+    else if (!t.docked)
+        setenv("NX_HANDHELD", "1", 0);
+    // Handheld as config_is_handheld reads the variable: "", "false" or "off" is docked, though the variable exists.
+    const char* hv = getenv("NX_HANDHELD");
+    g_started_handheld = hv && hv[0] && hv[0] != '0' && std::strcmp(hv, "false") != 0 && std::strcmp(hv, "off") != 0;
+#endif
     nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     return true;
 } NX_HOST_GUARD_CATCH("acnh_platform_host_config_apply")

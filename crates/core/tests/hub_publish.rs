@@ -122,6 +122,38 @@ fn publishing_writes_bundle_text_beside_files_without_device_owned_entries() {
 }
 
 #[test]
+fn publishing_carries_the_desktop_fan_mods_beside_the_player() {
+    let folders = Folders::new();
+    let install = install_folder(&folders, "install", 10, 1);
+    fs::create_dir_all(install.join("mods/speedfix60/romfs")).unwrap();
+    fs::write(
+        install.join("mods/bundle.txt"),
+        b"version\nspeedfix60/romfs/a.bin\n",
+    )
+    .unwrap();
+    fs::write(
+        install.join("mods/speedfix60/romfs/a.bin"),
+        b"speedfix data",
+    )
+    .unwrap();
+    let builds = folders.path("builds");
+    let b = hub::publish_build(&builds, &install, Os::Linux, "3.0.2", "abc").unwrap();
+    let dir = builds.join(&b.build_id);
+    assert!(b
+        .files
+        .iter()
+        .any(|file| file.path == "mods/speedfix60/romfs/a.bin"));
+    assert_eq!(
+        fs::read(dir.join("mods/speedfix60/romfs/a.bin")).unwrap(),
+        b"speedfix data"
+    );
+    assert_eq!(
+        bundle::from_text(&fs::read_to_string(dir.join("bundle.txt")).unwrap()).unwrap(),
+        b
+    );
+}
+
+#[test]
 fn publishing_refuses_game_data_and_leaves_nothing_behind() {
     let folders = Folders::new();
     let install = install_folder(&folders, "install", 10, 1);

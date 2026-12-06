@@ -1,9 +1,8 @@
 // The app's first screen: copies the prepared game into the app's private storage (<files>/game/, read-only)
 // and starts the game (android.app.NativeActivity, lib<game>.so), with saves/settings/logs in <files>/root/.
-// The APK holds no game: the game comes from the owner's own Dropbox (GameDownload) or a prepared folder on
-// the device (on-phone Prepare.java, a computer, or ACNHRecomp-Importer). A folder holding exefs/ and romfs/
-// that is no game folder yet opens Prepare. The launcher icon's shortcut "Change game folder" (res/xml/shortcuts.xml)
-// opens this screen again.
+// The APK holds no game, and prepares none: the game comes prepared from the owner's own Dropbox (GameDownload),
+// a paired hub on the home network (HubPull), or a folder prepared on a computer and copied to the device. The
+// launcher icon's shortcut "Change game folder" (res/xml/shortcuts.xml) opens this screen again.
 // Save sync (issue #81, Relay): before the game starts, the island is pulled from the owner's Dropbox through
 // save-relay, with its dialogs here; "Set up save sync" signs in (the first start also offers it once).
 package io.github.acnhrecomp;
@@ -16,6 +15,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.View;
@@ -39,8 +39,6 @@ import java.util.List;
 import static io.github.acnhrecomp.Screen.t;
 
 public class Home extends Activity {
-    // The game folder Prepare hands over for the copy into <files>/game/ (#192); only in-process code sets it (#364).
-    static volatile String pendingInstall;
     // What this phone's processor lacks ("" when nothing): the app is built for armv8.2-a+crypto, and its atomic
     // instructions (ARMv8.1) stop it on an older one with an illegal instruction, already as it loads.
     private static final String CPU_MISSING = cpuMissing();
@@ -52,8 +50,8 @@ public class Home extends Activity {
     // Only "atomics" is asked of /proc/cpuinfo: kernels report it (Linux 4.4, 4.9, 4.14 and 4.19 looked at), and
     // no ARMv8.0 processor has it. That list is what the kernel knows of, not what the processor has: 4.9 ones never
     // say lrcpc, which the Snapdragon 845, 710 and 670 have and the game's code (cortex_a76) uses, and others stay out
-    // for the same reason. ARMv8.1 has CRC32, and mbedtls looks for AES and PMULL before it uses them. A list that
-    // cannot be read, or is none of a 64-bit ARM's, refuses no phone.
+    // for the same reason. ARMv8.1 has CRC32, and the app's own crypto looks for AES and PMULL before it uses them. A
+    // list that cannot be read, or is none of a 64-bit ARM's, refuses no phone.
     private static String cpuMissing() {
         try (BufferedReader r = new BufferedReader(new FileReader("/proc/cpuinfo"))) {
             for (String line; (line = r.readLine()) != null; ) {
@@ -70,6 +68,18 @@ public class Home extends Activity {
 
     // platform_android.cpp: "" when the game library in `folder` loads (copied into `files` first), else why not.
     private static native String nativeLoadGame(String folder, String files);
+    // platform_android.cpp: true once the game runs in this process (leaving the game ends the process).
+    private static native boolean nativeGameRunning();
+
+    // Whatever brought this screen up while the game runs (a notification, the launcher, the sign-in return, the
+    // "Change game folder" shortcut), the game is the screen to go back to. Starting it again would put a second
+    // NativeActivity on its window and freeze the picture (#758). An error the game itself sends here is still shown.
+    private boolean backToGame(Intent intent) {
+        if (!CPU_MISSING.isEmpty() || (intent != null && intent.getStringExtra("error") != null)) return false;
+        if (!nativeGameRunning()) return false;
+        finish();
+        return true;
+    }
 
     private static final int PICK = 1;
     private static final String GAME_LIB = "libacnh_game.so";
@@ -100,6 +110,7 @@ public class Home extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (backToGame(getIntent())) return;
         if (Relay.running()) {  // a pull is waiting (on a dialog, or the browser's sign-in): this screen shows it
             box = Screen.page(this, "ACNH Recomp");
             box.addView(Screen.text(this, t("Syncing your island with Dropbox...", "Sincronizando a sua ilha com o Dropbox..."),
@@ -121,19 +132,6 @@ public class Home extends Activity {
             restartProcess();
             return;
         }
-        if (PrepareService.active()) {  // the game is being prepared: its screen
-            startActivity(new Intent(this, Prepare.class));
-            finish();
-            return;
-        }
-        // The folder Prepare hands over (#364): taken from this process's own field, never from the starting intent,
-        // because Home is exported for the icon and any app could name a folder in an extra.
-        String installFrom = pendingInstall;
-        pendingInstall = null;
-        if (installFrom != null && !installFrom.isEmpty()) {
-            check(installFrom, false);
-            return;
-        }
         boolean signedInReturn = getIntent().getData() != null && "acnhrecomp".equals(getIntent().getData().getScheme());
         boolean ask = getIntent().getBooleanExtra("pick", false) || error != null || signedInReturn;
         if (ask) GameDownload.finished = false;  // "Change game folder" or an error: no automatic start
@@ -146,13 +144,13 @@ public class Home extends Activity {
             return;
         }
         show(error != null ? explain(error) : null);
-        if (error != null) offerAgain(gameDir.getAbsolutePath(), error);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (backToGame(intent)) return;
         if (!Relay.running() && intent != null && intent.getBooleanExtra("pick", false)) {
             GameDownload.finished = false;
             show(null);
@@ -172,12 +170,6 @@ public class Home extends Activity {
         Relay.attach(this);
         if (Relay.running()) return;
         if (!CPU_MISSING.isEmpty()) return;
-        // the game being prepared, or prepared and its end not seen yet: its screen (Android can bring this task to
-        // the front with Home on top when the preparation's notification is tapped)
-        if (PrepareService.active() || (PrepareService.phase == PrepareService.FINISHED && PrepareService.result != null)) {
-            startActivity(new Intent(this, Prepare.class));
-            return;
-        }
         if (waitingForAccess != null && Environment.isExternalStorageManager()) {
             String f = waitingForAccess;
             waitingForAccess = null;
@@ -199,11 +191,33 @@ public class Home extends Activity {
     // The notification permission first (the download's progress shows there), then the sign-in or the download.
     private void download() {
         if (GameDownload.running) {
-            if (DropboxAuth.signedIn(this)) return;
+            if (DropboxAuth.signedIn(this)) {
+                if (SystemClock.elapsedRealtime() - GameDownload.progressAt <= 60_000) {
+                    say(t("The download is running.", "O download está em andamento."), false);
+                    return;
+                }
+                // A download that has not moved a byte for a minute is stuck: end it and start a fresh worker.
+                // A live worker relaunches itself for the same service or job; with none, a fresh start.
+                if (!GameDownload.restartWorker()) try {
+                    GameDownload.start(this);
+                } catch (Exception e) {
+                    GameDownload.running = false;
+                    say(t("The download could not start: ", "O download não começou: ")
+                            + e.getMessage(), true);
+                    return;
+                }
+                GameDownload.status = t("Restarting the download", "Reiniciando o download");
+                GameDownload.progressAt = SystemClock.elapsedRealtime();
+                GameDownload.running = true;
+                say(t("The download had stopped moving: it starts again now.",
+                        "O download tinha parado: ele recomeça agora."), false);
+                tick();
+                return;
+            }
             // Still waiting on a sign-in the browser left: start a new one (it supersedes the old), same download.
             try {
                 String url = DropboxAuth.start(this);
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                DropboxAuth.openSignIn(this, url);
             } catch (Exception e) {
                 say(t("Dropbox sign-in could not start: ", "O login no Dropbox não começou: ") + e.getMessage(), true);
             }
@@ -228,6 +242,7 @@ public class Home extends Activity {
         // the sign-in, and keeps the app awake for the browser's return to DropboxAuth's server.
         GameDownload.error = null;
         GameDownload.status = t("Starting the download", "Começando o download");
+        GameDownload.progressAt = SystemClock.elapsedRealtime();
         GameDownload.running = true;
         try {
             GameDownload.start(this);
@@ -241,7 +256,7 @@ public class Home extends Activity {
                             + "sign-in turns save sync on: your island then goes through your Dropbox too.",
                     "Entre no Dropbox no navegador, permita o acesso do ACNH Recomp e volte aqui. O mesmo login liga "
                             + "a sincronização: a sua ilha passa a ir pelo seu Dropbox também."), false);
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            DropboxAuth.openSignIn(this, url);
         }
         tick();
     }
@@ -283,14 +298,13 @@ public class Home extends Activity {
     private void show(String note) {
         box = Screen.page(this, "ACNH Universal");
         box.addView(Screen.text(this, t("Download the game your computer prepared from your own copy into your Dropbox "
-                        + "(about 12 GB; it keeps going in the background and picks up where it stopped), or choose the "
-                        + "game folder: one prepared before (on this phone or on a computer), or the folder holding the "
-                        + "exefs and romfs you extracted from your own copy of the game with your emulator, which the app "
-                        + "then prepares here.",
+                        + "(about 12 GB; it keeps going in the background and picks up where it stopped), pull it from a "
+                        + "paired hub on your home network, or choose a game folder prepared on a computer and copied to "
+                        + "this device. The phone does not prepare the game itself.",
                 "Baixe o jogo que o seu computador preparou a partir da sua cópia no seu Dropbox (cerca de 12 GB; "
-                        + "continua em segundo plano e retoma de onde parou), ou escolha a pasta do jogo: uma preparada "
-                        + "antes (neste celular ou num computador), ou a pasta com o exefs e o romfs que você extraiu da "
-                        + "sua cópia do jogo com o seu emulador, que o app então prepara aqui."), 16, Screen.TEXT));
+                        + "continua em segundo plano e retoma de onde parou), baixe-o de um hub pareado na sua rede local, "
+                        + "ou escolha uma pasta do jogo preparada num computador e copiada para este aparelho. O celular "
+                        + "não prepara o jogo."), 16, Screen.TEXT));
         message = Screen.text(this, note == null ? "" : note, 15, Screen.RED);
         message.setVisibility(note == null ? View.GONE : View.VISIBLE);
         box.addView(message);
@@ -424,32 +438,26 @@ public class Home extends Activity {
 
     private String explain(String why) {
         if (why.startsWith("abi"))
-            return t("The game in this folder was prepared for another version of the app. Prepare it again (on this "
-                            + "phone, below, or on a computer) or install the matching app.",
-                    "O jogo desta pasta foi preparado para outra versão do app. Prepare de novo (neste celular, "
-                            + "abaixo, ou num computador) ou instale o app da mesma versão.");
+            return t("The game in this folder was prepared for another version of the app. Prepare it again on a "
+                            + "computer, or install the matching app.",
+                    "O jogo desta pasta foi preparado para outra versão do app. Prepare de novo num computador ou "
+                            + "instale o app da mesma versão.");
         if (why.startsWith("missing"))
-            return t("This folder has neither a prepared game (" + GAME_LIB + ") nor the game's extracted files. With "
-                            + "your emulator, extract the ExeFS and RomFS of your own copy of the game, with update "
-                            + "3.0.3 (Ryujinx: right-click the game, Extract Data; yuzu or Eden: Dump RomFS, and Dump "
-                            + "ExeFS in the debug settings), into one folder as exefs and romfs, copy that folder to "
-                            + "the phone and choose it here: the app prepares the game from it. A computer does that "
-                            + "faster: ACNH Universal's launcher there prepares a folder for Android too.",
-                    "Esta pasta não tem nem o jogo preparado (" + GAME_LIB + ") nem os arquivos extraídos do jogo. "
-                            + "Com o seu emulador, extraia o ExeFS e o RomFS da sua cópia do jogo, com a atualização "
-                            + "3.0.3 (Ryujinx: botão direito no jogo, Extract Data; yuzu ou Eden: Dump RomFS, e Dump "
-                            + "ExeFS nas configurações de depuração), numa pasta como exefs e romfs, copie essa pasta "
-                            + "para o celular e escolha-a aqui: o app prepara o jogo a partir dela. Um computador faz "
-                            + "isso mais rápido: o launcher do ACNH Universal nele também prepara uma pasta para Android.");
+            return t("This folder has no prepared game (" + GAME_LIB + "). Prepare the game on a computer, then "
+                            + "download it from your Dropbox, pull it from a paired hub, or copy the prepared folder to "
+                            + "the phone and choose it here. The app does not prepare the game on the phone.",
+                    "Esta pasta não tem o jogo preparado (" + GAME_LIB + "). Prepare o jogo num computador e baixe-o "
+                            + "do seu Dropbox, baixe-o de um hub pareado, ou copie a pasta preparada para o celular e "
+                            + "escolha-a aqui. O app não prepara o jogo no celular.");
         if (why.contains("cannot locate symbol"))  // a library from ACNHRecomp-Importer before 1.0.4 (no DT_NEEDED)
             return t("The app can't load the game in this folder. Usually it was prepared by an older "
-                            + "ACNHRecomp-Importer (before 1.0.4): prepare it again (on this phone, below, or on a "
-                            + "computer), which keeps what was extracted and builds the library again. If it was "
-                            + "prepared by something newer, update this app.\n\n" + why,
+                            + "ACNHRecomp-Importer (before 1.0.4): prepare it again on a computer, which keeps what "
+                            + "was extracted and builds the library again. If it was prepared by something newer, "
+                            + "update this app.\n\n" + why,
                     "O app não consegue carregar o jogo desta pasta. Normalmente ela foi preparada por um "
-                            + "ACNHRecomp-Importer antigo (anterior ao 1.0.4): prepare de novo (neste celular, abaixo, "
-                            + "ou num computador), o que reaproveita o que foi extraído e refaz a biblioteca. Se foi "
-                            + "preparada por algo mais novo, atualize este app.\n\n" + why);
+                            + "ACNHRecomp-Importer antigo (anterior ao 1.0.4): prepare de novo num computador, o que "
+                            + "reaproveita o que foi extraído e refaz a biblioteca. Se foi preparada por algo mais novo, "
+                            + "atualize este app.\n\n" + why);
         if (why.startsWith("gpu: "))
             return t("This phone's graphics driver cannot run the game: " + why.substring(5) + ". On a Snapdragon "
                             + "phone, the Turnip driver in the app is used; other phones need a Vulkan 1.3 driver.",
@@ -479,22 +487,6 @@ public class Home extends Activity {
             if (n.equalsIgnoreCase("01006F8002326000")) exefs = true;
         }
         return exefs && romfs;
-    }
-
-    private void openPrepare(String folder, String again) {
-        Intent i = new Intent(this, Prepare.class).putExtra("source", folder);
-        if (again != null) i.putExtra("out", again);
-        startActivity(i);
-    }
-
-    // A game folder this app cannot load (prepared for another version, or by an Importer before 1.0.4) but holding
-    // the game's ExeFS: prepared again here, where it is.
-    private void offerAgain(final String folder, String why) {
-        if (folder.isEmpty() || !(why.startsWith("abi") || why.contains("cannot locate symbol"))
-                || !new File(folder, "exefs").isDirectory() || box == null)
-            return;
-        box.addView(Screen.button(this, t("Prepare it again on this phone", "Preparar de novo neste celular"),
-                Screen.GREEN, v -> openPrepare(folder, folder)));
     }
 
     private File privateGameDir() {
@@ -580,9 +572,14 @@ public class Home extends Activity {
         }
         ((android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(GameDownload.DONE_NOTE);
         if (!hasPackage(new File(folder))) {
-            if (extracted(new File(folder))) {  // the game's extracted files: prepared on the phone
+            if (extracted(new File(folder))) {  // the game's extracted files: no on-phone Prepare any more (#721)
                 if (message == null) show(null);
-                openPrepare(folder, null);
+                say(t("This folder holds the game's extracted files, but this app does not prepare the game on the "
+                                + "phone. Prepare it on a computer, then download it from your Dropbox, pull it from a "
+                                + "paired hub, or copy the prepared folder to the phone and choose it here.",
+                        "Esta pasta tem os arquivos extraídos do jogo, mas este app não prepara o jogo no celular. "
+                                + "Prepare-o num computador e baixe-o do seu Dropbox, baixe-o de um hub pareado, ou "
+                                + "copie a pasta preparada para o celular e escolha-a aqui."), true);
                 return;
             }
             if (message == null) show(null);
@@ -603,7 +600,7 @@ public class Home extends Activity {
             if (message == null) show(null);
             say(fromDevice
                     ? t("Copying the game into the app...", "Copiando o jogo para o app...")
-                    : t("Preparing the game...", "Preparando o jogo..."), false);
+                    : t("Loading the game...", "Carregando o jogo..."), false);
             ProgressBar p = new ProgressBar(this);
             p.setTag("progress");
             box.addView(p);
@@ -646,7 +643,6 @@ public class Home extends Activity {
             if (!why.isEmpty() && !why.equals("restart")) {
                 if (message == null) show(null);
                 say(explain(why), true);
-                offerAgain(gamePath, why);
                 return;
             }
             if (why.equals("restart")) {

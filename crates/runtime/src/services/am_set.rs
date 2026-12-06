@@ -1,6 +1,7 @@
 //! Split from the old `services.rs` (issue #356).
 
 use super::*;
+use crate::kernel::ipc_trace;
 #[allow(unused_imports)]
 use crate::sync::LockExt;
 
@@ -290,6 +291,66 @@ pub(crate) fn mix_vibrations_at(devices: &[Vibration; 3], now_ns: u64) -> (f32, 
     )
 }
 
+/// `input.rumble`, cached against the config generation the way `input_options()` in the SDL pads is.
+/// The game sends hid cmd 206 every frame, and asking the host each time crosses into C++, takes the
+/// host-table lock and the config lock, and allocates a string for a key that almost never changes.
+static RUMBLE_SETTING: Mutex<Option<(u64, bool)>> = Mutex::new(None);
+
+fn rumble_enabled() -> bool {
+    let generation = crate::config::config_generation();
+    let mut cache = RUMBLE_SETTING.lock_or_recover();
+    if let Some((cached, enabled)) = *cache {
+        if cached == generation {
+            return enabled;
+        }
+    }
+    let enabled = host_config_bool("input.rumble", true);
+    *cache = Some((generation, enabled));
+    enabled
+}
+
+/// The last mixed vibration handed to the host, so a game that resends the same value every frame
+/// does not keep the pad driver busy.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SentVibration {
+    pub(crate) low: f32,
+    pub(crate) high: f32,
+    pub(crate) active: bool,
+    pub(crate) sent_ns: u64,
+}
+
+pub(crate) static LAST_SENT: Mutex<SentVibration> = Mutex::new(SentVibration {
+    low: 0.0,
+    high: 0.0,
+    active: false,
+    sent_ns: 0,
+});
+
+/// A held vibration is refreshed once half its duration has passed, before the pad falls silent
+/// between sends. Half keeps continuous sends from ever leaving a gap.
+pub(crate) const VIB_REFRESH_LEAD_MS: u32 = VIB_DURATION_MS / 2;
+
+fn same_amplitude(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 0.001
+}
+
+/// True when the mixed value must reach the host: it changed (including on/off), or the previous
+/// send is nearly expired. An already-stopped pad is left alone.
+pub(crate) fn vibration_send_due(last: &SentVibration, low: f32, high: f32, now_ns: u64) -> bool {
+    let active = low > 0.001 || high > 0.001;
+    if last.active != active {
+        return true;
+    }
+    if !active {
+        return false;
+    }
+    if !same_amplitude(last.low, low) || !same_amplitude(last.high, high) {
+        return true;
+    }
+    let refresh_ns = u64::from(VIB_DURATION_MS - VIB_REFRESH_LEAD_MS) * 1_000_000;
+    now_ns >= last.sent_ns.saturating_add(refresh_ns)
+}
+
 #[no_mangle]
 ///
 /// # Safety
@@ -311,44 +372,93 @@ pub unsafe extern "C" fn acnh_svc_hid_send_vibration(
     {
         return SVC_OK;
     }
-    if !host_config_bool("input.rumble", true) {
+    let tracing = ipc_trace::trace_on();
+    let config_start = tracing.then(host_monotonic_ns);
+    if !rumble_enabled() {
+        if tracing {
+            ipc_trace::record_hid_stages(ipc_trace::HidStages {
+                config_ns: config_start.map_or(0, |s| host_monotonic_ns().saturating_sub(s)),
+                ..ipc_trace::HidStages::default()
+            });
+        }
         return SVC_OK;
     }
+    let config_ns = config_start.map_or(0, |s| host_monotonic_ns().saturating_sub(s));
     let count = (handles_size / HANDLE_SIZE) as usize;
     let now_ns = host_monotonic_ns();
     let until_ns = now_ns + u64::from(VIB_DURATION_MS) * 1_000_000;
     let mut player_one = false;
-    let mut devs = VIB_DEVICES.lock_or_recover();
-    for i in 0..count {
-        let handle =
-            std::ptr::read_unaligned((handles_addr + (i as u64) * HANDLE_SIZE) as *const u32);
-        if ((handle >> 8) & 0xff) != 0 {
-            continue;
+    let mixed = {
+        let mut devs = VIB_DEVICES.lock_or_recover();
+        for i in 0..count {
+            let handle =
+                std::ptr::read_unaligned((handles_addr + (i as u64) * HANDLE_SIZE) as *const u32);
+            if ((handle >> 8) & 0xff) != 0 {
+                continue;
+            }
+            let device = ((handle >> 16) & 0xff) as usize;
+            if device >= 3 {
+                continue;
+            }
+            player_one = true;
+            let val_ptr = (values_addr + (i as u64) * VALUE_SIZE) as *const f32;
+            let low = clean_amp(std::ptr::read_unaligned(val_ptr));
+            let high = clean_amp(std::ptr::read_unaligned(val_ptr.add(2)));
+            devs[device] = Vibration {
+                low,
+                high,
+                until_ns,
+            };
         }
-        let device = ((handle >> 16) & 0xff) as usize;
-        if device >= 3 {
-            continue;
-        }
-        player_one = true;
-        let val_ptr = (values_addr + (i as u64) * VALUE_SIZE) as *const f32;
-        let low = clean_amp(std::ptr::read_unaligned(val_ptr));
-        let high = clean_amp(std::ptr::read_unaligned(val_ptr.add(2)));
-        devs[device] = Vibration {
-            low,
-            high,
-            until_ns,
-        };
-    }
-    if player_one {
-        let (low, high) = mix_vibrations_at(&devs, now_ns);
+        // Release `VIB_DEVICES` before the host call: nothing outside this mixer needs to wait on it.
+        player_one.then(|| mix_vibrations_at(&devs, now_ns))
+    };
+    let mut mix_ns = 0u64;
+    let mut host_ns = 0u64;
+    if let Some((low, high)) = mixed {
         let dur = if low > 0.001 || high > 0.001 {
             VIB_DURATION_MS
         } else {
             0
         };
-        if let Some(Some(f)) = with_host(|h| h.rumble) {
-            f(low, high, dur);
+        let send = {
+            let mut last = LAST_SENT.lock_or_recover();
+            if vibration_send_due(&last, low, high, now_ns) {
+                *last = SentVibration {
+                    low,
+                    high,
+                    active: low > 0.001 || high > 0.001,
+                    sent_ns: now_ns,
+                };
+                true
+            } else {
+                false
+            }
+        };
+        mix_ns = if tracing {
+            host_monotonic_ns().saturating_sub(now_ns)
+        } else {
+            0
+        };
+        let host_start = tracing.then(host_monotonic_ns);
+        if send {
+            // Copy the callback out and call it after `HOST` is released, so the game thread never
+            // holds the services lock across the host (or the pad driver behind it).
+            let rumble = with_host(|h| h.rumble).flatten();
+            if let Some(f) = rumble {
+                f(low, high, dur);
+            }
         }
+        host_ns = host_start.map_or(0, |s| host_monotonic_ns().saturating_sub(s));
+    } else if tracing {
+        mix_ns = host_monotonic_ns().saturating_sub(now_ns);
+    }
+    if tracing {
+        ipc_trace::record_hid_stages(ipc_trace::HidStages {
+            config_ns,
+            mix_ns,
+            host_ns,
+        });
     }
     SVC_OK
 }
@@ -584,7 +694,35 @@ pub unsafe extern "C" fn acnh_hle_album_save_screenshot(
 
 #[cfg(test)]
 mod tests {
-    use super::picture_bytes;
+    use super::{picture_bytes, vibration_send_due, SentVibration};
+
+    #[test]
+    fn vibration_dedupe_skips_unchanged_and_refreshes_before_expiry() {
+        let mut last = SentVibration::default();
+        assert!(vibration_send_due(&last, 0.5, 0.5, 0));
+        last = SentVibration {
+            low: 0.5,
+            high: 0.5,
+            active: true,
+            sent_ns: 0,
+        };
+        // A repeat inside the refresh window is skipped.
+        assert!(!vibration_send_due(&last, 0.5, 0.5, 10_000_000));
+        // A different strength is sent at once.
+        assert!(vibration_send_due(&last, 0.5, 0.6, 10_000_000));
+        // The same strength is refreshed once half of its 60 ms duration has passed.
+        assert!(!vibration_send_due(&last, 0.5, 0.5, 29_000_000));
+        assert!(vibration_send_due(&last, 0.5, 0.5, 30_000_000));
+        // A stop always differs, and a repeated stop is not resent.
+        assert!(vibration_send_due(&last, 0.0, 0.0, 10_000_000));
+        let stopped = SentVibration {
+            low: 0.0,
+            high: 0.0,
+            active: false,
+            sent_ns: 10_000_000,
+        };
+        assert!(!vibration_send_due(&stopped, 0.0, 0.0, 100_000_000));
+    }
 
     #[test]
     fn jpeg_picture_bytes_round_rows_to_the_line_alignment() {

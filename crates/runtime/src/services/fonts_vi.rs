@@ -342,11 +342,12 @@ pub(crate) fn hold_last(due: u64, seen_after_wait: u64) -> u64 {
     due.min(seen_after_wait + 1)
 }
 
-fn wait_vblank() -> u64 {
+pub(crate) fn wait_vblank() -> u64 {
+    let Some(f) = with_host(|h| h.wait_vblank).flatten() else {
+        return 0;
+    };
     // SAFETY: f is the host's wait-for-vblank callback from acnh_services_set_host; it takes no arguments and is valid for the process lifetime.
-    with_host(|h| h.wait_vblank.map(|f| unsafe { f() }))
-        .flatten()
-        .unwrap_or(0)
+    unsafe { f() }
 }
 
 fn signal_vsync() {

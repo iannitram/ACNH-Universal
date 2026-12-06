@@ -65,6 +65,7 @@ struct ConfigState {
 static STATE: OnceLock<Mutex<ConfigState>> = OnceLock::new();
 static HOST: OnceLock<Mutex<AcnhConfigHost>> = OnceLock::new();
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+static MISSING_SPEEDFIX_LOGGED: AtomicBool = AtomicBool::new(false);
 
 // Cached state for `config_show_fps`, matching `config.cpp`.
 static FPS_LAST_GEN: AtomicU64 = AtomicU64::new(0);
@@ -334,6 +335,42 @@ fn speedfix_installed(data_root: &str) -> bool {
     Path::new(data_root).join("mods/speedfix60/romfs").is_dir()
 }
 
+/// Whether SpeedFix is on: an explicit `mods.speedfix` wins; with none, it is on for a computer
+/// or an explicit `video.frame_rate = 60`. `config_apply` and the mod loader both ask this, so
+/// they cannot disagree.
+pub(crate) fn speedfix_enabled() -> bool {
+    let setting = config_get("mods.speedfix", "");
+    if setting.is_empty() {
+        is_computer(std::env::consts::OS) || config_get("video.frame_rate", "") == "60"
+    } else {
+        !on_off(&setting, "").is_empty()
+    }
+}
+
+/// Whether `target_os` is one of the desktop computers: Linux, Windows and macOS. Android and
+/// iOS keep their own defaults.
+fn is_computer(target_os: &str) -> bool {
+    !matches!(target_os, "android" | "ios")
+}
+
+/// The default `video.resolution` on a computer: 1080 rows, unless config.ini or a preset
+/// sets one. Android and iOS have no such default.
+fn default_resolution(target_os: &str) -> Option<&'static str> {
+    is_computer(target_os).then_some("1080")
+}
+
+/// The default `video.fullscreen`: a computer opens borderless fullscreen (#710), while phones and
+/// the iPad still open in a window, as before. An explicit `video.fullscreen` or `NX_FULLSCREEN`
+/// wins. The window and the event loop read this same value.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) const DEFAULT_FULLSCREEN: &str = "0";
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const DEFAULT_FULLSCREEN: &str = "1";
+
+fn same(v: &str, _: &str) -> String {
+    v.to_string()
+}
+
 fn speedfix(v: &str, data_root: &str) -> String {
     if v == "60" && speedfix_installed(data_root) {
         "1".to_string()
@@ -427,7 +464,7 @@ const MAPPINGS: &[Mapping] = &[
     Mapping {
         key: "video.fullscreen",
         env: "NX_FULLSCREEN",
-        map: on_off,
+        map: on_or_zero,
         restart: false,
     },
     Mapping {
@@ -452,6 +489,12 @@ const MAPPINGS: &[Mapping] = &[
         key: "video.upscaler",
         env: "NX_FSR",
         map: fsr,
+        restart: true,
+    },
+    Mapping {
+        key: "video.resolution",
+        env: "NX_RENDER_HEIGHT",
+        map: same,
         restart: true,
     },
     Mapping {
@@ -609,18 +652,18 @@ fn set_env_default(env_from_config: &mut HashSet<String>, name: &str, value: &st
     if std::env::var_os(name).is_some() {
         return;
     }
-    std::env::set_var(name, value);
+    crate::env::set(name, value);
     env_from_config.insert(name.to_string());
 }
 
 fn unset_env(env_from_config: &mut HashSet<String>, name: &str) {
     env_from_config.insert(name.to_string());
-    std::env::remove_var(name);
+    crate::env::remove(name);
 }
 
 #[cfg(any(target_os = "android", test))]
 fn set_env_force(env_from_config: &mut HashSet<String>, name: &str, value: &str) {
-    std::env::set_var(name, value);
+    crate::env::set(name, value);
     env_from_config.insert(name.to_string());
 }
 
@@ -949,10 +992,29 @@ pub fn config_apply() {
     log_environment();
 
     let ptbr_enabled = !on_off(&config_get("mods.ptbr", "0"), &data_root).is_empty();
-    let speedfix_enabled = !on_off(&config_get("mods.speedfix", "0"), &data_root).is_empty()
-        || config_get("video.frame_rate", "") == "60";
+    // On a computer, SpeedFix is on unless config.ini says otherwise; Android and iOS keep
+    // it off. An explicit `video.frame_rate = 60` asks for it too, as before.
+    let frame_rate_setting = config_get("video.frame_rate", "");
+    let speedfix_enabled = speedfix_enabled();
+    // With no frame rate set, SpeedFix being on means 60; an explicit value (e.g. 30) wins.
+    let effective_frame_rate = if !frame_rate_setting.is_empty() {
+        frame_rate_setting
+    } else if speedfix_enabled {
+        "60".to_string()
+    } else {
+        String::new()
+    };
     if speedfix_enabled {
         host_mods_fetch();
+    }
+    if speedfix_enabled
+        && effective_frame_rate == "60"
+        && !speedfix_installed(&data_root)
+        && !MISSING_SPEEDFIX_LOGGED.swap(true, Ordering::AcqRel)
+    {
+        host_log(
+            "config: 60 fps needs the SpeedFix data (mods/speedfix60), which is missing: 30 fps",
+        );
     }
 
     let (game_lang, language_from_phone) = apply_language_selection(
@@ -975,15 +1037,26 @@ pub fn config_apply() {
         for m in MAPPINGS {
             let value = if m.key == "game.language" {
                 game_lang.clone()
+            } else if m.key == "video.frame_rate" {
+                effective_frame_rate.clone()
             } else {
-                find_val(entries, m.key).unwrap_or("").to_string()
-            };
-            // SpeedFix on with no explicit frame rate behaves as if video.frame_rate = 60.
-            // An explicit value (e.g. 30) still wins.
-            let value = if m.key == "video.frame_rate" && value.is_empty() && speedfix_enabled {
-                "60".to_string()
-            } else {
-                value
+                let value = find_val(entries, m.key).unwrap_or("").to_string();
+                // A computer with no video.resolution renders at 1080: an explicit value or
+                // a preset's value (which config_load adds to entries) still wins.
+                if m.key == "video.resolution" && value.is_empty() {
+                    default_resolution(std::env::consts::OS)
+                        .unwrap_or("")
+                        .to_string()
+                } else if m.key == "video.fullscreen"
+                    && value.is_empty()
+                    && is_computer(std::env::consts::OS)
+                {
+                    // A computer with no video.fullscreen opens borderless fullscreen (#710),
+                    // unless config.ini or the environment chose a window.
+                    DEFAULT_FULLSCREEN.to_string()
+                } else {
+                    value
+                }
             };
             if value.is_empty() {
                 continue;
@@ -1288,6 +1361,18 @@ pub(crate) mod tests {
 
     static MODS_FETCH_COUNT: AtomicUsize = AtomicUsize::new(0);
     static CLOCK_APPLY_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static LOG_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    extern "C" fn capture_log(msg: *const c_char) {
+        // SAFETY: `host_log` passes a valid NUL-terminated string.
+        let line = unsafe { CStr::from_ptr(msg) }
+            .to_string_lossy()
+            .into_owned();
+        LOG_LINES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line);
+    }
 
     extern "C" fn test_mods_fetch() {
         MODS_FETCH_COUNT.fetch_add(1, Ordering::SeqCst);
@@ -1316,6 +1401,7 @@ pub(crate) mod tests {
         "NX_TEMPORAL",
         "NX_ANISOTROPY",
         "NX_GPU",
+        "NX_RENDER_HEIGHT",
         "NX_PRESENT_INTERVAL",
         "NX_NATIVE60",
         "NX_SPEEDFIX",
@@ -1370,6 +1456,7 @@ pub(crate) mod tests {
             }
             FPS_LAST_GEN.store(0, Ordering::SeqCst);
             FPS_CACHED.store(false, Ordering::SeqCst);
+            MISSING_SPEEDFIX_LOGGED.store(false, Ordering::SeqCst);
 
             Self {
                 _lock: lock,
@@ -1523,6 +1610,23 @@ video.frame_rate = 60
     }
 
     #[test]
+    fn config_apply_from_sections_sets_speedfix_and_present_interval() {
+        let g = TestGuard::new("speedfix_sections");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+        fs::write(
+            g.dir.join("config.ini"),
+            "[mods]\nspeedfix = 1\n\n[video]\nframe_rate = 60\n",
+        )
+        .unwrap();
+
+        config_load();
+        config_apply();
+
+        assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
+        assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
+    }
+
+    #[test]
     fn speedfix_on_without_frame_rate_defaults_to_60() {
         let g = TestGuard::new("speedfix_default60");
         fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
@@ -1551,13 +1655,82 @@ video.frame_rate = 60
     }
 
     #[test]
-    fn speedfix_off_without_frame_rate_stays_unset() {
-        let _g = TestGuard::new("speedfix_off_norate");
+    fn computer_with_no_config_defaults_to_60_1080_and_speedfix_on() {
+        if !is_computer(std::env::consts::OS) {
+            return;
+        }
+        let g = TestGuard::new("computer_defaults");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
 
         config_load();
         config_apply();
 
+        assert_eq!(MODS_FETCH_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(std::env::var("NX_SPEEDFIX").unwrap(), "1");
+        assert_eq!(std::env::var("NX_PRESENT_INTERVAL").unwrap(), "1");
+        assert_eq!(std::env::var("NX_RENDER_HEIGHT").unwrap(), "1080");
+        assert_eq!(std::env::var("NX_MODS").unwrap(), "speedfix60");
+    }
+
+    #[test]
+    fn explicit_speedfix_off_wins_over_the_computer_default() {
+        if !is_computer(std::env::consts::OS) {
+            return;
+        }
+        let g = TestGuard::new("speedfix_explicit_off");
+        fs::create_dir_all(g.dir.join("mods/speedfix60/romfs")).unwrap();
+
+        config_load();
+        config_set("mods.speedfix", "0");
+        config_apply();
+
+        assert_eq!(MODS_FETCH_COUNT.load(Ordering::SeqCst), 0);
         assert!(std::env::var_os("NX_SPEEDFIX").is_none());
+        assert!(std::env::var_os("NX_PRESENT_INTERVAL").is_none());
+        assert_eq!(std::env::var("NX_RENDER_HEIGHT").unwrap(), "1080");
+    }
+
+    #[test]
+    fn computer_with_no_config_opens_borderless_fullscreen() {
+        let _g = TestGuard::new("fullscreen_default");
+        config_load();
+        config_apply();
+
+        if !is_computer(std::env::consts::OS) {
+            // Phones and the iPad keep their window, as before.
+            assert_eq!(DEFAULT_FULLSCREEN, "0");
+            return;
+        }
+        assert_eq!(DEFAULT_FULLSCREEN, "1");
+        assert_eq!(config_get("video.fullscreen", DEFAULT_FULLSCREEN), "1");
+        assert_eq!(std::env::var("NX_FULLSCREEN").unwrap(), "1");
+        assert!(config_is_env_from_config("NX_FULLSCREEN"));
+    }
+
+    #[test]
+    fn explicit_fullscreen_off_still_opens_a_window() {
+        let _g = TestGuard::new("fullscreen_off");
+        config_load();
+        config_set("video.fullscreen", "0");
+        config_apply();
+
+        // The explicit 0 reaches the window as NX_FULLSCREEN=0, so it is not mistaken for the
+        // computer default.
+        assert_eq!(config_get("video.fullscreen", DEFAULT_FULLSCREEN), "0");
+        assert_eq!(std::env::var("NX_FULLSCREEN").unwrap(), "0");
+        assert!(config_is_env_from_config("NX_FULLSCREEN"));
+    }
+
+    #[test]
+    fn only_desktop_targets_are_computers() {
+        for computer in ["linux", "windows", "macos"] {
+            assert!(is_computer(computer), "{computer} is a computer");
+            assert_eq!(default_resolution(computer), Some("1080"));
+        }
+        for phone in ["android", "ios"] {
+            assert!(!is_computer(phone), "{phone} keeps its own defaults");
+            assert_eq!(default_resolution(phone), None);
+        }
     }
 
     #[test]
@@ -1570,6 +1743,27 @@ video.frame_rate = 60
         assert_eq!(MODS_FETCH_COUNT.load(Ordering::SeqCst), 1);
         assert!(std::env::var_os("NX_SPEEDFIX").is_none());
         assert!(std::env::var_os("NX_PRESENT_INTERVAL").is_none());
+    }
+
+    #[test]
+    fn missing_speedfix_data_logs_once_and_runs_at_30() {
+        if !is_computer(std::env::consts::OS) {
+            return;
+        }
+        let _g = TestGuard::new("missing_speedfix_log");
+        LOG_LINES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::ffi::set_log(Some(capture_log));
+
+        config_load();
+        config_apply();
+        config_apply();
+
+        assert!(std::env::var_os("NX_SPEEDFIX").is_none());
+        assert!(std::env::var_os("NX_PRESENT_INTERVAL").is_none());
+        let lines = LOG_LINES.lock().unwrap_or_else(|e| e.into_inner());
+        let line =
+            "config: 60 fps needs the SpeedFix data (mods/speedfix60), which is missing: 30 fps";
+        assert_eq!(lines.iter().filter(|seen| *seen == line).count(), 1);
     }
 
     #[test]

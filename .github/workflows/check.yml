@@ -61,6 +61,33 @@ jobs:
           (cd "$RUNNER_TEMP" && cargo install --locked cargo-deny@0.22.1)
           cargo deny --locked check
 
+  rust-arm64-clippy:
+    # c_char is u8 on aarch64 Linux (i8 on x86_64): a `c_char as u8` cast passes x86_64 clippy and fails on Arm
+    # Linux builds (#616, #658). Clippy only, natively on GitHub's Arm runner: no cross C toolchain or arm64
+    # sysroot for the crates that build C (capstone-sys) or link system libraries (fontconfig) (#684).
+    name: Rust clippy (Linux arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: false
+      - name: C toolchain
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          SUDO=$(command -v sudo || true)
+          $SUDO apt-get update -q -o Acquire::Languages=none -o Acquire::Retries=3
+          $SUDO apt-get install -yq --no-install-recommends libudev-dev libxkbcommon-dev libfontconfig1-dev
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: "1.100.0"
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-bin: false
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
   rust:
     name: Rust (${{ matrix.name }})
     strategy:
@@ -140,7 +167,7 @@ jobs:
       - name: Configure
         run: cmake -B build -G Ninja -DNX_TESTS=ON -DNX_GAME=acnh -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        # Every *_test target ctest runs, ours and upstream's (nextendo, ldn_net, recomp, prepare_io, prepare_e2e, ...),
+        # Every *_test target ctest runs, ours and upstream's (ldn_net, recomp, prepare_io, prepare_e2e, ...),
         # except shader_cache_test (its ctest entry needs another game's shader folder) and the zig run of the
         # end-to-end prepare (prepare_e2e_zig), which needs a fetched tool chain.
         run: |

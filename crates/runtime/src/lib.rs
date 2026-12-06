@@ -32,6 +32,7 @@ pub extern "C" fn acnh_runtime_abi_version() -> u32 {
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub mod relay;
 
+pub mod aes_ctr;
 /// The iPhone and iPad game download (issue #231): the plan and the checks (`appgame.rs`,
 /// platform-free, tested on every runner in `tests/ios_appgame.rs`) and the Dropbox sign-in and
 /// C exports (`appgame_ios.rs`) the player's Objective-C++ calls.
@@ -41,6 +42,8 @@ pub mod appgame;
 pub mod appgame_ios;
 pub mod audio;
 pub mod config;
+/// cbindgen:ignore
+mod env;
 pub(crate) mod ffi;
 pub mod files;
 #[cfg(target_os = "android")]

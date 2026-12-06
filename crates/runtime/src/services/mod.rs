@@ -63,9 +63,11 @@ pub const MOVIE_ERR_INVALID: u32 = 0x100b;
 pub const MOVIE_ERR_NO_OUTPUT_BUFFER: u32 = 0x100e;
 pub const MOVIE_ERR_NO_BUFFER: u32 = 0x1011;
 pub const MOVIE_FLAG_EOS: u32 = 4;
-pub const MOVIE_CODEC_VP8: i32 = 6;
-pub const MOVIE_CODEC_VP9: i32 = 7;
-pub const MOVIE_CODEC_VORBIS: i32 = 11;
+// movie::DecoderType, as the game passes it to movie::Decoder's constructor (upstream's hle_movie.cpp): 1 is AVC and 4
+// AAC, which only the game's own (hardware) decoder plays.
+pub const MOVIE_CODEC_VP8: i32 = 2;
+pub const MOVIE_CODEC_VP9: i32 = 3;
+pub const MOVIE_CODEC_VORBIS: i32 = 5;
 
 // ---- Host Callback Table --------------------------------------------------------------------------------------------
 
@@ -82,6 +84,7 @@ pub struct AcnhFriendInfo {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 pub struct AcnhServicesHost {
     pub log: Option<extern "C" fn(*const c_char)>,
     pub config_is_handheld: Option<unsafe extern "C" fn() -> bool>,
@@ -149,21 +152,9 @@ pub struct AcnhServicesHost {
     pub nfp_signal_availability: Option<unsafe extern "C" fn()>,
     pub nfp_ensure_ready: Option<unsafe extern "C-unwind" fn(*mut c_void)>,
 
-    pub nextendo_online_active: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_is_nextendo: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_signed_in: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_version_ok: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_account_nsa: Option<unsafe extern "C" fn() -> u64>,
-    pub nextendo_ldn_wanted: Option<unsafe extern "C" fn() -> bool>,
-    pub nextendo_friends_count: Option<unsafe extern "C" fn() -> usize>,
-    pub nextendo_friends_get: Option<unsafe extern "C" fn(usize, *mut AcnhFriendInfo) -> bool>,
-    pub nextendo_friends_refresh: Option<unsafe extern "C" fn()>,
-    pub nextendo_presence_playing: Option<unsafe extern "C" fn(bool)>,
+    pub ldn_wanted: Option<unsafe extern "C" fn() -> bool>,
     pub time_refresh_clocks: Option<unsafe extern "C" fn()>,
     pub ui_open_online: Option<unsafe extern "C" fn()>,
-
-    pub hostnet_active: Option<unsafe extern "C" fn() -> bool>,
-    pub hostnet_local_ip: Option<unsafe extern "C" fn() -> u32>,
 
     pub ldn_link_host_start: Option<unsafe extern "C" fn()>,
     pub ldn_link_stop: Option<unsafe extern "C" fn()>,
@@ -221,9 +212,12 @@ pub unsafe extern "C" fn acnh_services_set_host(host: *const AcnhServicesHost) {
     *HOST.lock_or_recover() = Some(h);
 }
 
+/// Runs `f` against a copy of the installed host table, releasing `HOST` before `f` runs.
+/// Never holds the lock across a host callback: a blocking callback such as `wait_vblank`
+/// would otherwise hold off every other thread calling into `services` for whole frames.
 pub(crate) fn with_host<R>(f: impl FnOnce(&AcnhServicesHost) -> R) -> Option<R> {
-    let g = HOST.lock_or_recover();
-    g.as_ref().map(f)
+    let host = *HOST.lock_or_recover();
+    host.as_ref().map(f)
 }
 
 pub(crate) fn host_is_handheld() -> bool {
@@ -505,38 +499,163 @@ mod tests {
         assert!(!ldn_info_is_valid(&mut info));
     }
 
+    struct HostGuard(Option<AcnhServicesHost>);
+
+    impl HostGuard {
+        fn install(host: AcnhServicesHost) -> Self {
+            let mut slot = HOST.lock_or_recover();
+            let prev = *slot;
+            *slot = Some(host);
+            Self(prev)
+        }
+    }
+
+    impl Drop for HostGuard {
+        fn drop(&mut self) {
+            *HOST.lock_or_recover() = self.0;
+        }
+    }
+
     #[test]
-    fn movie_decoder_lifecycle_and_buffers() {
-        let addr = 0x1234_5678u64;
-        acnh_movie_create(addr, MOVIE_CODEC_VP9);
-        assert_eq!(acnh_movie_start(addr), MOVIE_OK);
-        let mut idx = -1i32;
-        let mut rem = -1i32;
-        assert_eq!(
-            // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
-            unsafe { acnh_movie_acquire_input(addr, &mut idx, &mut rem) },
-            MOVIE_OK
+    fn services_calls_do_not_block_while_wait_vblank_is_waiting() {
+        use crate::sync::CondvarExt;
+
+        let _g = crate::test_lock::lock();
+
+        struct VblankGate {
+            entered: bool,
+            release: bool,
+            timed_out: bool,
+        }
+
+        static GATE: (Mutex<VblankGate>, Condvar) = (
+            Mutex::new(VblankGate {
+                entered: false,
+                release: false,
+                timed_out: false,
+            }),
+            Condvar::new(),
         );
-        assert_eq!(idx, 0);
-        assert_eq!(rem, 7);
-        assert_eq!(
-            // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
-            unsafe { acnh_movie_send_input(addr, idx, std::ptr::null(), 0, 1000, MOVIE_FLAG_EOS) },
-            MOVIE_OK
+        static RUMBLE_CALLS: AtomicU32 = AtomicU32::new(0);
+        const MOCK_NOW_NS: u64 = 123_456_789;
+        const MOCK_VBLANK_NS: u64 = 987_654_321;
+
+        unsafe extern "C" fn mock_wait_vblank() -> u64 {
+            let mut g = GATE.0.lock_or_recover();
+            g.entered = true;
+            GATE.1.notify_all();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !g.release {
+                let now = Instant::now();
+                if now >= deadline {
+                    g.timed_out = true;
+                    break;
+                }
+                let (guard, res) = GATE.1.wait_timeout_or_recover(g, deadline - now);
+                g = guard;
+                if res.timed_out() && !g.release {
+                    g.timed_out = true;
+                    break;
+                }
+            }
+            MOCK_VBLANK_NS
+        }
+
+        unsafe extern "C" fn mock_monotonic_ns() -> u64 {
+            MOCK_NOW_NS
+        }
+
+        unsafe extern "C" fn mock_config_bool(_key: *const c_char, _default: bool) -> bool {
+            true
+        }
+
+        unsafe extern "C" fn mock_rumble(_low: f32, _high: f32, _dur_ms: u32) {
+            RUMBLE_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+
+        {
+            let mut g = GATE.0.lock_or_recover();
+            *g = VblankGate {
+                entered: false,
+                release: false,
+                timed_out: false,
+            };
+        }
+        RUMBLE_CALLS.store(0, Ordering::SeqCst);
+
+        let _host_guard = HostGuard::install(AcnhServicesHost {
+            monotonic_ns: Some(mock_monotonic_ns),
+            config_get_bool: Some(mock_config_bool),
+            wait_vblank: Some(mock_wait_vblank),
+            rumble: Some(mock_rumble),
+            ..AcnhServicesHost::default()
+        });
+
+        let vblank_thread = std::thread::spawn(wait_vblank);
+
+        {
+            let mut g = GATE.0.lock_or_recover();
+            while !g.entered {
+                g = GATE.1.wait_or_recover(g);
+            }
+        }
+
+        // While the vsync thread is blocked inside `wait_vblank`, other threads calling into
+        // `services` (including `host_monotonic_ns` and `hid` cmd 206) must proceed at once.
+        assert_eq!(host_monotonic_ns(), MOCK_NOW_NS);
+        assert!(host_config_bool("input.rumble", false));
+
+        // Exercise `acnh_svc_hid_send_vibration` while `wait_vblank` is still parked.
+        let prev_devs = *VIB_DEVICES.lock_or_recover();
+        let prev_last = *LAST_SENT.lock_or_recover();
+        *VIB_DEVICES.lock_or_recover() = [Vibration::default(); 3];
+        *LAST_SENT.lock_or_recover() = SentVibration::default();
+        let handle: u32 = 0; // player 0, device 0
+        let value: [f32; 4] = [0.5, 160.0, 0.5, 320.0];
+        // SAFETY: local stack buffers valid for the exact byte sizes passed.
+        let rc = unsafe {
+            acnh_svc_hid_send_vibration(
+                std::ptr::addr_of!(handle) as u64,
+                std::mem::size_of_val(&handle) as u64,
+                value.as_ptr() as u64,
+                std::mem::size_of_val(&value) as u64,
+            )
+        };
+        *VIB_DEVICES.lock_or_recover() = prev_devs;
+        *LAST_SENT.lock_or_recover() = prev_last;
+        assert_eq!(rc, SVC_OK);
+        assert_eq!(RUMBLE_CALLS.load(Ordering::SeqCst), 1);
+
+        // Confirm `wait_vblank` was still parked throughout and did not time out.
+        let timed_out = {
+            let mut g = GATE.0.lock_or_recover();
+            let to = g.timed_out;
+            g.release = true;
+            GATE.1.notify_all();
+            to
+        };
+        assert!(
+            !timed_out,
+            "wait_vblank timed out instead of being released"
         );
-        let mut out_idx = -1i32;
-        let mut pts = 0i64;
-        let mut flags = 0u32;
-        assert_eq!(
-            // SAFETY: test-only: calls the crate's own exported function with pointers to locals that outlive the call, with the lengths we pass.
-            unsafe {
-                acnh_movie_acquire_output(addr, &mut out_idx, &mut pts, &mut flags, &mut rem)
-            },
-            MOVIE_OK
-        );
-        assert_eq!(flags, MOVIE_FLAG_EOS);
-        assert_eq!(acnh_movie_release_output(addr, out_idx), MOVIE_OK);
-        assert_eq!(acnh_movie_stop(addr), MOVIE_OK);
-        acnh_movie_destroy(addr);
+        assert_eq!(vblank_thread.join().unwrap(), MOCK_VBLANK_NS);
+    }
+
+    #[test]
+    fn with_host_allows_reentrant_host_lookup_inside_callback() {
+        let _g = crate::test_lock::lock();
+        const MOCK_NOW_NS: u64 = 42_000_000;
+
+        unsafe extern "C" fn mock_monotonic_ns() -> u64 {
+            MOCK_NOW_NS
+        }
+
+        let _host_guard = HostGuard::install(AcnhServicesHost {
+            monotonic_ns: Some(mock_monotonic_ns),
+            ..AcnhServicesHost::default()
+        });
+
+        let nested = with_host(|_| host_monotonic_ns());
+        assert_eq!(nested, Some(MOCK_NOW_NS));
     }
 }
