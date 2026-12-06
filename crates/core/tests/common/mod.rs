@@ -70,6 +70,10 @@ pub struct Fake {
     /// does, and records the modules whose profile was stale (#680).
     pub recompile_profiles: bool,
     pub recompiled: Vec<String>,
+    /// `git` cannot be started at all. Otherwise a `git` with no answer in `tools` says the
+    /// folder is no repository, as it does for a temp folder: every target's pre-flight asks
+    /// it (#774).
+    pub no_git: bool,
 }
 
 /// A script call without the `env PATH=...` a Mac that has Homebrew puts before it.
@@ -81,6 +85,11 @@ pub fn without_env(args: &[String]) -> &[String] {
         args
     }
 }
+
+/// What git says about a folder in no repository.
+pub const NOT_A_REPOSITORY: &str =
+    "fatal: not a git repository (or any of the parent directories): .git
+";
 
 impl Fake {
     /// A Mac whose prepared folder is no git repository (the Mac target needs no other tool).
@@ -212,10 +221,15 @@ impl ScriptRunner for Fake {
     }
 
     fn probe_stderr(&mut self, program: &str, _args: &[&str]) -> Option<(bool, String)> {
-        self.tools
+        let found = self
+            .tools
             .iter()
             .find(|(name, _)| *name == format!("{program}:stderr"))
-            .map(|(_, error)| (false, (*error).to_owned()))
+            .map(|(_, error)| (false, (*error).to_owned()));
+        if found.is_none() && program == "git" && !self.no_git {
+            return Some((false, NOT_A_REPOSITORY.to_owned()));
+        }
+        found
     }
 
     fn probe(&mut self, program: &str, args: &[&str]) -> Option<String> {

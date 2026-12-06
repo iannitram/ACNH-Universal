@@ -3,6 +3,7 @@
 // shared inputs. The replay's CPU shortcuts of docs/nvn/PERF-PLAN.md live here and in nvn_draw.cpp; NX_DRAW_SLOW
 // turns them off (draw_slow, nvn_draw_state.h). Everything here runs under the GPU lock, one draw at a time.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -89,15 +90,14 @@ void lookup_handle(uint64_t handle, uint64_t& texture, SamplerInfo& sampler, Vie
         // NX_SNAPSHOT_SHAPE=1 also uses the copy when only the memory or size changed (the pool's descriptor copy):
         // it broke the course's foreground flowers (dynamic-resolution targets re-initialized every frame are meant
         // to be followed) and did not light the Goombas (docs/nvn/DEBUG.md #45).
-        static const bool kind_only = std::getenv("NX_SNAPSHOT_SHAPE") == nullptr;
+        static const bool kind_only = !nx::env_flag("NX_SNAPSHOT_SHAPE");
         // Re-initialized over other memory: the struct now holds another texture, while the pool's descriptor still
         // names the registered memory. Wonder registers its 64x36 aerial-haze texture in a new slot every frame and
         // reuses the struct for a dynamic-resolution target of the same format before the replay: 6.5% of course
         // frames sampled that target instead, and the background lost its haze for a frame (DEBUG-2 #92). A target
         // re-initialized in place (same memory, new size) is still followed (#45). NX_SNAPSHOT_MEMORY=0: as before.
         static const bool memory_rule = [] {
-            const char* e = std::getenv("NX_SNAPSHOT_MEMORY");
-            return !(e && e[0] == '0');
+            return nx::env_flag("NX_SNAPSHOT_MEMORY", true);
         }();
         if (texture && e.snapshot) {
             Texture* now = get<Texture>(texture);
@@ -282,7 +282,7 @@ const uint8_t* constants_block(ShaderStage stage, int st) {
 // submit (nvn_written.cpp); g_write_backs: NX_COMPUTE_SEPARATE=1, a copy per binding.
 std::vector<WriteBack> g_write_backs;
 bool all_write_backs() {  // NX_WRITE_BACK_ALL=1: every compute storage binding, written or not (bisecting)
-    static const bool on = std::getenv("NX_WRITE_BACK_ALL") != nullptr;
+    static const bool on = nx::env_flag("NX_WRITE_BACK_ALL");
     return on;
 }
 
@@ -298,7 +298,7 @@ uint64_t pad_min(uint64_t want) {
 #if defined(__APPLE__)
         return true;
 #else
-        return std::getenv("NX_PAD_BUFFERS") != nullptr || !vk_features().robustBufferAccess || vk_oob_reads_not_zero();
+        return nx::env_flag("NX_PAD_BUFFERS") || !vk_features().robustBufferAccess || vk_oob_reads_not_zero();
 #endif
     }();
     return pad ? want : 16;
@@ -326,7 +326,7 @@ VkDescriptorBufferInfo buffer_of(VkCommandBuffer cb, const void* bytes, uint64_t
     uint64_t n = (std::max<uint64_t>((size + 15) & ~15ull, min_size) + a - 1) & ~(a - 1);
     const auto* p = static_cast<const uint8_t*>(bytes);
     if (!write_back && guest) {
-        static const bool memo = !(std::getenv("NX_UPLOAD_MEMO") && std::getenv("NX_UPLOAD_MEMO")[0] == '0');
+        static const bool memo = nx::env_flag("NX_UPLOAD_MEMO", true);
         BufMemo& m = (*g_buf_memo)[(uintptr_t(p) >> 4 ^ uintptr_t(p) >> 15 ^ size * 0x9E37u) & 2047];
         if (memo && p && m.p == p && m.size == size && m.n == n && m.epoch == (*g_upload_epoch)) {
             (*g_memo_hits)++;
@@ -420,8 +420,7 @@ PerThread<uint32_t> g_set_used;
 
 bool set_cache_on() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_SET_CACHE");
-        return !(e && e[0] == '0') && !draw_slow(kSlowEmptySets);
+        return nx::env_flag("NX_SET_CACHE", true) && !draw_slow(kSlowEmptySets);
     }();
     return on;
 }
@@ -545,10 +544,8 @@ struct TemplateApi {
 const TemplateApi& template_api() {
     static const TemplateApi api = [] {
         TemplateApi t;
-        const char* e = std::getenv("NX_DESCRIPTOR_TEMPLATE");
-        if (e && e[0] == '0') return t;
-        const char* d = std::getenv("NX_VK_DEFER");
-        if (d && d[0] == '1') return t;
+        if (!nx::env_flag("NX_DESCRIPTOR_TEMPLATE", true)) return t;
+        if (nx::env_flag("NX_VK_DEFER")) return t;
         if (!vk_descriptor_update_template()) return t;
         if (p_vkCreateDescriptorUpdateTemplate && p_vkUpdateDescriptorSetWithTemplate) {
             t.create = p_vkCreateDescriptorUpdateTemplate;
@@ -715,7 +712,7 @@ void build_sets(VkCommandBuffer cb, const std::vector<const ShaderInfo*>& shader
                 case NvnSource::UniformAsStorage: {
                     const Range& r = b.nvn.index >= 0 && b.nvn.index < 18 ? (*g_state).uniforms[st][b.nvn.index] : Range{};
                     const uint8_t* p = r.address ? guest_bytes(r.address) : nullptr;
-                    if (static const bool tr8 = std::getenv("NX_TRACE_C8") != nullptr; tr8 && s->stage == ShaderStage::Fragment && b.nvn.index == 5 && p) {
+                    if (static const bool tr8 = nx::env_flag("NX_TRACE_C8"); tr8 && s->stage == ShaderStage::Fragment && b.nvn.index == 5 && p) {
                         static int shown = 0;
                         if (shown++ % 5000 == 0) {  // tile light counts of the uber shaders' c8: word at 8196 + tile * 256
                             const uint32_t* w = reinterpret_cast<const uint32_t*>(p);
@@ -948,7 +945,7 @@ void sets_bind(VkCommandBuffer cb, VkPipelineBindPoint point, const ProgramLayou
     };
     static PerThread<LastBind> last_pt;
     LastBind& last = *last_pt;
-    static const bool skip = !(std::getenv("NX_BIND_SKIP") && std::getenv("NX_BIND_SKIP")[0] == '0');
+    static const bool skip = nx::env_flag("NX_BIND_SKIP", true);
     const uint64_t gen = bound_generation();
     if (skip && last.gen == gen && last.cb == cb && last.layout == layout.layout && last.point == point && last.noff == noff &&
         std::memcmp(last.sets, r.sets, sizeof last.sets) == 0 &&

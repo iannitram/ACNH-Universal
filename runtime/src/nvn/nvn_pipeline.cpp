@@ -1,6 +1,7 @@
 // Pipelines and sampled resources (nvn_pipeline.h). Everything is cached for the life of the process: layouts by
 // their bindings, pipelines by their full state, samplers by their state, views by (image, type).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -53,7 +54,7 @@ VkFormat view_format(const GpuImage& img, uint32_t nvn) {
     format_block(img.nvn_format, iw, ih, ibytes);
     // The sizes of the host formats: R11G11B10F is 4 bytes in NVN but RGBA16F here, and a 4-byte view (RGBA8, R32F)
     // of an 8-byte image is no valid view (G4, docs/nvn/DEBUG.md #50). NX_VIEW_NVN_SIZES=1: the NVN sizes (bisecting).
-    static const bool nvn_sizes = std::getenv("NX_VIEW_NVN_SIZES") != nullptr;
+    static const bool nvn_sizes = nx::env_flag("NX_VIEW_NVN_SIZES");
     if (!nvn_sizes && vk_block_bytes(f) && vk_block_bytes(img.format))
         bytes = vk_block_bytes(f), ibytes = vk_block_bytes(img.format);
     bool ok = f != VK_FORMAT_UNDEFINED && format_aspect(nvn) == 0 && bw == iw && bh == ih && bytes == ibytes;
@@ -228,8 +229,7 @@ VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, ui
     static std::map<std::tuple<const ShaderInfo*, std::string, uint32_t, bool, uint32_t, float, uint64_t, bool, bool>, VkShaderModule> cache;
     // The integer-vertex-input patch (skinned models' bone indices; without it Metal refuses every character's
     // pipeline, DEBUG.md #25/#26). NX_INT_ATTRIBS=0 turns it off.
-    static const char* int_env = std::getenv("NX_INT_ATTRIBS");
-    static const bool off = int_env && int_env[0] == '0';
+    static const bool off = !nx::env_flag("NX_INT_ATTRIBS", true);
     std::string k = kinds && !off ? std::string(reinterpret_cast<const char*>(kinds), 16) : std::string(16, '\0');
     auto& m = cache[{s, k, unwritten, scaled, alpha_func, alpha_func ? alpha_ref : 0.0f, uint64_t(inst_binding) << 32 | inst_step,
                      clamp, motion}];
@@ -430,7 +430,7 @@ VkImageView view_of(GpuImage& img, VkImageViewType type, const ViewInfo& view) {
 // R11G11B10F (0x3f) has no alpha, stored here as RGBA16F: sampling reads alpha 1 and blending takes destination
 // alpha as 1, as Maxwell does (G4, docs/nvn/DEBUG.md #50). NX_R11G11B10_RAW=1: the stored alpha (bisecting).
 bool ufloat_raw() {
-    static const bool raw = std::getenv("NX_R11G11B10_RAW") != nullptr;
+    static const bool raw = nx::env_flag("NX_R11G11B10_RAW");
     return raw;
 }
 
@@ -477,9 +477,9 @@ const ProgramLayout& program_layout(const std::vector<const ShaderInfo*>& stages
     static const uint32_t max_dynamic = [] {
         const char* e = std::getenv("NX_DYNAMIC_UBO");
 #if defined(__ANDROID__) || defined(__APPLE__) || defined(_WIN32)
-        if (e && e[0] == '0') return 0u;
+        if ((e && !nx::env_flag_value(e))) return 0u;
 #else
-        if (!e || e[0] != '1') return 0u;
+        if (!nx::env_flag_value(e)) return 0u;
 #endif
         VkPhysicalDeviceProperties p{};
         p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
@@ -829,7 +829,7 @@ bool async_skip() {
         // island from an empty cache froze 27 times (13 with it on; objects show a few frames late instead).
         if (!e) return pool().threads > 0;
 #endif
-        return e && e[0] == '1' && pool().threads > 0;
+        return nx::env_flag_value(e) && pool().threads > 0;
     }();
     return on && (*g_skip_allowed);
 }
@@ -931,9 +931,9 @@ VkPipeline graphics_pipeline(const PipelineKey& key, const ProgramLayout& layout
 
     // A new raw key. The same Vulkan pipeline may already exist under another raw key that differs only in state
     // Vulkan ignores (see canonical_key): look it up by its canonical key before compiling.
-    static const bool canon_off = std::getenv("NX_PIPE_CANON") && std::getenv("NX_PIPE_CANON")[0] == '0';  // A/B
+    static const bool canon_off = !nx::env_flag("NX_PIPE_CANON", true);  // A/B
     PipelineKey canon = canon_off ? key : canonical_key(key);
-    static const bool verify = std::getenv("NX_PIPE_VERIFY") != nullptr;
+    static const bool verify = nx::env_flag("NX_PIPE_VERIFY");
     if (verify) {
         static uint64_t checked = 0, bad = 0;
         std::string a = serialize_build(*prepare_graphics_pipeline(key, layout));
@@ -969,8 +969,7 @@ void pipeline_warm_step() {
     adopt_finished();
     g_prewarm_inflight = g_inflight.size();
     static const bool on = [] {
-        const char* e = std::getenv("NX_PIPE_PREWARM");
-        return !(e && e[0] == '0') && pool().threads > 0;
+        return nx::env_flag("NX_PIPE_PREWARM", true) && pool().threads > 0;
     }();
     if (!on) return;
     static size_t cursor = 0;
@@ -1092,7 +1091,7 @@ std::unique_ptr<PipeBuild> prepare_graphics_pipeline(const PipelineKey& key, con
     for (uint32_t a = 0; a < key.attrib_count && a < 16; a++) int_kinds[a] = uint8_t(vertex_int_kind(key.attribs[a].format));
     // NX_TRACE_PIPELINES=1: every new pipeline's shaders, and each vertex shader's inputs once.
     static std::set<const ShaderInfo*> logged_vs;
-    static const bool trace = std::getenv("NX_TRACE_PIPELINES") != nullptr;
+    static const bool trace = nx::env_flag("NX_TRACE_PIPELINES");
     if (trace) log("nvn/vk: new pipeline vs %s fs %s", key.vs ? key.vs->hash.c_str() : "-", key.fs ? key.fs->hash.c_str() : "-");
     if (trace && key.vs && logged_vs.insert(key.vs).second) {
         std::string line;
@@ -1203,7 +1202,7 @@ std::unique_ptr<PipeBuild> prepare_graphics_pipeline(const PipelineKey& key, con
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     // BindMultisampleState's alpha to coverage (G7; single-sampled targets: alpha under 0.5 drops the fragment),
     // logged once per pipeline that has it. NX_NO_ALPHA_TO_COVERAGE=1: off, as when it was a stub.
-    static const bool no_a2c = std::getenv("NX_NO_ALPHA_TO_COVERAGE") != nullptr;
+    static const bool no_a2c = nx::env_flag("NX_NO_ALPHA_TO_COVERAGE");
     ms.alphaToCoverageEnable = key.alpha_to_coverage && !no_a2c ? VK_TRUE : VK_FALSE;
     if (key.alpha_to_coverage)
         log("nvn/vk: alpha to coverage%s: fs %s", no_a2c ? " (off)" : "", key.fs ? key.fs->hash.c_str() : "-");
@@ -1221,10 +1220,10 @@ std::unique_ptr<PipeBuild> prepare_graphics_pipeline(const PipelineKey& key, con
     // discarded (only the sky showed). LESS_OR_EQUAL keeps what EQUAL keeps for opaque geometry after a pre-pass.
     if (key.depth.depth_func == 3 && !key.depth.depth_write) {
         ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-        static const bool always = std::getenv("NX_EQUAL_ALWAYS") != nullptr;  // diagnostic: EQUAL passes test nothing
+        static const bool always = nx::env_flag("NX_EQUAL_ALWAYS");  // diagnostic: EQUAL passes test nothing
         if (always) ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
     }
-    ds.stencilTestEnable = has_depth && key.depth.stencil_test && !std::getenv("NX_NO_STENCIL");
+    ds.stencilTestEnable = has_depth && key.depth.stencil_test && !nx::env_flag("NX_NO_STENCIL");
     VkStencilOpState* faces[2] = {&ds.front, &ds.back};
     for (int f = 0; f < 2; f++) {
         faces[f]->failOp = vk_stencil_op(key.depth.stencil_fail[f]);
@@ -1420,13 +1419,13 @@ GpuImage* ensure_contents(VkCommandBuffer cb, uint64_t texture) {
     bool dirty = t->dirty.exchange(false);
     uint64_t dirty_lo = t->dirty_lo.exchange(UINT64_MAX), dirty_hi = t->dirty_hi.exchange(0);
     if (dirty_hi <= dirty_lo) dirty_lo = 0, dirty_hi = UINT64_MAX;  // marked without a range: all of it
-    static const bool reupload = std::getenv("NX_TEXELS_REUPLOAD") != nullptr;  // bisecting: the old way
+    static const bool reupload = nx::env_flag("NX_TEXELS_REUPLOAD");  // bisecting: the old way
     bool upload = !img->rendered && (!img->uploaded || (dirty && (!img->texels || reupload)));
     // A render target (COMPRESSIBLE, flag 0x8) the GPU never wrote through this image: its guest memory never holds
     // GPU output here (another target over the same memory left only stale data), so it starts cleared, not uploaded
     // (G3 cause 2, docs/nvn/DEBUG.md #50). NX_RT_UPLOAD=1: uploaded as before; NX_ALIAS_MAGENTA=1: cleared magenta.
-    static const bool rt_upload = std::getenv("NX_RT_UPLOAD") != nullptr;
-    static const bool magenta = std::getenv("NX_ALIAS_MAGENTA") != nullptr;
+    static const bool rt_upload = nx::env_flag("NX_RT_UPLOAD");
+    static const bool magenta = nx::env_flag("NX_ALIAS_MAGENTA");
     if (upload && !rt_upload && (t->flags & 0x8) && !img->uploaded && !img->texels && !dirty) {
         if (!t->has_writes.load(std::memory_order_acquire)) {
             clear_image(cb, *img, magenta);
@@ -1480,7 +1479,7 @@ VkImageView sampled_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
     // image's, the UI's single-channel masks lost their alpha and drew as rectangles (docs/nvn/DEBUG.md #44).
     // The slot's own view decides: pool_swizzle is whichever slot registered the texture last (the world map's player
     // mask read as G G G G: a flat silhouette, DEBUG-2.md #67). NX_POOL_SWIZZLE_ANY=1: as before.
-    static const bool pool_any = std::getenv("NX_POOL_SWIZZLE_ANY") != nullptr;
+    static const bool pool_any = nx::env_flag("NX_POOL_SWIZZLE_ANY");
     ViewInfo vi = view ? *view : ViewInfo{};
     if (!vi.swizzle && !img->alpha_from_r)
         if (Texture* t = get<Texture>(texture)) {
@@ -1535,7 +1534,7 @@ VkImageView storage_view(VkCommandBuffer cb, uint64_t texture, const ImageShape&
         transition(cb, *img, VK_IMAGE_LAYOUT_GENERAL);
         img->rendered = true;  // the shader may write it
         static int logged_3d = 0;
-        static const bool trace_3d = std::getenv("NX_TRACE_3D") != nullptr;
+        static const bool trace_3d = nx::env_flag("NX_TRACE_3D");
         if (trace_3d && img->view_type == VK_IMAGE_VIEW_TYPE_3D && logged_3d++ < 8)
             log("nvn: 3D texture %llx (%ux%ux%u) bound as a storage image (view type %d)", (unsigned long long)texture,
                 img->width, img->height, img->depth, int(view_type(shape)));

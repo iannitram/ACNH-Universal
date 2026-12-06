@@ -254,7 +254,11 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
         host_log(&format!(
             "ipc: message area of {size:#x} bytes is too small"
         ));
-        return RC_OUT_OF_RANGE;
+        // This checks only that the area holds a header and a result word (zero included); it
+        // makes no alignment check. Horizon refuses a bad SendSyncRequestWithUserBuffer size
+        // with svc::ResultInvalidSize (mesosphere `kern_svc_ipc.cpp`; switchbrew SVC page), so
+        // this refusal uses the same code (#750, #766).
+        return RC_INVALID_SIZE;
     }
     let (sess_service, sess_domain, sess_dom) = {
         let map = sessions().lock_or_recover();
@@ -365,7 +369,8 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
                 "ipc: {} tipc cmd {cmd} reply of {out_len:#x} bytes needs {end:#x} bytes but the message area is {cap:#x}",
                 service_name_str(sess_service)
             ));
-            return RC_OUT_OF_RANGE;
+            // Horizon: svc::ResultMessageTooLarge, see RC_MESSAGE_TOO_LARGE (#750).
+            return RC_MESSAGE_TOO_LARGE;
         }
         let has_special = out_copy_len > 0 || out_move_len > 0;
         let mut q = 2usize;
@@ -610,7 +615,8 @@ pub(crate) fn ipc_request_inner(c: &mut AcnhCpu, handle: u32, buf: u64, size: u6
             "ipc: {} cmif cmd {cmd} reply of {out_len:#x} bytes needs {end:#x} bytes but the message area is {cap:#x}",
             service_name_str(target)
         ));
-        return RC_OUT_OF_RANGE;
+        // Horizon: svc::ResultMessageTooLarge, see RC_MESSAGE_TOO_LARGE (#750).
+        return RC_MESSAGE_TOO_LARGE;
     }
     let has_special = out_copy_len > 0 || out_move_len > 0;
     let mut q = 2usize;

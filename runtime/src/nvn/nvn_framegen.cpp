@@ -19,6 +19,7 @@
 // GPU time per generated frame is measured with timestamps and logged ("nvn/fg:"): ~1.2-1.8 ms at 1080p on an Intel
 // Iris Xe.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -301,7 +302,7 @@ void framegen_update() {
     // moves behind it (the player running past flowers and bushes, every other refresh: it looked like flicker),
     // and on a Snapdragon 865 it costs ~4 ms of GPU a frame and ~6 C. video.frame_gen = builtin turns it on.
     bool on;
-    if (const char* e = config_env_override("NX_FRAMEGEN")) on = e[0] == '1';
+    if (const char* e = config_env_override("NX_FRAMEGEN")) on = nx::env_flag_value(e);
     else on = config_get("video.frame_gen", "off") == "builtin";
     // 60 presents a second already (video.frame_rate = 60): nothing to fill in.
     const char* i = std::getenv("NX_PRESENT_INTERVAL");

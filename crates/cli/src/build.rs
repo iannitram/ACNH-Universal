@@ -58,7 +58,8 @@ pub(crate) fn build(options: &BuildOptions) -> Result<i32> {
     };
     let vars = Vars::from_lookup(Os::current(), |name| std::env::var(name).ok())?;
     // Every build holds the recompiled game: by default it is made in the data root's
-    // `prepared/` folder, never in a git work tree (nor at a path baked in at compile time).
+    // `prepared/` folder (not at a path baked in at compile time). Prepare's pre-flight refuses
+    // any folder inside a git work tree, `--out` or default, for every target (SPEC M14).
     let out = options
         .out
         .clone()

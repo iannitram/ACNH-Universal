@@ -9,8 +9,9 @@ that came with it, our merge commit, the PR, and a short note.
 | Date of merge | Upstream's newest commit merged | Our merge commit | PR | Note |
 | --- | --- | --- | --- | --- |
 | 2026-11-23 | `cb83646` (2026-11-23) | `860ee4a` | #246 | 148 upstream commits (129 not merges), from 2026-11-05; closes #145 |
+| 2026-12-02 | `d614b8d` (2026-12-01) | `1802ab78` | #509 | 212 upstream commits (194 not merges), from `cb83646`; closes #461; the 70 fixes ported by hand are #496 |
 
-**Not yet merged:** the sync of upstream to `d614b8d` (2026-12-01, 212 commits) is #461, in progress.
+Nothing is waiting: on 2026-12-06 `upstream/main` was still at `d614b8d`, so `main` was 0 commits behind.
 
 ## Fixes offered upstream
 

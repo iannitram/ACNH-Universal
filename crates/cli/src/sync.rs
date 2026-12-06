@@ -123,9 +123,12 @@ fn sign_in(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let service = service_named(options.sync_arg.as_deref())?;
     let dirs = cx.sync.dirs()?;
     let (creds, transport) = (cx.sync.creds, cx.sync.transport.clone());
-    // Game Mode has no browser to count on: the code and the URL, then a wait.
-    if oauth::in_game_mode(&|name| std::env::var(name).ok()) {
-        let prompt = relay::start_sign_in(service, &dirs, creds, transport.clone())?;
+    // Game Mode has no browser to count on: the code and the URL, then a wait. Decided once,
+    // from the injected environment, so the start and the finish take the same flow.
+    let game_mode = oauth::in_game_mode(cx.var);
+    if game_mode {
+        let prompt =
+            relay::start_sign_in_with_mode(service, &dirs, creds, transport.clone(), game_mode)?;
         writeln!(cx.out, "{}", prompt.message)?;
         writeln!(cx.out, "page: {}", prompt.url)?;
         if let Some(code) = &prompt.code {
@@ -140,7 +143,8 @@ fn sign_in(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
         };
         relay::finish_sign_in(service, &dirs, creds, transport, &answer)?;
     } else {
-        let prompt = relay::start_sign_in(service, &dirs, creds, transport.clone())?;
+        let prompt =
+            relay::start_sign_in_with_mode(service, &dirs, creds, transport.clone(), game_mode)?;
         let target = (cx.sync.redirect)(&prompt.url, cx.out)?;
         relay::finish_sign_in(service, &dirs, creds, transport, &target)?;
     }

@@ -175,11 +175,7 @@ pub(crate) fn is_slow(dt_ns: u64) -> bool {
 static TRACE_ON: OnceLock<bool> = OnceLock::new();
 
 pub(crate) fn trace_on() -> bool {
-    *TRACE_ON.get_or_init(|| {
-        std::env::var("NX_IPC_TRACE")
-            .map(|v| v == "1")
-            .unwrap_or(false)
-    })
+    *TRACE_ON.get_or_init(|| acnh_envflag::flag("NX_IPC_TRACE"))
 }
 
 static WINDOW: OnceLock<Mutex<Window>> = OnceLock::new();

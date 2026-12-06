@@ -2,6 +2,7 @@
 // sampler pools. Signatures come from the game's call sites (nvn_trace.txt); builder state is read back
 // through the SDK driver's getters (nvn.h). The Vulkan side hangs off these objects.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -278,7 +279,7 @@ void hand_image_to_snapshots(uint64_t guest);  // below
 // NX_REINIT_WAITS_REPLAY=1 (experiment): texture objects are re-initialized and finalized only between replays, never
 // while a submit is being replayed on another thread (the intermittent course band, DEBUG.md #54).
 std::unique_lock<std::recursive_mutex> reinit_guard() {
-    static const bool wait = std::getenv("NX_REINIT_WAITS_REPLAY") != nullptr;
+    static const bool wait = nx::env_flag("NX_REINIT_WAITS_REPLAY");
     return wait ? std::unique_lock<std::recursive_mutex>(gpu_lock()) : std::unique_lock<std::recursive_mutex>();
 }
 
@@ -376,7 +377,7 @@ constexpr uint64_t kKeptTexture = 0xF000000000000000ull;  // host keys of finali
 uint64_t keep_for_slots(uint64_t guest) {
     // Off unless NX_KEEP_TEXTURES=1: kept textures fed stale data to the course's sky (white, blocky) and did not fix
     // what they were for (docs/nvn/DEBUG.md #38); missing pool textures sample the dummy without a pass break (#34).
-    static const bool on = std::getenv("NX_KEEP_TEXTURES") != nullptr;
+    static const bool on = nx::env_flag("NX_KEEP_TEXTURES");
     if (!on) return 0;
     auto reg = g_registered.find(guest);
     uint64_t kept = 0;

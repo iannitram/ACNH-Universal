@@ -92,6 +92,27 @@ pub fn assets_dir() -> std::io::Result<PathBuf> {
     Ok(assets_dir_for(&exe, appdir.as_deref()))
 }
 
+/// The launcher's picture (`acnhrecomp.png`), the one the Steam shortcut's artwork and the
+/// Continue screen's card are made from: the launcher's own (`assets_dir`) when it has one,
+/// else the copy a build put in the install folder beside the player (#668: a device that
+/// pulled its build from a hub has no other). The launcher's path when neither is a file.
+pub fn launcher_picture(dirs: &AppDirs) -> PathBuf {
+    launcher_picture_for(&assets_dir().unwrap_or_default(), &dirs.install())
+}
+
+/// `launcher_picture` with the launcher's assets folder and the install folder given.
+pub fn launcher_picture_for(assets: &Path, install: &Path) -> PathBuf {
+    let own = assets.join(LAUNCHER_PICTURE);
+    let installed = install.join(LAUNCHER_PICTURE);
+    if !own.is_file() && installed.is_file() {
+        return installed;
+    }
+    own
+}
+
+/// The launcher's picture's file name, in its assets folder and in the install folder.
+pub const LAUNCHER_PICTURE: &str = "acnhrecomp.png";
+
 /// Build the launcher entry. On Linux and Windows, if a packed `ACNH-Universal` folder
 /// exists (either beside `appimage`, in `app_out_dir_for`, or `exe` itself is inside one),
 /// it wins over `appimage`.
@@ -483,7 +504,7 @@ pub fn add_launcher(
     if steam_running() {
         return Err(Error::Steam(CLOSE_STEAM.into()));
     }
-    let images = artwork::build(game_folder)?;
+    let images = artwork::build(game_folder, &launcher_picture(dirs))?;
     std::fs::create_dir_all(&dirs.data)?;
     let icon = dirs.data.join("steam-icon.png");
     if let Some((_, bytes)) = images.iter().find(|(art, _)| *art == Art::Icon) {
@@ -567,6 +588,30 @@ mod launcher_tests {
         assert_eq!(
             assets_dir_for(&root.join("target/debug/acnh-app"), None),
             root.join("assets")
+        );
+    }
+
+    #[test]
+    fn the_launcher_picture_is_its_own_else_the_installed_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let assets = root.path().join("assets");
+        let install = root.path().join("install");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&install).unwrap();
+        // Neither: the launcher's path, which the artwork then fails to load.
+        assert_eq!(
+            launcher_picture_for(&assets, &install),
+            assets.join("acnhrecomp.png")
+        );
+        std::fs::write(install.join("acnhrecomp.png"), b"pulled").unwrap();
+        assert_eq!(
+            launcher_picture_for(&assets, &install),
+            install.join("acnhrecomp.png")
+        );
+        std::fs::write(assets.join("acnhrecomp.png"), b"own").unwrap();
+        assert_eq!(
+            launcher_picture_for(&assets, &install),
+            assets.join("acnhrecomp.png")
         );
     }
 

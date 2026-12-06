@@ -1,4 +1,5 @@
-//! Tests for the Rust recompiler driver (`driver.rs`) and module stats (`stats.rs`).
+//! Tests for the Rust recompiler driver (`driver.rs`) and module stats (`stats.rs`), on a synthetic NSO of
+//! hand-written instructions (no game code: M14).
 
 use acnh_recomp::driver::{parse_pchtxt, recompile, RecompileOptions};
 use acnh_recomp::stats::stats;

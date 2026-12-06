@@ -42,7 +42,7 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
     ProjectCredit {
         name: "fedebuonco/nxrt, nxrt-frontend",
         licence: "Unlicense",
-        role: "Yield backoff header copied; one shared runtime and launcher prior art",
+        role: "Yield back-off copied (kernel/state.rs); one shared runtime and launcher prior art",
     },
     ProjectCredit {
         name: "slint-ui/slint",
@@ -57,7 +57,27 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
     ProjectCredit {
         name: "aquynh/capstone",
         licence: "BSD-3-Clause (LLVM tables: LLVM licence)",
-        role: "ARM64 disassembler for the recompiler",
+        role: "ARM64 disassembler for the recompilers (also in the players' Rust library)",
+    },
+    ProjectCredit {
+        name: "YousefMohsen0/ACNHRecomp",
+        licence: "MIT",
+        role: "Zero-copy buffers on Mali (off by default)",
+    },
+    ProjectCredit {
+        name: "marcantoinewilly/ACNHRecomp",
+        licence: "MIT",
+        role: "Polygon offset enables per mode",
+    },
+    ProjectCredit {
+        name: "darkwingduck32/ACNHRecomp",
+        licence: "MIT",
+        role: "Scene memory reserve for Kapp'n's boat tours on 3.0.3",
+    },
+    ProjectCredit {
+        name: "Rafacasari/ACNHRecomp",
+        licence: "MIT",
+        role: "Shader memory freed after load; tool ring steady under DLSS / FSR",
     },
     ProjectCredit {
         name: "webm/libvpx",
@@ -112,7 +132,7 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
     ProjectCredit {
         name: "tmouh/acnh-60fps",
         licence: "CC BY-NC 4.0",
-        role: "60 FPS SpeedFix patch (off by default)",
+        role: "60 FPS SpeedFix patch (on by default on computers, off on Android and iPhone/iPad)",
     },
     ProjectCredit {
         name: "Mesa Turnip",
@@ -120,7 +140,7 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
         role: "Vulkan driver for Adreno on Android",
     },
     ProjectCredit {
-        name: "zig",
+        name: "ziglang/zig",
         licence: "MIT",
         role: "Toolchain the desktop preparation runs",
     },
@@ -291,6 +311,126 @@ mod tests {
                 credit.name
             );
         }
+    }
+
+    /// `owner/repo` of every `](https://github.com/owner/repo...)` link in `text`.
+    fn github_projects(text: &str) -> Vec<String> {
+        const LINK: &str = "](https://github.com/";
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(LINK) {
+            rest = &rest[at + LINK.len()..];
+            let end = rest.find(')').unwrap_or(rest.len());
+            let mut parts = rest[..end].split('/');
+            if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+                out.push(format!("{owner}/{repo}"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_about_credits_every_github_project_notice_links() {
+        // About credits the same projects as NOTICE, the other way round from the test above (issue #776).
+        let notice = include_str!("../../../NOTICE");
+        let projects = github_projects(notice);
+        assert!(projects.iter().any(|p| p == "Rafacasari/ACNHRecomp"));
+        let names: Vec<String> = std::iter::once(&UPSTREAM_CREDIT)
+            .chain(COPIED_PROJECTS)
+            .map(|c| c.name.to_ascii_lowercase())
+            .collect();
+        for project in projects {
+            let want = project.to_ascii_lowercase();
+            assert!(
+                names.iter().any(|n| n.contains(&want)),
+                "About does not credit {project}, which NOTICE links"
+            );
+        }
+    }
+
+    #[test]
+    fn test_github_projects_reads_links() {
+        let text =
+            "- [a/b](https://github.com/a/b), x\n- [c/d, e](https://github.com/c/d/tree/123) y\n";
+        assert_eq!(github_projects(text), vec!["a/b", "c/d"]);
+    }
+
+    #[test]
+    fn test_notice_names_every_peers_import() {
+        // Every row of PEERS.md's Imported code table is in NOTICE: the source repo and each file path (issue #776).
+        let notice = include_str!("../../../NOTICE");
+        let peers = include_str!("../../../PEERS.md");
+        let table = &peers[peers
+            .find("## Imported code")
+            .expect("PEERS.md has an Imported code table")..];
+        let rows: Vec<&str> = table
+            .lines()
+            .filter(|l| l.starts_with("| ") && !l.starts_with("| Here") && !l.starts_with("|---"))
+            .collect();
+        assert!(
+            rows.len() >= 9,
+            "Imported code table has {} rows",
+            rows.len()
+        );
+        for row in rows {
+            let cells: Vec<&str> = row.split(" | ").collect();
+            let source = cells[1].split_whitespace().next().unwrap();
+            assert!(
+                notice.contains(source),
+                "NOTICE does not name {source} ({row})"
+            );
+            for (i, path) in cells[0].split('`').enumerate() {
+                if i % 2 == 0 || !path.contains('/') || path.contains(' ') {
+                    continue;
+                }
+                // A glob names its folder.
+                let path = if path.contains('*') {
+                    &path[..=path.rfind('/').unwrap()]
+                } else {
+                    path
+                };
+                assert!(notice.contains(path), "NOTICE does not name {path} ({row})");
+            }
+        }
+    }
+
+    #[test]
+    fn test_nxrt_credit_sits_beside_yield_backoff() {
+        // The nxrt credit is the comment right above yield_backoff_sleep_ns, where NOTICE and PEERS.md point.
+        let state = include_str!("../../../crates/runtime/src/kernel/state.rs");
+        let at = state
+            .find("pub const fn yield_backoff_sleep_ns")
+            .expect("state.rs has yield_backoff_sleep_ns");
+        let comment: Vec<&str> = state[..at]
+            .lines()
+            .rev()
+            .take_while(|l| l.starts_with("//"))
+            .collect();
+        assert!(comment
+            .iter()
+            .any(|l| l.contains("fedebuonco/nxrt") && l.contains("c41d913")));
+        assert!(comment.iter().any(|l| l.contains("Unlicense")));
+        let notice = include_str!("../../../NOTICE");
+        let peers = include_str!("../../../PEERS.md");
+        assert!(notice.contains("`crates/runtime/src/kernel/state.rs` (`yield_backoff_sleep_ns`"));
+        assert!(peers.contains("| `crates/runtime/src/kernel/state.rs` (`yield_backoff_sleep_ns`"));
+        assert!(!notice.contains("- `runtime/src/yield_backoff.h`"));
+    }
+
+    #[test]
+    fn test_speedfix_default_matches_m16() {
+        // M16 (2026-12-03, #669): SpeedFix is on by default on a computer and off on Android and iPhone/iPad.
+        let notice = include_str!("../../../NOTICE");
+        let speedfix = COPIED_PROJECTS
+            .iter()
+            .find(|c| c.name == "tmouh/acnh-60fps")
+            .expect("About credits tmouh/acnh-60fps");
+        assert!(speedfix
+            .role
+            .contains("on by default on computers, off on Android and iPhone/iPad"));
+        let notice = notice.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(notice.contains("on by default on computers and off on Android and iPhone/iPad"));
+        assert!(!notice.contains("it is off by default"));
     }
 
     #[test]

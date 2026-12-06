@@ -12,6 +12,7 @@
 // textures over one storage share an image since #36) are replayed with the image in GENERAL, as Vulkan allows when
 // the regions do not overlap; overlapping ones are dropped (G10). NX_COPY_NO_SAME_IMAGE=1: all dropped, the old way.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -181,7 +182,7 @@ void replay_buffer_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
 }
 
 void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
-    static const bool off = std::getenv("NX_NO_COPY") != nullptr;  // debug: skip texture copies
+    static const bool off = nx::env_flag("NX_NO_COPY");  // debug: skip texture copies
     if (off) return;
     if (c.blob >= list.blobs.size() || list.blobs[c.blob].size() != sizeof(CopyInfo)) return;
     CopyInfo info;
@@ -190,7 +191,7 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     GpuImage* dst = ensure_contents(cb, c.a[1]);
     if (!src || !dst) return;
     bool same = src == dst;
-    static const bool no_same = std::getenv("NX_COPY_NO_SAME_IMAGE") != nullptr;  // bisecting: the old way
+    static const bool no_same = nx::env_flag("NX_COPY_NO_SAME_IMAGE");  // bisecting: the old way
     if (same && no_same) return;
     uint32_t sl = std::min(info.src_view.base_level, src->levels - 1), dl = std::min(info.dst_view.base_level, dst->levels - 1);
     bool s3d = src->view_type == VK_IMAGE_VIEW_TYPE_3D, d3d = dst->view_type == VK_IMAGE_VIEW_TYPE_3D;
@@ -261,7 +262,7 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
             (unsigned long long)c.a[1], ds.mipLevel, ds.baseArrayLayer, ds.layerCount, info.dst.z, info.dst.depth,
             info.dst_view.min_layer, info.dst.width, info.dst.height);
     static int logged_3d = 0;
-    static const bool trace_3d = std::getenv("NX_TRACE_3D") != nullptr;
+    static const bool trace_3d = nx::env_flag("NX_TRACE_3D");
     if (trace_3d && (s3d || d3d) && logged_3d++ < 24)
         log("nvn: copy %llx -> %llx with a 3D image: formats %d -> %d, %dx%d z %d depth %d layer %u+%u -> %dx%d z %d depth %d "
             "layer %u+%u", (unsigned long long)c.a[0], (unsigned long long)c.a[1], int(src->format), int(dst->format), sw,

@@ -6,6 +6,7 @@
 // every 600 presents when it grew, to a .tmp file that is synced and then renamed over the old one.
 // NX_PIPELINE_CACHE=0: no cache (bisecting, or to measure first-run stutter).
 #include <cstdio>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -49,7 +50,7 @@ constexpr uint32_t kKeysMagic = 0x314b5750;  // "PWK1"
 VkPipelineCache pipeline_cache() {
     if (g_tried) return g_cache;
     g_tried = true;
-    if (const char* e = std::getenv("NX_PIPELINE_CACHE"); e && e[0] == '0') return VK_NULL_HANDLE;
+    if (!nx::env_flag("NX_PIPELINE_CACHE", true)) return VK_NULL_HANDLE;
     VkPhysicalDeviceProperties p{};
     p_vkGetPhysicalDeviceProperties(vk_physical(), &p);
     uint32_t uuid4;

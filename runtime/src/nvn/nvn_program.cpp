@@ -5,6 +5,7 @@
 // nvnProgramSetShaders(NVNprogram*, int count, const NVNshaderData*): {NVNbufferAddress code; const void* control}
 // per stage (0x10 bytes); the Ext variant's entries have a third, zero word (0x18 bytes).
 #include <cstdlib>
+#include "nx/env_flag.h"
 #include <string>
 #include <vector>
 
@@ -43,7 +44,7 @@ void set_shaders(CPU& c, size_t stride) {
         if (const ShaderInfo* s = shader_for(pool->memory + offset, control)) shaders.push_back(s);
         else missing++;
     }
-    static const bool trace = std::getenv("NX_TRACE_PROGRAMS") != nullptr;  // each program's stages when set
+    static const bool trace = nx::env_flag("NX_TRACE_PROGRAMS");  // each program's stages when set
     if (trace) {
         std::string line;
         for (const ShaderInfo* s : shaders) line += " " + s->hash;

@@ -154,6 +154,24 @@ if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
 endif()
 
+include(FetchContent)
+# zstd (BSD): the NookKit message patches unpack and repack the game's Message/*.sarc.zs in memory
+# (runtime/src/nookkit.cpp). Fetched as a release archive on the first configure, static, library only. Here, above
+# the unit tests and the tests-only return() below, so nookkit_synthetic_test (#772) has it too.
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
+set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zstd
+    URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+    URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+    SOURCE_SUBDIR build/cmake
+    EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(zstd)
+
 # Unit tests of runtime pieces that build without the game (docs/nvn/WINDOWS-PLAN.md, "Test plan"): ctest.
 option(NX_TESTS "Build the standalone unit tests" OFF)
 if(NX_TESTS AND NOT ANDROID)
@@ -181,7 +199,7 @@ if(NX_TESTS AND NOT ANDROID)
     # The Android AAudio output against a fake AAudio (#751); needs pthreads only.
     find_package(Threads REQUIRED)
     add_executable(android_audio_test tests/android_audio_test.cpp)
-    target_include_directories(android_audio_test PRIVATE tests/fake_aaudio)
+    target_include_directories(android_audio_test PRIVATE tests/fake_aaudio runtime/include)
     target_link_libraries(android_audio_test PRIVATE Threads::Threads)
     add_test(NAME android_audio COMMAND android_audio_test)
     add_executable(pad_keys_test tests/pad_keys_test.cpp)
@@ -197,7 +215,8 @@ if(NX_TESTS AND NOT ANDROID)
     target_include_directories(budget_test PRIVATE games/acnh)
     add_test(NAME budget COMMAND budget_test)
     add_executable(test_virtual_pad_test tests/test_virtual_pad_test.cpp runtime/src/test_virtual_pad.cpp)
-    target_compile_definitions(test_virtual_pad_test PRIVATE NX_TEST_VIRTUAL_PAD_STANDALONE)
+    target_compile_definitions(test_virtual_pad_test PRIVATE NX_TEST_VIRTUAL_PAD_STANDALONE
+                                                      NX_PAD_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/mac/hotplug.pad")
     target_include_directories(test_virtual_pad_test PRIVATE runtime/src)
     add_test(NAME test_virtual_pad COMMAND test_virtual_pad_test)
     add_executable(driver_trial_test tests/driver_trial_test.cpp)
@@ -209,17 +228,29 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(save_profiles_test tests/save_profiles_test.cpp)
     target_link_libraries(save_profiles_test PRIVATE nx_save_storage)
     add_test(NAME save_profiles COMMAND save_profiles_test)
+    # The one rule for boolean NX_* switches (#752): 0, false, off, no or empty is off, anything else on.
+    add_executable(env_flag_test tests/env_flag_test.cpp)
+    target_include_directories(env_flag_test PRIVATE runtime/include)
+    add_test(NAME env_flag COMMAND env_flag_test)
     add_executable(guest_path_test tests/guest_path_test.cpp)
     target_include_directories(guest_path_test PRIVATE runtime/src)
     add_test(NAME guest_path COMMAND guest_path_test)
     # Not run: upstream's recomplauncher_test reads the launcher's file code, which we ported to Rust and deleted (#496, 34c20dd).
-    # Not built: upstream's nookkit_test needs the game's RomFS and the player configure's zstd (below the return()).
+    # Not built: upstream's nookkit_test needs the game's RomFS. nookkit_synthetic_test runs NookKit's patches on
+    # tiny MSBT, BCSV, BYML and SARC files it makes itself (#772).
+    add_executable(nookkit_synthetic_test tests/nookkit_synthetic_test.cpp runtime/src/nookkit.cpp)
+    target_include_directories(nookkit_synthetic_test PRIVATE runtime/src runtime/include)
+    target_link_libraries(nookkit_synthetic_test PRIVATE libzstd_static)
+    add_test(NAME nookkit_synthetic COMMAND nookkit_synthetic_test)
     add_executable(tiling_test tests/tiling_test.cpp runtime/src/nvn/nvn_tiling.cpp)
     target_include_directories(tiling_test PRIVATE runtime/src/nvn)
     add_test(NAME tiling COMMAND tiling_test --selftest)
     add_executable(polygon_offset_test tests/polygon_offset_test.cpp)
     target_include_directories(polygon_offset_test PRIVATE runtime/src/nvn)
     add_test(NAME polygon_offset COMMAND polygon_offset_test)
+    add_executable(amiibo_decode_test tests/amiibo_decode_test.cpp runtime/src/amiibo_decode.cpp)
+    target_include_directories(amiibo_decode_test PRIVATE runtime/src)
+    add_test(NAME amiibo_decode COMMAND amiibo_decode_test)
     if(UNIX)  # Android's import; POSIX calls
         add_executable(amiibo_import_test tests/amiibo_import_test.cpp runtime/src/amiibo_import.cpp
                        runtime/src/amiibo_decode.cpp)
@@ -258,7 +289,7 @@ if(NX_TESTS AND NOT ANDROID)
     add_executable(shader_cache_test tests/shader_cache_test.cpp runtime/src/nvn/nvn_shaders.cpp
                    runtime/src/nvn/nvn_spirv_reflect.cpp)
     target_compile_definitions(shader_cache_test PRIVATE NX_SHADERS_STANDALONE)
-    target_include_directories(shader_cache_test PRIVATE runtime/src/nvn)
+    target_include_directories(shader_cache_test PRIVATE runtime/src/nvn runtime/include)
     if(EXISTS "${CMAKE_SOURCE_DIR}/private/wonder/spirv")  # the game's own shaders: never in the repository
         add_test(NAME shader_cache COMMAND shader_cache_test "${CMAKE_SOURCE_DIR}/private/wonder")
     endif()
@@ -922,22 +953,7 @@ target_link_libraries(${NX_GAME} PRIVATE nx_save_storage)
 target_sources(${NX_GAME} PRIVATE runtime/src/hle_olsc.cpp)  # the Island Backup, kept with the saves (saves/mod.rs)
 
 target_sources(${NX_GAME} PRIVATE runtime/src/save_unlink.cpp)
-include(FetchContent)
-# zstd (BSD): the NookKit message patches unpack and repack the game's Message/*.sarc.zs in memory
-# (runtime/src/nookkit.cpp). Fetched as a release archive on the first configure, static, library only.
-set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(ZSTD_BUILD_DICTBUILDER OFF CACHE BOOL "" FORCE)
-set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
-set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(zstd
-    URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
-    URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
-    SOURCE_SUBDIR build/cmake
-    EXCLUDE_FROM_ALL)
-FetchContent_MakeAvailable(zstd)
+# zstd: fetched above the unit tests (nookkit_synthetic_test links it too).
 target_sources(${NX_GAME} PRIVATE runtime/src/nookkit.cpp)
 target_link_libraries(${NX_GAME} PRIVATE libzstd_static)
 if(WIN32)

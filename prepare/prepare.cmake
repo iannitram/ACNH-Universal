@@ -78,7 +78,7 @@ set_target_properties(nx_gamelib PROPERTIES POSITION_INDEPENDENT_CODE ON)
 file(STRINGS "${NX_PREPARE_DIR}/recomp/SOURCE" NX_RECOMP_SOURCE LIMIT_COUNT 1)
 set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NX_PREPARE_DIR}/recomp/SOURCE")
 add_library(nx_prepare STATIC "${NX_PREPARE_DIR}/prepare.cpp")
-target_include_directories(nx_prepare PUBLIC "${NX_PREPARE_DIR}")
+target_include_directories(nx_prepare PUBLIC "${NX_PREPARE_DIR}" PRIVATE "${NX_PREPARE_ROOT}/runtime/include")  # nx/env_flag.h
 target_compile_definitions(nx_prepare PRIVATE NX_RECOMP_SOURCE="${NX_RECOMP_SOURCE}")
 target_link_libraries(nx_prepare PUBLIC nx_prepare_io nx_recomp nx_gamelib Threads::Threads)
 set_target_properties(nx_prepare PROPERTIES POSITION_INDEPENDENT_CODE ON)

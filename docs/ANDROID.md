@@ -1,5 +1,10 @@
 # Android
 
+> **Ours (ACNH Universal):** to install on the Galaxy Tab S12 or the Pixel Fold as this repository builds it today,
+> follow [INSTALL.md](INSTALL.md#the-galaxy-tab-s12-and-the-pixel-fold). The rest of this page is upstream's: its
+> releases, "Project Dodo", `tools/setup_acnh.py`, `tools/android_install.sh` and `tools/push_android.sh` are not
+> part of this repository.
+
 Project Dodo runs on Android phones with a Snapdragon (Adreno 6xx or newer), through Turnip (Mesa's Vulkan driver
 for Adreno, carried inside the app). It was brought up and tuned on a Galaxy S20 FE (Snapdragon 865, Adreno 650):
 on the island the game holds a steady 30 frames a second at 900 rendered rows, upscaled with AMD FSR 1 to the
@@ -49,9 +54,11 @@ The rest of this page builds the app and the game folder from this repository in
 - Turnip: `tools/build_turnip.sh` builds it from Mesa's sources (needs Homebrew's `bison`, `flex` and Python 3.10+),
   or take `libvulkan_freedreno.so` from a release of this repository and put it in
   `private/third_party/mesa/build-android/src/freedreno/vulkan/`.
-- libvpx, which decodes the game's movies: `tools/build_libvpx_android.sh` downloads a pinned release and builds its
-  decoders with the NDK (under a minute; needs `curl`, `make` and `perl`). Without it the movies are black, and
-  `tools/build_android.sh` says so.
+- libvpx, which decodes the game's movies: `tools/build_libvpx.sh android` clones the pinned release (`LIBVPX` in
+  `tools/versions.env`) and builds its decoders with the NDK into `$NX_VPX_DIR/libvpx-android` (default
+  `private/third_party/libvpx-android`; Prepare's `android` target sets `NX_VPX_DIR` to a folder beside the prepared
+  game). Needs `git`, `make` and `perl`. `tools/build_android.sh` runs it by itself when the library is missing and
+  stops rather than ship black movies.
 - The phone: Android 10 or newer, USB debugging on (Settings > About > tap the build number 7 times, then
   Developer options > USB debugging), connected by USB, `adb devices` listing it. About 11 GB free on the memory card
   or the phone's storage.

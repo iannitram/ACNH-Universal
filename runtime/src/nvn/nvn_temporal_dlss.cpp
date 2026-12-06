@@ -4,6 +4,7 @@
 // NVIDIA's driver may load a newer one of its own). NGX needs instance and device extensions of its own, enabled
 // when the device is made (dlss_vk_extensions, nvn_vk.cpp). RTX GPUs only; anywhere else dlss_init says so.
 #include "nvn_temporal.h"
+#include "nx/env_flag.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -81,7 +82,7 @@ bool dlss_init(std::string& version) {
     const wchar_t* paths[] = {g.dir.c_str()};
     NVSDK_NGX_FeatureCommonInfo info{};
     info.PathListInfo.Path = paths, info.PathListInfo.Length = 1;
-    info.LoggingInfo.MinimumLoggingLevel = std::getenv("NX_DLSS_LOG") ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE : NVSDK_NGX_LOGGING_LEVEL_OFF;
+    info.LoggingInfo.MinimumLoggingLevel = nx::env_flag("NX_DLSS_LOG") ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE : NVSDK_NGX_LOGGING_LEVEL_OFF;
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(plat::vulkan_get_instance_proc_addr());
     auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(gipa(vk_instance(), "vkGetDeviceProcAddr"));
     // A GUID-shaped project ID of our own (anything else: InvalidParameter).

@@ -5,6 +5,7 @@
 // worker met something only the replay thread may do (worker_bail) is replayed by the replay thread in its place.
 // NX_PARALLEL_REPLAY=1: on. NX_PARALLEL_PLAN=1: the plan's statistics only (nothing runs differently).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -72,8 +73,7 @@ struct Range64 {
 
 bool parallel_plan_on() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_PARALLEL_PLAN");
-        return e && e[0] == '1';
+        return nx::env_flag("NX_PARALLEL_PLAN");
     }();
     return on;
 }
@@ -428,13 +428,12 @@ bool run_region(VkCommandBuffer& cb, Targets& st, size_t a, size_t b, uint64_t d
 
 bool parallel_replay_on() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_PARALLEL_REPLAY");
-        if (!(e && e[0] == '1')) return false;
+        if (!nx::env_flag("NX_PARALLEL_REPLAY")) return false;
         // Debug features record into the replay thread's command buffer or keep order-dependent state.
         for (const char* v : {"NX_SNAP_FS", "NX_SNAP_FS_BEFORE", "NX_SNAP_FOLLOW", "NX_DUMP_ON_FS", "NX_DUMP_ON_TARGET",
                               "NX_DUMP_DRAW_TEXTURES", "NX_TRACE_DRAWS", "NX_DRAW_SLOW", "NX_PASS_BARRIER_NARROW",
                               "NX_COMPUTE_SEPARATE", "NX_DRAW_TIMING", "NX_TRACE_CMDS", "NX_VK_DEFER"})
-            if (const char* x = std::getenv(v); x && *x && !(std::strcmp(v, "NX_VK_DEFER") == 0 && x[0] == '0')) {
+            if (const char* x = std::getenv(v); x && *x && !(std::strcmp(v, "NX_VK_DEFER") == 0 && !nx::env_flag_value(x))) {
                 log("nvn/vk: parallel replay off: %s is set", v);
                 return false;
             }

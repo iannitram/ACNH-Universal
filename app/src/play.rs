@@ -20,6 +20,7 @@ use acnh_core::savecard;
 use acnh_core::{Error, Result};
 
 use crate::vm::continue_page::{ContinuePageVm, FocusTarget, PlayEvent, Request, SyncStep};
+use crate::vm::saves::{RestorePhase, SavesCursor, SavesVm};
 use crate::vm::Nav;
 
 /// The relay as `launch::play` sees it: every step is reported, a conflict is kept for the
@@ -261,6 +262,7 @@ pub struct Session {
     builds: Option<(BuildActions, PathBuf)>,
     fleet: Option<(AppDirs, Os)>,
     picture: PathBuf,
+    saves: SavesCursor,
     sender: Sender<PlayEvent>,
     events: Receiver<PlayEvent>,
 }
@@ -275,6 +277,7 @@ impl Session {
             builds: None,
             fleet: None,
             picture,
+            saves: SavesCursor::default(),
             sender,
             events,
         };
@@ -374,6 +377,46 @@ impl Session {
         committed
     }
 
+    /// The Saves page's focus and Restore phase.
+    pub fn saves(&self) -> &SavesCursor {
+        &self.saves
+    }
+
+    pub fn saves_mut(&mut self) -> &mut SavesCursor {
+        &mut self.saves
+    }
+
+    /// Restore the backup `name` from the Saves page (`SavesVm::restore`: the island here is
+    /// backed up first). Refused while a job runs (the game, a sync), so nothing else is
+    /// writing the island. Afterwards the island card is read again and save sync is checked
+    /// again, so Continue shows the restored island and whether it is newer here. True if it
+    /// restored.
+    pub fn restore(&mut self, saves: &SavesVm, name: &str, now: u64) -> bool {
+        if self.vm.busy() {
+            return false;
+        }
+        match saves.restore(name, now) {
+            Ok(kept) => {
+                self.saves.restore = RestorePhase::Done {
+                    name: name.to_owned(),
+                    kept,
+                };
+                let card = savecard::read_card(&self.runner.save_dir, &self.picture).ok();
+                self.vm.set_local_card(card);
+                self.refresh_saved_by();
+                self.check_status();
+                true
+            }
+            Err(error) => {
+                self.saves.restore = RestorePhase::Failed {
+                    name: name.to_owned(),
+                    reason: acnh_core::prepare::redact(&error.to_string(), &self.vm.home),
+                };
+                false
+            }
+        }
+    }
+
     /// Join this device to the fleet: after each sync it tells its paired hub its last sync and
     /// free space, and the island's maker is looked up in the hub's fleet for the drift check.
     pub fn set_fleet(&mut self, dirs: AppDirs, os: Os) {
@@ -454,6 +497,10 @@ impl Session {
 
     /// Start the job the view model asked for, if any.
     fn dispatch(&mut self) {
+        // The Saves page opens with the focus on its buttons and nothing asked.
+        if !self.vm.saves_open() {
+            self.saves = SavesCursor::default();
+        }
         let Some(request) = self.vm.take_request() else {
             return;
         };
@@ -896,6 +943,59 @@ mod tests {
             lines(&log),
             ["pull None", "game /home/user/root", "push None"]
         );
+    }
+
+    #[test]
+    fn restore_waits_for_a_running_job_then_puts_the_backup_back_and_checks_sync_again() {
+        let log = Log::default();
+        let mut session = session(&log, None);
+        let root = crate::vm::scratch("session-restore");
+        let saves = SavesVm::new(&root);
+        for (dir, body) in [
+            (saves.save_dir(), "now"),
+            (saves.backup_folder().join("20260101-000000"), "old"),
+        ] {
+            for file in acnh_core::saves::REQUIRED {
+                let path = dir.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, body).unwrap();
+            }
+        }
+        session.runner.save_dir = saves.save_dir();
+        let main_dat = || std::fs::read_to_string(saves.save_dir().join("main.dat")).unwrap();
+
+        // While the game runs, nothing else writes the island.
+        assert!(session.nav(Nav::Accept));
+        assert!(!session.restore(&saves, "20260101-000000", 1_767_312_000));
+        assert_eq!(session.saves().restore, RestorePhase::Idle);
+        assert_eq!(main_dat(), "now");
+        wait_for(&mut session, &ContinueState::Ready);
+
+        assert!(session.restore(&saves, "20260101-000000", 1_767_312_000));
+        assert_eq!(main_dat(), "old");
+        assert_eq!(
+            session.saves().restore,
+            RestorePhase::Done {
+                name: "20260101-000000".into(),
+                kept: Some("20260102-000000".into()),
+            }
+        );
+        // Save sync is checked again for the island now on disk.
+        assert_eq!(session.vm().state(), &ContinueState::CheckingStatus);
+        let started = Instant::now();
+        while session.vm().busy() {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            session.pump();
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        // A backup that is not there is told, not thrown.
+        assert!(!session.restore(&saves, "20251231-000000", 1_767_312_001));
+        assert!(matches!(
+            &session.saves().restore,
+            RestorePhase::Failed { name, reason } if name == "20251231-000000" && reason.contains("no backup")
+        ));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

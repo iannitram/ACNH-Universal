@@ -13,6 +13,7 @@
 // and see the current object; only gpu_submit sets one, for its own thread. Lock order is unchanged: the GPU lock,
 // then objects_lock; nothing here waits for the GPU lock.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <iterator>
 #include <map>
@@ -34,14 +35,13 @@ std::atomic<uint64_t> g_resolved_old{0};  // replay lookups answered with a reti
 
 bool texture_race_old() {
     static const bool old = [] {
-        const char* e = std::getenv("NX_TEXTURE_RACE_OLD");
-        return e && e[0] == '1';
+        return nx::env_flag("NX_TEXTURE_RACE_OLD");
     }();
     return old;
 }
 
 bool mark_empty_old() {
-    static const bool on = std::getenv("NX_MARK_EMPTY_OLD") != nullptr;
+    static const bool on = nx::env_flag("NX_MARK_EMPTY_OLD");
     return on;
 }
 
@@ -144,7 +144,7 @@ ReplayScope::ReplayScope(uint64_t lists_epoch) {
         drain_objects();
         return;
     }
-    static const bool at_submit = std::getenv("NX_MARK_AT_SUBMIT") != nullptr;
+    static const bool at_submit = nx::env_flag("NX_MARK_AT_SUBMIT");
     uint64_t now;
     {
         std::shared_lock lk(objects_lock());  // orders the mark against the recorded changes (made under the lock alone)
@@ -166,8 +166,7 @@ ReplayScope::~ReplayScope() { t_replay.mark = 0, t_replay.serial = 0; }
 
 bool resolve_cache_on() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_RESOLVE_CACHE");
-        return !(e && e[0] == '0');
+        return nx::env_flag("NX_RESOLVE_CACHE", true);
     }();
     return on;
 }

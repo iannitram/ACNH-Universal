@@ -10,6 +10,7 @@
 //   SetRasterizerDiscard(cmd, NVNboolean), SetRenderEnable(cmd, NVNboolean)
 // Only viewport/scissor/depth range 0 are replayed (one viewport).
 #include <atomic>
+#include "nx/env_flag.h"
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -43,7 +44,7 @@ void BindStorageBuffers(CPU& c);
 // the render passes (1.1 M ended against 125 k), so the arrays are read at recording as before until understood.
 template <uint32_t Kind>
 void bind_deferred(CPU& c) {
-    static const bool on = std::getenv("NX_DEFERRED_BINDS") != nullptr;
+    static const bool on = nx::env_flag("NX_DEFERRED_BINDS");
     if (!on) {
         if (Kind == 0) BindTextures(c);
         if (Kind == 1) BindImages(c);

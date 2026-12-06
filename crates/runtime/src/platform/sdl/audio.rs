@@ -217,7 +217,7 @@ extern "C" fn audio_callback(
 pub extern "C" fn acnh_platform_audio_open(done: AudioDone, channels: i32) -> bool {
     DONE.store(done as *const () as *mut c_void, Ordering::Release);
     // Headless test runs (and NX_MUTE=1) are silent: no device, the callers pace themselves with a timer.
-    if acnh_platform_headless() || std::env::var_os("NX_MUTE").is_some() {
+    if acnh_platform_headless() || acnh_envflag::flag("NX_MUTE") {
         return false;
     }
     FRAME_BYTES.store(channels * 2, Ordering::Release);

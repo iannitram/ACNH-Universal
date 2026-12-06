@@ -9,6 +9,7 @@
 // same screen reads the same on a 13" laptop, a 4K monitor or (later) a phone; below an aspect of 1.2 the pages
 // stack vertically (settings.cpp).
 #include "ui/ui.h"
+#include "nx/env_flag.h"
 
 #if !defined(__ANDROID__)
 #include <SDL3/SDL.h>
@@ -73,7 +74,7 @@ struct Input {
 
 std::mutex g_in_lock;
 std::deque<Input> g_in;
-std::atomic<bool> g_visible{std::getenv("NX_UI_OPEN") != nullptr};  // NX_UI_OPEN=1: open from the start (tests)
+std::atomic<bool> g_visible{nx::env_flag("NX_UI_OPEN")};  // NX_UI_OPEN=1: open from the start (tests)
 std::atomic<bool> g_first_hint{true};  // the "F1: settings" hint at startup
 std::atomic<bool> g_hdr_panel{false};  // F2: the HDR settings over the game (settings.cpp hdr_panel_draw), mouse only
 // A short message over the game (ui_notice: "Screenshot saved"), shown for a few seconds from when it was set.
@@ -575,7 +576,7 @@ void ui_record(VkCommandBuffer cb, VkImage image, VkFormat format, VkExtent2D ex
         }
     }
     static bool open_checked = false;  // NX_UI_OPEN read here too: Android sets config.txt's variables after static init
-    if (!open_checked) open_checked = true, g_visible = g_visible || std::getenv("NX_UI_OPEN") != nullptr;
+    if (!open_checked) open_checked = true, g_visible = g_visible || nx::env_flag("NX_UI_OPEN");
     const int quarter = g_quarter.load();
     const bool sideways = quarter == 1 || quarter == 3;
     const float up_w = float(sideways ? extent.height : extent.width), up_h = float(sideways ? extent.width : extent.height);

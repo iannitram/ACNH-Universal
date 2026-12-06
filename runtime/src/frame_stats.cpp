@@ -7,6 +7,7 @@
 // thread on the middle ones; 2 puts both on everything but the slowest cluster. Re-applied every 60 ticks (Android
 // moves an app's threads between cpusets). Unset: 1. 0: the scheduler decides.
 #include <atomic>
+#include "nx/env_flag.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -163,8 +164,7 @@ void request_performance_profile() {
     static bool done = false;
     if (done) return;
     done = true;
-    const char* e = std::getenv("NX_POWER_PROFILE");
-    if (e && e[0] == '0') return;
+    if (!nx::env_flag("NX_POWER_PROFILE", true)) return;
     char pid[32];
     std::snprintf(pid, sizeof pid, "--pid=%d", int(getpid()));
     char* argv[] = {const_cast<char*>("powerprofilesctl"), const_cast<char*>("launch"), const_cast<char*>("-p"),

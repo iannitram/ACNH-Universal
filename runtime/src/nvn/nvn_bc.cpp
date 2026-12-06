@@ -5,6 +5,7 @@
 // BC6H (HDR) is not decoded: its images stay unsupported, and are logged.
 // NX_FORCE_BC_DECODE=1: decode even where the GPU has BC (checking it on the Mac against the native path).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -205,7 +206,7 @@ bool bc_view_format(const GpuImage& img, uint32_t nvn, VkFormat& out) {
 bool bc_host_decode(uint32_t nvn_format) {
     Kind k = kind(nvn_format);
     if (k == kNone || k == kBc6) return false;
-    static const bool force = std::getenv("NX_FORCE_BC_DECODE") != nullptr;
+    static const bool force = nx::env_flag("NX_FORCE_BC_DECODE");
     return force || !vk_features().textureCompressionBC;
 }
 

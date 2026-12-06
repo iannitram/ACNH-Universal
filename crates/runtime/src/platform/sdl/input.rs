@@ -215,6 +215,49 @@ pub fn join_slot(occupied: [bool; K_MAX_PLAYERS], pressed: u64) -> Option<usize>
     occupied.iter().position(|&on| !on)
 }
 
+/// The pad the button prompts follow (`controller_kind`, `controller_name`): the lowest joined
+/// player's, else the first waiting pad's, else none (`0`). So when player 1's pad leaves while
+/// player 2's stays, the prompts follow player 2's pad rather than the keyboard.
+pub fn prompt_pad(players: &[usize; K_MAX_PLAYERS], waiting: &[usize]) -> usize {
+    players
+        .iter()
+        .copied()
+        .find(|&pad| pad != 0)
+        .or_else(|| waiting.first().copied())
+        .unwrap_or(0)
+}
+
+/// The log line for a change of the pad the prompts follow, `None` when nothing changed. `before`
+/// is the last `(kind, name)` logged (`None` at start); `kind` is `""` with no controller.
+pub fn prompt_change_line(before: Option<(&str, &str)>, kind: &str, name: &str) -> Option<String> {
+    if before == Some((kind, name)) {
+        return None;
+    }
+    if kind.is_empty() {
+        // Nothing to say at start with no controller: the keyboard is the default.
+        return before.map(|_| "input: button prompts follow the keyboard (no controller)".into());
+    }
+    Some(format!("input: button prompts follow {name} ({kind})"))
+}
+
+/// Which SDL joystick driver reads a pad, from its GUID as `SDL_GUIDToString` writes it (32 hex
+/// digits). `SDL_CreateJoystickGUID` puts the driver's signature in byte 14, hex digits 28..30:
+/// `'h'` HIDAPI (SDL reads the pad's own HID reports), `'m'` Apple's GameController framework
+/// (`SDL_mfijoystick.m`, `GCController`), `'v'` SDL's virtual joystick (the test pad); the macOS
+/// IOKit driver writes none (0).
+pub fn sdl_driver_of_guid(guid: &str) -> &'static str {
+    match guid
+        .get(28..30)
+        .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+    {
+        Some(b'h') => "HIDAPI",
+        Some(b'm') => "GameController",
+        Some(b'v') => "virtual",
+        Some(0) => "IOKit",
+        _ => "other",
+    }
+}
+
 /// The press that joins is kept from the game until it is released: `(suppress, joining)`, where
 /// `suppress` hides the sample and `joining` is the state the next sample keeps.
 pub fn hold_joined_press(joining: bool, buttons: u64) -> (bool, bool) {
@@ -1252,6 +1295,78 @@ mod tests {
         // Released: shown, and no longer joining; the next press is a real one.
         assert_eq!(hold_joined_press(true, 0), (false, false));
         assert_eq!(hold_joined_press(false, K_A), (false, false));
+    }
+
+    #[test]
+    fn prompts_follow_the_lowest_joined_player_then_a_waiting_pad() {
+        // Player 1 in hand: theirs.
+        assert_eq!(prompt_pad(&[11, 22, 0, 0], &[33]), 11);
+        // Player 1's pad left, player 2's stays: player 2's, not the waiting pad's or none.
+        assert_eq!(prompt_pad(&[0, 22, 0, 0], &[33]), 22);
+        // Nobody joined yet: the first pad connected.
+        assert_eq!(prompt_pad(&[0; K_MAX_PLAYERS], &[33, 44]), 33);
+        // No controller at all.
+        assert_eq!(prompt_pad(&[0; K_MAX_PLAYERS], &[]), 0);
+    }
+
+    #[test]
+    fn prompt_change_is_logged_once_per_change() {
+        // Start with no controller: silent. Start with one: said.
+        assert_eq!(prompt_change_line(None, "", ""), None);
+        assert_eq!(
+            prompt_change_line(None, "xbox", "Xbox Wireless Controller").as_deref(),
+            Some("input: button prompts follow Xbox Wireless Controller (xbox)")
+        );
+        // The same pad every turn: silent.
+        let xbox = Some(("xbox", "Xbox Wireless Controller"));
+        assert_eq!(
+            prompt_change_line(xbox, "xbox", "Xbox Wireless Controller"),
+            None
+        );
+        // Unplugged mid-game, then another kind plugged in.
+        assert_eq!(
+            prompt_change_line(xbox, "", "").as_deref(),
+            Some("input: button prompts follow the keyboard (no controller)")
+        );
+        assert_eq!(
+            prompt_change_line(
+                Some(("", "")),
+                "playstation",
+                "DualSense Wireless Controller"
+            )
+            .as_deref(),
+            Some("input: button prompts follow DualSense Wireless Controller (playstation)")
+        );
+    }
+
+    #[test]
+    fn sdl_driver_from_guid_byte_14() {
+        // SDL_CreateJoystickGUID layout: bus, crc, vendor, 0, product, 0, version, signature, data.
+        // A wired Xbox pad through GameController ('m' = 0x6d), bus Bluetooth (MFi hardcodes it).
+        assert_eq!(
+            sdl_driver_of_guid("050000005e040000130b000000016d00"),
+            "GameController"
+        );
+        // A DualSense through HIDAPI ('h' = 0x68).
+        assert_eq!(
+            sdl_driver_of_guid("030000004c050000e60c000000016800"),
+            "HIDAPI"
+        );
+        // The test pad: SDL's virtual joystick ('v' = 0x76), driver data = joystick type 1.
+        assert_eq!(
+            sdl_driver_of_guid("ff000000000000000000000000007601"),
+            "virtual"
+        );
+        // IOKit writes no signature.
+        assert_eq!(
+            sdl_driver_of_guid("030000005e0400008e02000000000000"),
+            "IOKit"
+        );
+        assert_eq!(sdl_driver_of_guid("short"), "other");
+        assert_eq!(
+            sdl_driver_of_guid("0300000000000000000000000000zz00"),
+            "other"
+        );
     }
 
     #[test]

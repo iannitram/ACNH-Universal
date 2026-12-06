@@ -2,6 +2,7 @@
 // device creation (extension filtering), the Switch surface (VK_NN_vi_surface -> VK_KHR_win32_surface), physical
 // device order (discrete GPU first) and debug callbacks (guest function pointers the host must never call).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <chrono>
 #include <string>
@@ -134,7 +135,7 @@ void w_vkCreateInstance(CPU& c) {  // (const VkInstanceCreateInfo*, alloc, VkIns
     add(VK_KHR_SURFACE_EXTENSION_NAME);
     add(plat::vulkan_surface_extension());
     std::vector<const char*> layers;
-    if (const char* v = std::getenv("NX_VK_VALIDATION"); v && *v == '1') layers.push_back("VK_LAYER_KHRONOS_validation");
+    if (nx::env_flag("NX_VK_VALIDATION")) layers.push_back("VK_LAYER_KHRONOS_validation");
     ci.enabledExtensionCount = uint32_t(exts.size());
     ci.ppEnabledExtensionNames = exts.data();
     ci.enabledLayerCount = uint32_t(layers.size());

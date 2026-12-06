@@ -916,9 +916,7 @@ pub fn config_show_fps() -> bool {
         let val = if !v.is_empty() {
             matches!(v.as_str(), "1" | "on" | "true" | "yes")
         } else {
-            std::env::var("NX_SHOW_FPS")
-                .map(|e| matches!(e.as_str(), "1" | "true" | "on"))
-                .unwrap_or(false)
+            acnh_envflag::flag("NX_SHOW_FPS")
         };
         FPS_CACHED.store(val, Ordering::Relaxed);
         FPS_LAST_GEN.store(gen, Ordering::Relaxed);
@@ -927,8 +925,8 @@ pub fn config_show_fps() -> bool {
 }
 
 pub fn config_is_handheld() -> bool {
-    if let Ok(e) = std::env::var("NX_HANDHELD") {
-        return !e.is_empty() && !e.starts_with('0') && e != "false" && e != "off";
+    if let Some(on) = acnh_envflag::get("NX_HANDHELD") {
+        return on;
     }
     config_get("video.mode", "") == "handheld"
 }
@@ -1096,11 +1094,7 @@ pub fn config_apply() {
                 mods.push_str(",ptbr");
             }
         }
-        if speedfix_enabled
-            && std::env::var("NX_SPEEDFIX")
-                .ok()
-                .is_some_and(|sf| sf.starts_with('1'))
-        {
+        if speedfix_enabled && acnh_envflag::flag("NX_SPEEDFIX") {
             mods = if mods.is_empty() {
                 "speedfix60".to_string()
             } else {
