@@ -1,5 +1,10 @@
 # Android
 
+> **Ours (ACNH Universal):** to install on the Galaxy Tab S12 or the Pixel Fold as this repository builds it today,
+> follow [INSTALL.md](INSTALL.md#the-galaxy-tab-s12-and-the-pixel-fold). The rest of this page is upstream's: its
+> releases, "Project Dodo", `tools/setup_acnh.py`, `tools/android_install.sh` and `tools/push_android.sh` are not
+> part of this repository.
+
 Project Dodo runs on Android phones with a Snapdragon (Adreno 6xx or newer), through Turnip (Mesa's Vulkan driver
 for Adreno, carried inside the app). It was brought up and tuned on a Galaxy S20 FE (Snapdragon 865, Adreno 650):
 on the island the game holds a steady 30 frames a second at 900 rendered rows, upscaled with AMD FSR 1 to the

@@ -46,6 +46,7 @@ jobs:
       - run: bash tests/check_pins_test.sh
       - run: bash tests/adrenotools_patches_test.sh
       - run: bash tests/user_facing_name_test.sh
+      - run: bash tests/install_doc_test.sh
       - run: bash tests/boot_gate_test.sh
 
   deny:
