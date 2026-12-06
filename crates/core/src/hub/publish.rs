@@ -20,6 +20,25 @@ fn is_build_name(name: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Checks, before a desktop build (Linux, Windows) is published, that it carries the bundled
+/// mods (`mods/bundle.txt` and `mods/speedfix60/romfs`): a pulled device without them runs
+/// `video.frame_rate = 60` at 30. With SpeedFix on, a build without them is refused; with it
+/// off, the publish goes on and the returned warning says so. Other targets are not checked.
+pub fn check_bundled_mods(install: &Path, target: Os, speedfix: bool) -> Result<Option<String>> {
+    let has_mods =
+        install.join("mods/bundle.txt").is_file() && install.join("mods/speedfix60/romfs").is_dir();
+    if !matches!(target, Os::Linux | Os::Windows) || has_mods {
+        return Ok(None);
+    }
+    let missing = "the build has no bundled mods (mods/bundle.txt, mods/speedfix60/romfs)";
+    if speedfix {
+        return Err(Error::Hub(format!(
+            "not published: {missing}, so a pulled device would run at 30 fps. Build again              with tools/bundle_mods.sh working, or turn SpeedFix off (mods.speedfix = off)"
+        )));
+    }
+    Ok(Some(format!("published without SpeedFix: {missing}")))
+}
+
 /// Publishes the build in `install` for `target` under `builds/<build id>/`: every bundled file
 /// is copied there and `bundle.txt` is written last, so a hub serving at the same moment never
 /// sees a half-published build. The device-owned entries (`root`, `logs`) and anything forbidden
@@ -107,4 +126,34 @@ pub fn resume_dir(dirs: &AppDirs) -> Result<PathBuf> {
     fs::create_dir_all(&dirs.data)?;
     make_dir(&dir)?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_desktop_build_without_the_bundled_mods_is_refused_with_speedfix_on_and_warned_off() {
+        let install = tempfile::tempdir().unwrap();
+        let path = install.path();
+        for target in [Os::Linux, Os::Windows] {
+            let error = check_bundled_mods(path, target, true).unwrap_err();
+            assert!(error.to_string().contains("not published"), "{error}");
+            let warning = check_bundled_mods(path, target, false).unwrap().unwrap();
+            assert!(warning.contains("mods/bundle.txt"), "{warning}");
+        }
+        assert_eq!(check_bundled_mods(path, Os::Android, true).unwrap(), None);
+
+        fs::create_dir_all(path.join("mods/speedfix60/romfs")).unwrap();
+        assert!(check_bundled_mods(path, Os::Linux, true).is_err());
+        fs::write(
+            path.join("mods/bundle.txt"),
+            b"speedfix60
+",
+        )
+        .unwrap();
+        for speedfix in [true, false] {
+            assert_eq!(check_bundled_mods(path, Os::Linux, speedfix).unwrap(), None);
+        }
+    }
 }

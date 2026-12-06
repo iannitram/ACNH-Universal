@@ -11,6 +11,7 @@
 // igvk64.dll (a read at 0x298, a null object's field) at its first 3D frame with dynamic rendering, and ran with
 // these (issue #49).
 #include <array>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -107,7 +108,7 @@ bool render_pass_objects() {
     static const bool on = [] {
         const char* e = std::getenv("NX_RENDER_PASS_OBJECTS");
         const bool intel = vk_intel_windows_legacy() && !(e && *e);
-        bool v = !vk_dynamic_rendering() || (e && *e ? e[0] == '1' : intel);
+        bool v = !vk_dynamic_rendering() || (e && *e ? nx::env_flag_value(e) : intel);
         if (v) log("nvn/vk: render pass and framebuffer objects instead of dynamic rendering%s",
                    intel ? " (Intel's legacy Windows driver; NX_RENDER_PASS_OBJECTS=0: dynamic rendering)" : "");
         return v;

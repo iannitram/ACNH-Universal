@@ -2,10 +2,16 @@
 
 ## Caminho atual: SpeedFix (24/10/2026)
 
-`tools/setup_60fps.sh` instala o **ACNH 60 FPS + SpeedFix** de tmouh (https://github.com/tmouh/acnh-60fps,
-CC BY-NC 4.0, baixado para `private/`, nunca incluído no repositório): 6.417 palavras de código e dados para o `main`
-3.0.2, 1.437 valores do `romfs/Pack/StaticParam.pack` e três tabelas dos moradores, cada um medido contra o jogo a
-30 fps. O recompilador aplica o patch como segunda versão de cada função que ele muda (`recomp --variant`): 974
+O **ACNH 60 FPS + SpeedFix** de tmouh (https://github.com/tmouh/acnh-60fps, CC BY-NC 4.0) tem duas partes. Os
+arquivos de parâmetros vêm no pacote (`tools/bundle_mods.sh`). O patch de código, o Prepare em Rust lê como
+`speedfix_main.pchtxt` (3.0.3) ou `speedfix_main_302.pchtxt` (3.0.2) da pasta do jogo, de `<jogo>/exefs/` ou do
+`private/mods_cache/` da árvore de código, nessa ordem; nada o escreve ali, então ele é copiado à mão para a pasta
+do jogo de cada máquina (sem ele, o Prepare avisa e compila a 30). As cópias em `prepare/recomp/acnh/` só são lidas
+pelo Prepare em C++ e por um teste do recompilador (`prepare/recomp/acnh/SPEEDFIX.md`).
+
+O patch tem 6.417 palavras de código e dados para o `main` 3.0.2, 1.437 valores do `romfs/Pack/StaticParam.pack` e
+três tabelas dos moradores, cada um medido contra o jogo a 30 fps. O recompilador aplica o patch como segunda versão
+de cada função que ele muda (`recomp --variant`): 974
 funções ganham dois corpos e um despachante (`nx_variant_on`, ligado por `NX_SPEEDFIX`), e 866 rotinas que o patch
 põe em espaço livre viram funções próprias; o carregador escreve as palavras na imagem do módulo quando ligado. Um
 só binário roda a 30 ou a 60 (`video.frame_rate = 60`; sem o SpeedFix instalado, "60" fica em 30). Os ganchos de

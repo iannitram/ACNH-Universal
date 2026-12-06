@@ -638,7 +638,7 @@ impl VsyncHost for RealVsync {
 
 fn vsync_thread() {
     let possible = std::env::var_os("NX_DISPLAY_HZ").is_none()
-        && std::env::var("NX_REAL_VSYNC").as_deref() != Ok("0")
+        && acnh_envflag::flag_or("NX_REAL_VSYNC", true)
         && with_host(|h| h.wait_vblank.is_some()).unwrap_or(false);
     let mut host = RealVsync { measure: None };
     run_vsync_loop(&mut host, possible);

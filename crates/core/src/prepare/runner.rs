@@ -6,7 +6,9 @@ use crate::fsutil::GitTree;
 /// Runs the script of a stage. `Err` holds the log lines of a failed run; a line
 /// `== <stage>` in them names the stage the script was in (`Stage::from_line`).
 pub trait ScriptRunner {
-    /// Run `args` (a `Step::Script`) for `stage`, and come back when that stage of it is over.
+    /// Run the script command `args` for `stage`, and come back when that stage of it is over.
+    /// `run_script` calls it for the delivery scripts (`build_ios.sh`, `package_*.sh`,
+    /// `build_android.sh`) and `bundle_mods_optional` for `bundle_mods.sh`.
     fn run(&mut self, stage: Stage, args: &[String]) -> std::result::Result<(), Vec<String>>;
 
     /// The Rust tools stage. The default runs it (`rust_tools`).
@@ -168,14 +170,18 @@ pub(super) fn cargo_dir(runner: &mut dyn ScriptRunner, home: &Path) -> Option<Pa
     probe_tool(runner, home, "cargo", &["--version"]).and_then(|(_, dir)| dir)
 }
 
-/// The checks before a prepare starts, which stop it before its first stage. The `mac` target:
-/// the delivery folder (`check_delivery`) and a prepared folder outside any git work tree. The
-/// `ios` target: the same, and Xcode's `iphoneos` SDK (the command-line tools alone do not
-/// have it), `cargo` and the `aarch64-apple-ios` Rust target. Other targets have none here.
-/// `Error::Build` naming what is missing; the tools are found with `runner.probe`.
+/// The checks before a prepare starts, which stop it before its first stage. Every target:
+/// a prepared folder outside any git work tree (`check_outside_git`, SPEC M14), whichever way
+/// the folder was chosen (`build --out`, the default `prepared/` folder, the app's or the
+/// hub's request), since every prepare comes through here. The `mac` target also checks the
+/// delivery folder (`check_delivery`); `android` its delivery folder; `ios` the delivery folder
+/// and Xcode's `iphoneos` SDK (the command-line tools alone do not have it), `cargo` and the
+/// `aarch64-apple-ios` Rust target. `Error::Build` naming what is missing; the tools are found
+/// with `runner.probe`. The work-tree check runs last for the Apple and Android targets, so a
+/// missing delivery folder or tool is named first, as before.
 pub fn preflight(req: &Request, runner: &mut dyn ScriptRunner, home: &Path) -> Result<()> {
     if !matches!(req.target, Os::Ios | Os::Mac | Os::Android) {
-        return Ok(());
+        return check_outside_git(req, runner, home);
     }
     let delivery = req.delivery.as_deref().ok_or_else(|| {
         Error::Env("the delivery folder is not set (the `dropbox` key in launcher.ini)".into())
@@ -219,8 +225,9 @@ pub(super) fn check_ios_tools(runner: &mut dyn ScriptRunner, home: &Path) -> Res
     Ok(())
 }
 
-/// Stop unless the prepared folder is outside every git work tree: it holds the recompiled
-/// game.
+/// Stop unless the prepared folder is outside every git work tree: for every target it holds
+/// the recompiled game (`gen/`, the linked RomFS, `analysis/`), which SPEC M14 keeps out of
+/// every repository. A git that cannot answer stops the prepare too (it fails closed).
 pub(super) fn check_outside_git(
     req: &Request,
     runner: &mut dyn ScriptRunner,
@@ -238,14 +245,14 @@ pub(super) fn check_outside_git(
     };
     match crate::fsutil::git_in_work_tree(existing, &mut ask) {
         GitTree::Inside => Err(Error::Build(format!(
-            "the prepared folder {} is inside a git work tree: the Apple builds hold the \
+            "the prepared folder {} is inside a git work tree: the builds hold the \
              recompiled game and must not be made there. Use a folder outside it.",
             redact(&out.display().to_string(), home)
         ))),
         GitTree::Outside => Ok(()),
         GitTree::Unknown(_) => Err(Error::Build(format!(
             "cannot tell whether {} is inside a git work tree (is git installed?): the \
-             Apple builds hold the recompiled game and must not be made in one",
+             builds hold the recompiled game and must not be made in one",
             redact(&out.display().to_string(), home)
         ))),
     }

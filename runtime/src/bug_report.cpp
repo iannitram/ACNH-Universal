@@ -1,5 +1,6 @@
 // Problem reports (bug_report.h).
 #include "bug_report.h"
+#include "nx/env_flag.h"
 
 #include <chrono>
 #include <cstdio>
@@ -173,7 +174,7 @@ std::string write_bug_report(std::string& error) {
 }
 
 bool report_mode() {
-    if (!std::getenv("NX_REPORT")) return false;
+    if (!nx::env_flag("NX_REPORT")) return false;
     std::string error, path = write_bug_report(error);
     std::printf("%s\n", path.empty() ? ("report failed: " + error).c_str() : path.c_str());
     return true;

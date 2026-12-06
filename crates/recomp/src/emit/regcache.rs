@@ -96,9 +96,9 @@ impl CacheOptions {
                     .fold(0, |mask, r| mask | (1 << r));
             }
         }
-        options.enabled = std::env::var("NX_REGCACHE").as_deref() != Ok("0");
-        options.flags = std::env::var("NX_REGCACHE_FLAGS").as_deref() != Ok("0");
-        options.vectors = std::env::var("NX_REGCACHE_V").as_deref() != Ok("0");
+        options.enabled = acnh_envflag::flag_or("NX_REGCACHE", true);
+        options.flags = acnh_envflag::flag_or("NX_REGCACHE_FLAGS", true);
+        options.vectors = acnh_envflag::flag_or("NX_REGCACHE_V", true);
         options
     }
 }

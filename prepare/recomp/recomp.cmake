@@ -45,7 +45,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${NX_ACNH_DATA})
 file(GLOB NX_RECOMP_SRC "${NX_RECOMP_DIR}/*.cpp")
 list(REMOVE_ITEM NX_RECOMP_SRC "${NX_RECOMP_DIR}/recomp_cli.cpp" "${NX_RECOMP_DIR}/recomp_test.cpp")
 add_library(nx_recomp STATIC ${NX_RECOMP_SRC})
-target_include_directories(nx_recomp PUBLIC "${NX_RECOMP_DIR}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/prepare")
+target_include_directories(nx_recomp PUBLIC "${NX_RECOMP_DIR}" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/prepare"
+                           "${NX_RECOMP_DIR}/../../runtime/include")  # nx/env_flag.h
 target_link_libraries(nx_recomp PUBLIC nx_capstone Threads::Threads)
 target_compile_features(nx_recomp PUBLIC cxx_std_20)
 set_target_properties(nx_recomp PROPERTIES POSITION_INDEPENDENT_CODE ON)

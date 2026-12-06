@@ -220,8 +220,8 @@ fn name_of(pad: *mut SdlGamepad) -> String {
     }
 }
 
-/// Player 1's controller, or before one has joined the first one connected: kind and name, kept
-/// for the other threads.
+/// The controller the button prompts follow (`input::prompt_pad`: the lowest joined player's, or
+/// before one has joined the first one connected): kind and name, kept for the other threads.
 struct PadInfo {
     set: bool,
     kind: String,
@@ -247,6 +247,10 @@ fn cache_pad_info(pad: *mut SdlGamepad) {
         }
     };
     let mut info = PAD_INFO.lock_or_recover();
+    let before = info.set.then_some((info.kind.as_str(), info.name.as_str()));
+    if let Some(line) = input::prompt_change_line(before, &kind, &name) {
+        host_log(&line);
+    }
     info.kind = kind;
     info.name = name;
     info.set = true;
@@ -264,8 +268,11 @@ fn sample_gamepads(
         let pad = pad_ptr(*slot);
         // SAFETY: `pad` is non-null and still open: only this function closes it, on the main thread.
         if !pad.is_null() && !unsafe { SDL_GamepadConnected(pad) } {
+            // The slot is free from here: the next controller to press a button takes it.
             host_log(&format!(
-                "input: player {}'s controller disconnected",
+                "input: player {}'s controller disconnected ({}); the next controller to press a button takes player {}",
+                k + 1,
+                name_of(pad),
                 k + 1
             ));
             // SAFETY: the same open `pad`; the slot is cleared right after, so it is closed once.
@@ -279,6 +286,10 @@ fn sample_gamepads(
         if unsafe { SDL_GamepadConnected(pad) } {
             return true;
         }
+        host_log(&format!(
+            "input: controller {} disconnected before it joined",
+            name_of(pad)
+        ));
         // SAFETY: the same open `pad`; `retain` drops it from the list, so it is closed once.
         unsafe { SDL_CloseGamepad(pad) };
         false
@@ -317,8 +328,9 @@ fn sample_gamepads(
                     "input: controller {}, joins on its first button",
                     name_of(pad)
                 ));
-                // Which SDL driver reads it (GUID byte 0: 'h' HIDAPI, 'm' MFi/GameController
-                // framework); only Apple's host logs the backend line.
+                // Which SDL driver reads it (`input::sdl_driver_of_guid`: GUID byte 14, 'h'
+                // HIDAPI, 'm' Apple's GameController framework, 'v' virtual, 0 IOKit); only
+                // Apple's host logs the backend line (docs/MAC.md, Controllers).
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 {
                     let mut guid = [0 as c_char; 40];
@@ -339,8 +351,9 @@ fn sample_gamepads(
                     // SAFETY: `pad` was just opened and is non-null.
                     let (vendor, product) =
                         unsafe { (SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad)) };
+                    let driver = input::sdl_driver_of_guid(&guid);
                     host_log(&format!(
-                        "input: backend SDL3 type={type_name} vendor:product={vendor:04x}:{product:04x} guid={guid}"
+                        "input: backend SDL3 driver={driver} type={type_name} vendor:product={vendor:04x}:{product:04x} guid={guid}"
                     ));
                 }
                 gamepads.waiting.push(pad as usize);
@@ -386,12 +399,10 @@ fn sample_gamepads(
     }
 
     GAMEPAD.store(gamepads.pads[0], Ordering::Relaxed);
-    let info = if gamepads.pads[0] != 0 {
-        gamepads.pads[0]
-    } else {
-        gamepads.waiting.first().copied().unwrap_or(0)
-    };
-    cache_pad_info(pad_ptr(info));
+    cache_pad_info(pad_ptr(input::prompt_pad(
+        &gamepads.pads,
+        &gamepads.waiting,
+    )));
     on
 }
 

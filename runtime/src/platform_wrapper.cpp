@@ -1,6 +1,7 @@
 // Thin C++ wrapper forwarding thermal, performance hints, window/picker state, volume, and
 // platform helpers to platform/ (mod.rs, thermal.rs, perf_hint.rs, sdl/) (`acnh_platform_*`).
 #include "host_guard.h"
+#include "nx/env_flag.h"
 #include "platform.h"
 
 #include <algorithm>
@@ -116,8 +117,7 @@ struct AdpfApi {
 const AdpfApi& adpf_api() {
     static const AdpfApi a = [] {
         AdpfApi x;
-        const char* e = std::getenv("NX_ADPF");
-        if (e && e[0] == '0') return x;
+        if (!nx::env_flag("NX_ADPF", true)) return x;
         void* lib = dlopen("libandroid.so", RTLD_NOW);
         if (!lib) return x;
         x.get_manager = reinterpret_cast<AdpfApi::GetManager>(dlsym(lib, "APerformanceHint_getManager"));
@@ -162,8 +162,7 @@ struct AdpfConfigApi {
 static const AdpfConfigApi& adpf_config_api() {
     static const AdpfConfigApi a = [] {
         AdpfConfigApi x;
-        const char* e = std::getenv("NX_ADPF_PIPELINE");
-        if ((e && e[0] == '0') || android_get_device_api_level() < 36) return x;
+        if ((!nx::env_flag("NX_ADPF_PIPELINE", true)) || android_get_device_api_level() < 36) return x;
         void* lib = dlopen("libandroid.so", RTLD_NOW);
         if (!lib) return x;
         x.create = reinterpret_cast<AdpfConfigApi::Create>(dlsym(lib, "ASessionCreationConfig_create"));
@@ -789,8 +788,7 @@ float thermal_headroom() {
 void thermal_start() {
 #if defined(__ANDROID__)
     ensure_host();
-    const char* e = std::getenv("NX_ROOT_CLOCKS");
-    if (e && e[0] == '1') std::thread(governor_main).detach();
+    if (nx::env_flag("NX_ROOT_CLOCKS")) std::thread(governor_main).detach();
 #endif
 }
 

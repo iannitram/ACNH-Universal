@@ -45,4 +45,19 @@ inline bool glyph_pick_stale(const GlyphPick& served, const GlyphPick& now) {
     return !served.style.empty() && served != now;
 }
 
+// The once-per-change notice (#734, #124): true when the player should be told now. `kind` is the pad in hand's
+// ("" for none) and `notified` says whether the current mismatch was already told. No pad in hand (one unplugged
+// mid-game) is nothing to announce and keeps the state; a pick that matches the served one again re-arms the notice,
+// so a pad unplugged and another kind plugged in later is announced too.
+inline bool glyph_notice_due(const GlyphPick& served, const GlyphPick& now, const std::string& kind, bool& notified) {
+    if (kind.empty()) return false;
+    if (!glyph_pick_stale(served, now)) {
+        notified = false;
+        return false;
+    }
+    if (notified) return false;
+    notified = true;
+    return true;
+}
+
 }  // namespace nx

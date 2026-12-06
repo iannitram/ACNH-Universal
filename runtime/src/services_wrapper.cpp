@@ -3,6 +3,7 @@
 // hle_nfp, hle_bcat, hle_movie, hle_friends, hle_ngc, hle_ldn) to services/ (am_set.rs, fonts_vi.rs, ldn.rs,
 // net.rs, nfp.rs, movie.rs, process.rs).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -286,7 +287,7 @@ void host_nfp_ensure(void* cpu) {
 
 // Local Play's switch (docs/LOCAL_PLAY.md): NX_LDN=1, or online.enabled=1 in config.ini. The launcher has no game.
 bool host_ldn_wanted() {
-    if (const char* e = std::getenv("NX_LDN"); e && e[0] == '1') return true;
+    if (nx::env_flag("NX_LDN")) return true;
 #if defined(NX_LAUNCHER_UI)
     return false;
 #else

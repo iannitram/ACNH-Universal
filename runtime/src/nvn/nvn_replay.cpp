@@ -1,6 +1,7 @@
 // The replay of recorded NVN command lists into a Vulkan command buffer (split from nvn_vk.cpp): render targets,
 // clears, calls into other lists, copies; draws and state go to nvn_draw.cpp.
 #include <cstdio>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -47,8 +48,7 @@ void submit_lists_reset() { g_call_gen++, g_call_used = 0, g_kept.clear(); }
 // and decrement per call, thousands a frame). NX_CALL_TABLE=0: every call looks up.
 CmdList* submit_command_list(uint64_t handle) {
     static const bool off = [] {
-        const char* e = std::getenv("NX_CALL_TABLE");
-        return e && e[0] == '0';
+        return !nx::env_flag("NX_CALL_TABLE", true);
     }();
     if (off) {
         auto l = command_list(handle);
@@ -103,7 +103,7 @@ void replay_cmd(VkCommandBuffer& cb, Targets& st, const Cmd& c, const CmdList& l
         draw_merge_flush();
     switch (c.op) {
         case Cmd::SetRenderTargets: {  // the pass ends only when a draw or clear needs other targets
-            static const bool always = std::getenv("NX_TARGETS_BREAK") != nullptr;  // bisecting: the old way
+            static const bool always = nx::env_flag("NX_TARGETS_BREAK");  // bisecting: the old way
             if (always) draw_end_rendering(cb, 7);
             st.color_count = c.n;
             for (uint32_t k = 0; k < 8; k++) st.colors[k] = k < c.n ? c.a[k] : 0;

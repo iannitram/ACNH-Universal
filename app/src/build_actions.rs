@@ -199,10 +199,12 @@ impl BuildActions {
             }
             // The hub keeps the build for the devices that pull: a failure to publish is
             // told, not hidden, but the build itself is made.
-            if let Err(error) = self.publish(target, game) {
-                report(format!(
+            match self.publish(target, game, config) {
+                Ok(Some(warning)) => report(warning),
+                Ok(None) => {}
+                Err(error) => report(format!(
                     "Built, but not published for other devices: {error}"
-                ));
+                )),
             }
             Ok(())
         })
@@ -322,10 +324,19 @@ impl BuildActions {
 
     /// Publishes the build just made in the install folder so a hub serves it to the
     /// devices that pull. Only the targets whose player is the install folder have one.
-    fn publish(&self, target: Os, game: &gamefolder::GameFolder) -> Result<()> {
+    /// A desktop build without the bundled mods is refused with SpeedFix on and published
+    /// with a warning with it off (`hub::check_bundled_mods`).
+    fn publish(
+        &self,
+        target: Os,
+        game: &gamefolder::GameFolder,
+        config: &Config,
+    ) -> Result<Option<String>> {
         if !matches!(target, Os::Linux | Os::Windows) {
-            return Ok(());
+            return Ok(None);
         }
+        let speedfix = prepare::FanMods::for_target(config, target).speedfix;
+        let warning = hub::check_bundled_mods(&self.dirs.install(), target, speedfix)?;
         hub::publish_build(
             &crate::hub_host::HubController::builds_dir(&self.dirs),
             &self.dirs.install(),
@@ -333,7 +344,7 @@ impl BuildActions {
             game.version.name(),
             env!("CARGO_PKG_VERSION"),
         )?;
-        Ok(())
+        Ok(warning)
     }
 
     pub(crate) fn install_bundle(&self, manifest: &bundle::Bundle, staged: &Path) -> Result<()> {

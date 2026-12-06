@@ -274,7 +274,7 @@ public class GameDownload extends Service {
     static Notification buildNote(Context c, String text, long have, long all) {
         Notification.Builder b = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("ACNH Recomp: game download")
+                .setContentTitle("ACNH Universal: game download")
                 .setContentText(text)
                 .setContentIntent(openHome(c))
                 .setOnlyAlertOnce(true)
@@ -286,7 +286,7 @@ public class GameDownload extends Service {
     static void postDoneNotification(Context c, String fail) {
         Notification.Builder b = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(fail == null ? android.R.drawable.stat_sys_download_done : android.R.drawable.stat_notify_error)
-                .setContentTitle(fail == null ? "ACNH Recomp: the game is ready" : "ACNH Recomp: the download stopped")
+                .setContentTitle(fail == null ? "ACNH Universal: the game is ready" : "ACNH Universal: the download stopped")
                 .setContentText(fail == null ? "Open the app to play." : fail)
                 .setStyle(new Notification.BigTextStyle().bigText(fail == null ? "Open the app to play." : fail))
                 .setAutoCancel(true)

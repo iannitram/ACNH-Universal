@@ -7,6 +7,7 @@
 // objects first wait for the ring to empty (vk_defer_drain), so Vulkan sees the same calls in the same order from one
 // thread at a time. A call whose structures this file cannot copy (a pNext chain) drains and runs in place.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -574,8 +575,7 @@ bool enabled() {
         // Android too: it once helped there (S20 FE, replay 29 -> 25.8 ms), but once the game frame's present left
         // the replay thread (nvn_vk.cpp, the presenter) the replay waited for the recording thread at every submit
         // instead: off, the island went from 28.6 fps with frames 36-50 ms apart to a flat 30.0.
-        const char* e = std::getenv("NX_VK_DEFER");
-        return e && e[0] == '1';
+        return nx::env_flag("NX_VK_DEFER");
     }();
     return on;
 }

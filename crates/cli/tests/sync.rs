@@ -421,9 +421,16 @@ fn query_param(url: &str, name: &str) -> Option<String> {
 fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
     let machine = Machine::new("sign-in");
     let home = machine.root.join("home").display().to_string();
-    let var = move |name: &str| (name == "HOME").then(|| home.clone());
+    // Game Mode comes through the injected environment, never the process's (#678).
+    let desktop = |name: &str| (name == "HOME").then(|| home.clone());
+    let game_mode = |name: &str| match name {
+        "HOME" => Some(home.clone()),
+        "XDG_CURRENT_DESKTOP" => Some("gamescope".to_string()),
+        _ => None,
+    };
 
-    let run_with = |transport: Arc<dyn Transport>,
+    let run_with = |var: &dyn Fn(&str) -> Option<String>,
+                    transport: Arc<dyn Transport>,
                     redirect: &dyn Fn(&str, &mut dyn std::io::Write) -> Result<String>,
                     args: &[&str],
                     stdin: &str| {
@@ -431,7 +438,7 @@ fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut cx = Context {
             os: Os::Linux,
-            var: &var,
+            var,
             game: Some(&machine.player),
             relay: RelaySource::Open,
             stdin: &mut input,
@@ -455,8 +462,8 @@ fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
         panic!("Game Mode has no browser to wait for")
     };
 
-    std::env::set_var("XDG_CURRENT_DESKTOP", "gamescope");
     let (code, out, err) = run_with(
+        &game_mode,
         Arc::new(FakeDrive::new()),
         &never,
         &["sync", "sign-in", "gdrive"],
@@ -475,13 +482,12 @@ fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
         .unwrap()
         .is_some());
 
-    std::env::remove_var("XDG_CURRENT_DESKTOP");
-    std::env::remove_var("SteamGamepadUI");
     let browser = |url: &str, _: &mut dyn std::io::Write| -> Result<String> {
         let state = query_param(url, "state").unwrap();
         Ok(format!("/?code={SIGN_IN_CODE}&state={state}"))
     };
     let (code, out, err) = run_with(
+        &desktop,
         Arc::new(FakeDropbox::new()),
         &browser,
         &["sync", "sign-in", "dropbox"],
@@ -495,12 +501,62 @@ fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
     );
 
     let (code, _, _) = run_with(
+        &desktop,
         Arc::new(FakeDropbox::new()),
         &browser,
         &["sync", "sign-in", "icloud"],
         "",
     );
     assert_eq!(code, 1);
+}
+
+/// #678: a desktop sign-in waits in the browser between `start_sign_in` and `finish_sign_in`.
+/// Another machine's `sync off` in that gap (another test on another thread, in CI) must not
+/// throw this one's waiting sign-in away.
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn a_desktop_sign_in_survives_another_machine_turning_sync_off_meanwhile() {
+    let machine = Machine::new("sign-in-kept");
+    let other = Machine::new("sign-in-other-off");
+    let home = machine.root.join("home").display().to_string();
+    let var = move |name: &str| (name == "HOME").then(|| home.clone());
+    let browser = |url: &str, _: &mut dyn std::io::Write| -> Result<String> {
+        let (code, out, err) = other.exec(&["sync", "off"], "", RelaySource::Open);
+        assert_eq!(code, 0, "{out}{err}");
+        let state = query_param(url, "state").unwrap();
+        Ok(format!("/?code={SIGN_IN_CODE}&state={state}"))
+    };
+    let mut input = Cursor::new(Vec::new());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut cx = Context {
+        os: Os::Linux,
+        var: &var,
+        game: Some(&machine.player),
+        relay: RelaySource::Open,
+        stdin: &mut input,
+        out: &mut out,
+        err: &mut err,
+        sync: SyncEnv {
+            dirs: Ok(machine.dirs.clone()),
+            creds: &machine.creds,
+            transport: Arc::new(FakeDropbox::new()),
+            redirect: &browser,
+        },
+    };
+    let code = run(
+        ["sync", "sign-in", "dropbox"].map(String::from).to_vec(),
+        &mut cx,
+    );
+    let (out, err) = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let dropbox = service::token_account(Service::Dropbox, "fake@example.com").unwrap();
+    assert_eq!(
+        machine.creds.get(&dropbox).unwrap().unwrap().expose(),
+        REFRESH_TOKEN
+    );
 }
 
 /// Device A and this machine in step; returns this machine's relay and A's relay and island.

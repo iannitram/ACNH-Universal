@@ -290,7 +290,7 @@ pub(crate) fn host_trace_global() -> bool {
 }
 
 pub(crate) fn trace_fs() -> bool {
-    host_trace_global() || std::env::var_os("NX_TRACE_FS").is_some()
+    host_trace_global() || acnh_envflag::flag("NX_TRACE_FS")
 }
 
 pub(crate) fn host_discord_presence_file(guest_path: &str) {

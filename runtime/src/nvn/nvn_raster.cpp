@@ -11,6 +11,7 @@
 //   SetDepthBounds(cmd, NVNboolean enable, float min [s0], float max [s1])  (Wonder: disabled)
 //   SetDepthClamp(cmd, NVNboolean enable)  (Wonder: 0)
 #include <atomic>
+#include "nx/env_flag.h"
 #include <cstdlib>
 
 #include "nvn_draw_state.h"
@@ -78,8 +79,7 @@ float equal_slack_factor() {
 // player back (the map composites it from its own target, issue #50), so it stays an experiment.
 bool equal_slack_pass(const DepthStencilInfo& d) {
     static const bool greater = [] {
-        const char* e = std::getenv("NX_GREATER_SLACK");
-        return e && e[0] == '1';
+        return nx::env_flag("NX_GREATER_SLACK");
     }();
     if (d.depth_write || equal_slack_units() == 0.0f) return false;
     return d.depth_func == 3 || (d.depth_func == 5 && greater);
@@ -128,7 +128,7 @@ void raster_dynamic(VkCommandBuffer cb, bool slack, PolygonOffset offset) {
             fn(cb, VK_STENCIL_FACE_BACK_BIT, v[1]);
         }
     };
-    static const bool old = std::getenv("NX_OLD_STENCIL") != nullptr;  // bisecting: reference 0, masks 0xFF
+    static const bool old = nx::env_flag("NX_OLD_STENCIL");  // bisecting: reference 0, masks 0xFF
     static const uint8_t zero[2] = {0, 0}, all[2] = {0xFF, 0xFF};
     set(p_vkCmdSetStencilReference, old ? zero : s.stencil_ref);
     set(p_vkCmdSetStencilCompareMask, old ? all : s.stencil_compare_mask);

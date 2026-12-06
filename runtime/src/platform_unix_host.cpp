@@ -7,6 +7,7 @@
 // The per-OS entry point and crash handler are in crates/runtime/src/platform/unix_main.rs (Linux,
 // macOS and iOS).
 #include <dlfcn.h>
+#include "nx/env_flag.h"
 #include <signal.h>
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -266,20 +267,20 @@ extern "C" void acnh_platform_host_touch_clear() try { touch_input_clear(); } NX
 extern "C" bool acnh_platform_host_config_apply() try {
 #if TARGET_OS_IPHONE
     // NX_HANDHELD=0 from the launch environment (a development run): docked, 1080p; services/am_set.rs tests only
-    // whether the variable exists, so "0" must remove it. Otherwise the device class's target (#693): an iPad is
-    // docked (1080p), an iPhone handheld (720p). config.ini's video.mode, applied next, still wins either way.
+    // whether the variable exists, so an off value (0, false, off, no: nx/env_flag.h) must remove it. Otherwise the
+    // device class's target (#693): an iPad is docked (1080p), an iPhone handheld (720p). config.ini's video.mode,
+    // applied next, still wins either way.
     const bool ipad = nx_ios_is_ipad();
     const auto c = classify_ios(ipad);
     const auto t = class_target(c);
     nx::log("ios: device class %s (%s): %s, %d fps", device_class_name(c), ipad ? "iPad" : "iPhone",
             t.docked ? "docked 1080p" : "handheld 720p", t.fps);
-    if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
+    if (!nx::env_flag("NX_HANDHELD", true))
         unsetenv("NX_HANDHELD");
     else if (!t.docked)
         setenv("NX_HANDHELD", "1", 0);
     // Handheld as config_is_handheld reads the variable: "", "false" or "off" is docked, though the variable exists.
-    const char* hv = getenv("NX_HANDHELD");
-    g_started_handheld = hv && hv[0] && hv[0] != '0' && std::strcmp(hv, "false") != 0 && std::strcmp(hv, "off") != 0;
+    g_started_handheld = nx::env_flag("NX_HANDHELD");
 #endif
     nx::config_apply();  // config.ini -> NX_* defaults, before anything reads them (config.h)
     return true;

@@ -33,14 +33,14 @@ bool g_notified = false;  // the current mismatch was already announced
 }  // namespace
 
 // True once each time the pad in hand wants a different icon pick than the one the game was given: the caller tells
-// the player. The game opens the archive while booting, so a pad that connects later, or changes kind, shows its
-// icons from the game's next open of it (glyph_override picks again each time).
+// the player (glyph_notice_due: an unplugged pad says nothing, a pad matching the served pick again re-arms it). The
+// game opens the archive while booting, so a pad that connects later, or changes kind, shows its icons from the
+// game's next open of it (glyph_override picks again each time).
 bool glyph_pick_changed() {
-    const GlyphPick now =
-        glyph_pick(config_get("controls.glyphs", "auto"), config_get("input.layout", "auto"), plat::controller_kind());
+    const std::string kind = plat::controller_kind();
+    const GlyphPick now = glyph_pick(config_get("controls.glyphs", "auto"), config_get("input.layout", "auto"), kind);
     std::lock_guard lk(g_pick_lock);
-    if (!glyph_pick_stale(g_served, now) || g_notified) return false;
-    g_notified = true;
+    if (!glyph_notice_due(g_served, now, kind, g_notified)) return false;
     log("glyphs: the controller wants %s/%s button icons; the game has %s/%s until it opens the font archive again",
         now.style.c_str(), now.layout.c_str(), g_served.style.c_str(), g_served.layout.c_str());
     return true;

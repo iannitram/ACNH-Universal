@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let vars = Vars::from_lookup(os, |name| std::env::var(name).ok())?;
     let dirs = AppDirs::for_os(os, &vars);
     let launcher = std::env::current_exe()?;
-    let picture = acnh_core::steam::assets_dir()?.join("acnhrecomp.png");
+    let picture = acnh_core::steam::launcher_picture(&dirs);
     let config = ShellConfig {
         vars,
         dirs,

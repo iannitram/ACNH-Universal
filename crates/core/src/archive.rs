@@ -2,8 +2,13 @@
 //! zip, in Rust. No host Python, `tar` or `zstd` binary is needed (SPEC.md M13).
 //!
 //! Every entry path is checked before anything is written: an absolute path or a `..` is
-//! refused, and a link that points outside the destination is skipped, so a hostile archive
-//! cannot write beside the destination.
+//! refused, and a symlink whose target leaves the destination is skipped. The link check is
+//! lexical (`link_stays_inside` reads the names, not the disk), so a chain of links can still
+//! pass it: a link to `..` in a subfolder, then a link under it that climbs from where the
+//! first one lands, lets a later entry be written outside the destination. This is not a
+//! defence against a hostile tar. What keeps one out is that every tar Prepare unpacks comes
+//! through `download_file`, which refuses a download whose SHA-256 is not the one pinned in
+//! `tools/downloads.sha256`. Zips (including fan-mod zips) make no links.
 
 use std::fs::{self, File};
 use std::io::{self, Read};

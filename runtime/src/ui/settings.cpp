@@ -5,6 +5,7 @@
 // when the screen is narrow or portrait), each setting a row with its name and a short explanation on the left and
 // the control on the right (under them when narrow). Sizes are in design pixels times `scale` (ui.cpp).
 #include "../hle_ldn.h"
+#include "nx/env_flag.h"
 #include "../save_unlink.h"
 #include "ui/settings.h"
 
@@ -1672,7 +1673,7 @@ bool settings_swapping() { return g_swapping; }
 bool settings_draw(float scale, ImFont* title, float opening) {
     g_scale = scale, g_title_font = title;
     if (g_show_online.exchange(false)) g_page = kOnlinePage;
-    static const bool cycle = std::getenv("NX_UI_CYCLE") != nullptr;  // tests: every page in turn, 10 s each
+    static const bool cycle = nx::env_flag("NX_UI_CYCLE");  // tests: every page in turn, 10 s each
     if (cycle) g_page = int(double(plat::monotonic_ns()) / 1e10) % kPageCount;
     static const char* page = std::getenv("NX_UI_PAGE");  // tests: that page (0 game, 1 video, ...) when opened
     static bool paged = false;

@@ -3,6 +3,7 @@
 // is blitted to RGBA8 first, so float and packed formats come out as the GPU would display them (clamped to 0..1).
 // Runs under the GPU lock, after the frame's work completed, on its own command buffer.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -163,7 +164,7 @@ void debug_dump_textures(uint64_t frame) {
         dst.image = s.image;
         dst.format = VK_FORMAT_R8G8B8A8_UNORM;
         transition(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        if (std::getenv("NX_DUMP_RAW")) {  // 4-byte texels as stored, to <frame>_<texture>.raw (w, h, vk format, data)
+        if (nx::env_flag("NX_DUMP_RAW")) {  // 4-byte texels as stored, to <frame>_<texture>.raw (w, h, vk format, data)
             transition(cb, *src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             VkBufferImageCopy r{};
             r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -553,7 +554,7 @@ void debug_snapshot(VkCommandBuffer cb, GpuImage& img, uint64_t draw) {
         snap.w = std::max(1u, std::min(uint32_t(crop[2] * img.width), img.width - uint32_t(x0)));
         snap.h = std::max(1u, std::min(uint32_t(crop[3] * img.height), img.height - uint32_t(y0)));
     }
-    static const bool raw_early = std::getenv("NX_SNAP_RAW") != nullptr;
+    static const bool raw_early = nx::env_flag("NX_SNAP_RAW");
     const bool wide = raw_early && img.format == VK_FORMAT_R16G16B16A16_SFLOAT;  // 8-byte texels: a buffer twice as wide
     if (!make_scratch(snap.s, snap.w * (wide ? 2 : 1), snap.h)) {
         snap.s.destroy(vk_device());
@@ -563,7 +564,7 @@ void debug_snapshot(VkCommandBuffer cb, GpuImage& img, uint64_t draw) {
     transition(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     // NX_SNAP_RAW=1: 4-byte formats (R32F depth copies, RG16F, ...) as stored, to frames/00000_<draw>.raw (u32 width,
     // height, VkFormat, then the texels): an RGBA8 blit rounds small floats to 0..2.
-    static const bool raw = std::getenv("NX_SNAP_RAW") != nullptr;
+    static const bool raw = nx::env_flag("NX_SNAP_RAW");
     if (raw && (img.format == VK_FORMAT_R32_SFLOAT || img.format == VK_FORMAT_R16G16_SFLOAT ||
                 img.format == VK_FORMAT_R32_UINT || img.format == VK_FORMAT_R8G8B8A8_UNORM || wide)) {
         VkBufferImageCopy r{};
@@ -652,7 +653,7 @@ std::map<std::string, ZeroStat> g_zero_stats;
 }  // namespace
 
 bool zero_draws_on() {
-    static const bool on = std::getenv("NX_ZERO_DRAWS") != nullptr;
+    static const bool on = nx::env_flag("NX_ZERO_DRAWS");
     return on;
 }
 
