@@ -42,6 +42,68 @@ pub(super) static CALL_ANCHOR: AtomicU64 = AtomicU64::new(0);
 
 pub(super) extern "C-unwind" fn default_call_anchor(_: *mut AcnhCpu) {}
 
+// ---- Lock-free HLE thunk calls (#683) ----------------------------------------------------------
+//
+// Calls into HLE thunks are not in CALL_CACHE (the thunks lie outside the modules), so each one came through
+// call_slow, which took four mutexes (the overrides, FAST_DISPATCH, the layout, the thunk table) and copied the
+// thunk's name into a new String. Game threads queued on those locks: on the 60 fps Mac player they were most of
+// the process's mutex waits. A thunk is now published once, when it is made, to a table read without a lock.
+
+/// What `call_slow` needs to run a thunk. Leaked when published: thunks are never removed or changed, and there
+/// are at most `thunk_size / 16` of them.
+pub(super) struct FastThunk {
+    pub(super) addr: u64,
+    pub(super) fn_ptr: HleFn,
+    pub(super) leaf: bool,
+    /// The thunk's name in the thunk table, which keeps it until the process ends.
+    pub(super) name: *const c_char,
+}
+
+static THUNK_FAST_BASE: AtomicU64 = AtomicU64::new(0);
+static THUNK_FAST: OnceLock<Box<[AtomicPtr<FastThunk>]>> = OnceLock::new();
+
+/// Publishes thunk `idx` (address `base + idx * 16`) for the lock-free path. `slots` sizes the table on first
+/// use; a thunk beyond it is left to the locked path.
+pub(super) fn publish_thunk(base: u64, slots: usize, idx: usize, thunk: FastThunk) {
+    let table = THUNK_FAST.get_or_init(|| {
+        (0..slots)
+            .map(|_| AtomicPtr::new(std::ptr::null_mut()))
+            .collect()
+    });
+    let Some(slot) = table.get(idx) else {
+        return;
+    };
+    THUNK_FAST_BASE.store(base, Ordering::Release);
+    slot.store(Box::into_raw(Box::new(thunk)), Ordering::Release);
+}
+
+/// The published thunk at `t`, if there is one. The entry's own address is checked, so a stale base (after a new
+/// layout) or a call into the middle of a thunk falls through to the locked path.
+#[inline]
+pub(super) fn fast_thunk(t: u64) -> Option<&'static FastThunk> {
+    let table = THUNK_FAST.get()?;
+    let off = t.wrapping_sub(THUNK_FAST_BASE.load(Ordering::Acquire));
+    let p = table
+        .get(usize::try_from(off / 16).ok()?)?
+        .load(Ordering::Acquire);
+    // SAFETY: a non-null slot holds a leaked `FastThunk` that is never freed or written again.
+    let thunk = unsafe { p.as_ref() }?;
+    (thunk.addr == t).then_some(thunk)
+}
+
+/// Runs a thunk the way `call_slow` always has: a leaf directly, any other with its name kept for
+/// `missing_stub`'s messages.
+#[inline]
+fn run_thunk(c: *mut AcnhCpu, fn_ptr: HleFn, leaf: bool, name_ptr: *const c_char) {
+    if leaf {
+        fn_ptr(c);
+        return;
+    }
+    let prev = T_MISSING_NAME.with(|cell| cell.replace(name_ptr));
+    fn_ptr(c);
+    T_MISSING_NAME.with(|cell| cell.set(prev));
+}
+
 #[inline]
 pub(super) fn cache_slot(rel: u64) -> usize {
     let h = ((rel >> 2) as u32).wrapping_mul(0x9E37_79B1);
@@ -217,6 +279,15 @@ pub(super) fn dump_regs_and_backtrace(c: *mut AcnhCpu) {
 
 #[inline(never)]
 pub(super) fn call_slow(c: *mut AcnhCpu, t: u64) {
+    // A thunk first, with no lock. The overrides are keyed by module addresses and the modules lie outside the
+    // thunk range, so neither check below could have taken a thunk's address. Tracing keeps the locked path,
+    // which logs each call.
+    if let Some(thunk) = fast_thunk(t) {
+        if !TRACE.load(Ordering::Relaxed) {
+            run_thunk(c, thunk.fn_ptr, thunk.leaf, thunk.name);
+            return;
+        }
+    }
     if let Some(fn_ptr) = hle_call_overrides().lock_or_recover().get(&t).copied() {
         fn_ptr(c);
         return;
@@ -261,31 +332,21 @@ pub(super) fn call_slow(c: *mut AcnhCpu, t: u64) {
         let idx = (off / 16) as usize;
         let thunk_info = {
             let table = thunks().lock_or_recover();
-            table.list.get(idx).map(|th| {
-                (
-                    th.fn_ptr,
-                    th.leaf,
-                    th.name.as_ptr(),
-                    th.name.to_string_lossy().into_owned(),
-                )
-            })
+            table
+                .list
+                .get(idx)
+                .map(|th| (th.fn_ptr, th.leaf, th.name.as_ptr()))
         };
-        if let Some((fn_ptr, leaf, name_ptr, name_str)) = thunk_info {
-            let trace = TRACE.load(Ordering::Relaxed);
-            if leaf && !trace {
-                fn_ptr(c);
+        if let Some((fn_ptr, leaf, name_ptr)) = thunk_info {
+            if TRACE.load(Ordering::Relaxed) {
+                // SAFETY: `name_ptr` is a thunk's name, which the thunk table keeps until the process ends.
+                let name = unsafe { CStr::from_ptr(name_ptr) }.to_string_lossy();
+                log_msg(&format!("hle {name}"));
+                // Traced, a leaf keeps its name too, as before.
+                run_thunk(c, fn_ptr, false, name_ptr);
                 return;
             }
-            if trace {
-                log_msg(&format!("hle {name_str}"));
-            }
-            let prev = T_MISSING_NAME.with(|cell| {
-                let p = cell.get();
-                cell.set(name_ptr);
-                p
-            });
-            fn_ptr(c);
-            T_MISSING_NAME.with(|cell| cell.set(prev));
+            run_thunk(c, fn_ptr, leaf, name_ptr);
             return;
         }
     }
