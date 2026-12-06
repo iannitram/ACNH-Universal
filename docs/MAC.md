@@ -72,3 +72,23 @@ Steps are `attach`, `detach`, `down <button>`, `up <button>` and `axis <axis> <v
 `leftx lefty rightx righty lefttrigger righttrigger`, and axis values are -32768..32767. This drives SDL's gamepad
 path (SDL gamepad events into the player); it does not reach Apple's GameController framework, which still needs a
 real controller (#124).
+
+## Testing sleep and wake without sleeping the Mac
+
+A real system sleep needs a scheduled wake (root) on a shared test Mac, so for tests only the macOS player can post the
+two notifications itself. Set `NX_TEST_SLEEP_AT_MS` (milliseconds after the player starts watching sleep and wake) and,
+optionally, `NX_TEST_WAKE_AFTER_MS` (milliseconds from the sleep to the wake, default 10000):
+
+```
+NX_TEST_SLEEP_AT_MS=60000 NX_TEST_WAKE_AFTER_MS=10000 <start the player as usual>
+```
+
+The player then posts the real `NSWorkspaceWillSleepNotification` and, after the wake delay,
+`NSWorkspaceDidWakeNotification` to `NSWorkspace`'s notification center, the one the real observer listens on, from a
+background thread. The log shows `platform: test sleep hook: posting will-sleep`, then `platform: the Mac is going to
+sleep: audio paused`, then `platform: test sleep hook: posting did-wake` and `platform: the Mac woke: audio resumed`;
+a real sleep shows only the second and fourth lines. With the variable unset the player does nothing differently, not
+even a log line; a value that is not a whole number of milliseconds is ignored with one log line.
+
+This exercises the same observer, audio pause and resume end to end inside the real game process. It does not exercise
+the OS or GPU side of a real sleep (display, drivers, the picture after the wake); that is the owner-beta check.

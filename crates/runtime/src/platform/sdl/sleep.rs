@@ -78,26 +78,114 @@ pub(crate) fn handle(event: SleepEvent) {
     }
 }
 
+/// Default delay between the test will-sleep and the test did-wake, in milliseconds.
+const DEFAULT_TEST_WAKE_AFTER_MS: u64 = 10_000;
+
+/// The test hook's timing: post will-sleep `sleep_at_ms` after install, did-wake
+/// `wake_after_ms` after that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TestSleepHook {
+    pub(crate) sleep_at_ms: u64,
+    pub(crate) wake_after_ms: u64,
+}
+
+/// Reads `NX_TEST_SLEEP_AT_MS` and `NX_TEST_WAKE_AFTER_MS` (already fetched from the
+/// environment). `Ok(None)` when the hook is off, `Err(line)` with the one log line when a value
+/// is not a whole number of milliseconds (the hook is then ignored).
+pub(crate) fn parse_test_hook(
+    sleep_at: Option<&str>,
+    wake_after: Option<&str>,
+) -> Result<Option<TestSleepHook>, String> {
+    let Some(sleep_at) = sleep_at else {
+        return Ok(None);
+    };
+    let sleep_at_ms = sleep_at.trim().parse::<u64>().map_err(|_| {
+        "platform: test sleep hook ignored: NX_TEST_SLEEP_AT_MS is not a number of milliseconds"
+            .to_string()
+    })?;
+    let wake_after_ms = match wake_after {
+        None => DEFAULT_TEST_WAKE_AFTER_MS,
+        Some(v) => v.trim().parse::<u64>().map_err(|_| {
+            "platform: test sleep hook ignored: NX_TEST_WAKE_AFTER_MS is not a number of milliseconds"
+                .to_string()
+        })?,
+    };
+    Ok(Some(TestSleepHook {
+        sleep_at_ms,
+        wake_after_ms,
+    }))
+}
+
+/// The center `NSWorkspace` posts its sleep and wake notifications to.
+#[cfg(target_os = "macos")]
+fn workspace_center() -> Option<objc2::rc::Retained<objc2_foundation::NSNotificationCenter>> {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+
+    let class = AnyClass::get(c"NSWorkspace")?;
+    // SAFETY: `sharedWorkspace` and `notificationCenter` take no arguments and return objects.
+    unsafe {
+        let workspace: Option<Retained<AnyObject>> = msg_send![class, sharedWorkspace];
+        workspace.and_then(|w| msg_send![&*w, notificationCenter])
+    }
+}
+
+/// Test only: starts the thread that posts the real will-sleep and did-wake notifications to the
+/// workspace center, when `NX_TEST_SLEEP_AT_MS` is set. Unset, it does nothing, not even a log.
+#[cfg(target_os = "macos")]
+fn start_test_hook() {
+    use objc2_foundation::NSString;
+    use std::time::Duration;
+
+    let sleep_at = std::env::var("NX_TEST_SLEEP_AT_MS").ok();
+    let wake_after = std::env::var("NX_TEST_WAKE_AFTER_MS").ok();
+    let hook = match parse_test_hook(sleep_at.as_deref(), wake_after.as_deref()) {
+        Ok(Some(hook)) => hook,
+        Ok(None) => return,
+        Err(line) => {
+            crate::ffi::host_log(&line);
+            return;
+        }
+    };
+    let spawned = std::thread::Builder::new()
+        .name("test-sleep-hook".into())
+        .spawn(move || {
+            for (delay, name, line) in [
+                (
+                    hook.sleep_at_ms,
+                    "NSWorkspaceWillSleepNotification",
+                    "platform: test sleep hook: posting will-sleep",
+                ),
+                (
+                    hook.wake_after_ms,
+                    "NSWorkspaceDidWakeNotification",
+                    "platform: test sleep hook: posting did-wake",
+                ),
+            ] {
+                std::thread::sleep(Duration::from_millis(delay));
+                let Some(center) = workspace_center() else {
+                    return;
+                };
+                crate::ffi::host_log(line);
+                // The observer's block runs on this thread, as a real will-sleep's does.
+                // SAFETY: posting a named notification with no object.
+                unsafe { center.postNotificationName_object(&NSString::from_str(name), None) };
+            }
+        });
+    if spawned.is_err() {
+        crate::ffi::host_log("platform: test sleep hook not started: no thread");
+    }
+}
+
 /// Starts watching `NSWorkspace` for sleep and wake. The observers live for the process.
 #[cfg(target_os = "macos")]
 pub(crate) fn install() {
     use block2::RcBlock;
-    use objc2::msg_send;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject};
-    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+    use objc2_foundation::{NSNotification, NSString};
     use std::ptr::NonNull;
 
-    let Some(class) = AnyClass::get(c"NSWorkspace") else {
-        crate::ffi::host_log("platform: sleep and wake not watched: no NSWorkspace");
-        return;
-    };
-    // SAFETY: `sharedWorkspace` and `notificationCenter` take no arguments and return objects.
-    let center: Option<Retained<NSNotificationCenter>> = unsafe {
-        let workspace: Option<Retained<AnyObject>> = msg_send![class, sharedWorkspace];
-        workspace.and_then(|w| msg_send![&*w, notificationCenter])
-    };
-    let Some(center) = center else {
+    let Some(center) = workspace_center() else {
         crate::ffi::host_log("platform: sleep and wake not watched: no workspace center");
         return;
     };
@@ -115,11 +203,51 @@ pub(crate) fn install() {
         // The observer stays registered for the process.
         std::mem::forget(observer);
     }
+    start_test_hook();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_absent_is_off() {
+        assert_eq!(parse_test_hook(None, None), Ok(None));
+        // A wake delay alone does not turn it on.
+        assert_eq!(parse_test_hook(None, Some("5")), Ok(None));
+    }
+
+    #[test]
+    fn hook_valid_numbers() {
+        assert_eq!(
+            parse_test_hook(Some("60000"), None),
+            Ok(Some(TestSleepHook {
+                sleep_at_ms: 60_000,
+                wake_after_ms: 10_000
+            }))
+        );
+        assert_eq!(
+            parse_test_hook(Some(" 5 "), Some("250")),
+            Ok(Some(TestSleepHook {
+                sleep_at_ms: 5,
+                wake_after_ms: 250
+            }))
+        );
+    }
+
+    #[test]
+    fn hook_garbage_is_ignored_with_one_line() {
+        for (a, w) in [
+            (Some("soon"), None),
+            (Some("-1"), None),
+            (Some(""), None),
+            (Some("100"), Some("later")),
+        ] {
+            let err = parse_test_hook(a, w).unwrap_err();
+            assert!(err.starts_with("platform: test sleep hook ignored"));
+            assert!(!err.contains('\n'));
+        }
+    }
 
     #[test]
     fn sleep_pauses_and_wake_resumes() {
