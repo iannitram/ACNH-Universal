@@ -928,3 +928,74 @@ fn a_set_up_device_whose_sign_in_is_gone_says_so_instead_of_sync_off() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+struct FailingStart;
+impl acnh_core::launch::Game for FailingStart {
+    fn run(&self, _env: &[(String, String)]) -> acnh_core::Result<i32> {
+        Err(acnh_core::Error::Io("cannot start acnh: not found".into()))
+    }
+}
+
+/// Records what each push answered, so the release after a failed start can be checked.
+struct Recording<'a> {
+    inner: &'a SaveRelay,
+    pushes: std::cell::RefCell<Vec<Sync>>,
+}
+
+impl Relay for Recording<'_> {
+    fn pull(&self, save_dir: &Path, resolve: Option<Keep>) -> acnh_core::Result<Sync> {
+        self.inner.pull(save_dir, resolve)
+    }
+    fn push(&self, save_dir: &Path, resolve: Option<Keep>) -> acnh_core::Result<Sync> {
+        let pushed = self.inner.push(save_dir, resolve)?;
+        self.pushes.borrow_mut().push(pushed.clone());
+        Ok(pushed)
+    }
+}
+
+// #773: device A's player fails to start after its pull wrote A's "playing here" mark. The
+// release clears the mark without uploading anything, so device B is not held.
+#[test]
+fn a_player_that_fails_to_start_leaves_the_island_free_for_the_other_device() {
+    let root = temp_fixture_dir("failed-start");
+    let remote = Arc::new(MemoryRemote::new());
+    let a = root.join("a");
+    let b = root.join("b");
+    let a_saves = a.join("saves");
+    let b_saves = b.join("saves");
+    populate_island(&a_saves, "initial");
+    let ra = SaveRelay::new(remote.clone(), create_store(&a), "a").with_clock(|| 1000);
+    let rb = SaveRelay::new(remote, create_store(&b), "b").with_clock(|| 1010);
+    ra.push(&a_saves, None).unwrap();
+    rb.pull(&b_saves, None).unwrap();
+    rb.push(&b_saves, None).unwrap();
+
+    let recording = Recording {
+        inner: &ra,
+        pushes: Default::default(),
+    };
+    let err = acnh_core::launch::play(&recording, &FailingStart, &a_saves, &[], &|_| {
+        panic!("a release never asks the player")
+    })
+    .unwrap_err();
+    assert_eq!(
+        err,
+        acnh_core::Error::Io("cannot start acnh: not found".into())
+    );
+
+    // One release push, and it uploaded nothing: the saves were the ones just pulled.
+    let pushes = recording.pushes.borrow();
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    match &pushes[0] {
+        Sync::Done(message) => assert!(!message.contains("revision 2"), "{message}"),
+        other => panic!("expected the release to be a plain no-op push, got {other:?}"),
+    }
+
+    // Device B is not held and still sees revision 1 as current.
+    assert_eq!(
+        rb.status(&b_saves).unwrap(),
+        acnh_core::launch::RelayStatus::Ready
+    );
+    assert!(matches!(rb.pull(&b_saves, None).unwrap(), Sync::Done(_)));
+    let _ = fs::remove_dir_all(root);
+}

@@ -118,6 +118,13 @@ pub struct Played {
 /// `relay.push` (a conflict asks again). A
 /// relay error before the game starts stops the flow (the game does not start); a push error
 /// is returned after the game has quit.
+///
+/// A pull that synced writes this device's "playing here" mark on the relay, and only a push
+/// clears it (save-relay M11). So once the pull has synced, a `Release` guard owns the mark until
+/// the final push has run: a game that fails to start, any error in between, or a panic still
+/// pushes once on the way out (#773). That push cannot upload a save the player never touched:
+/// the saves are the ones just pulled, so save-relay finds nothing to send (Noop) and only clears
+/// the mark. It is best effort; its own failure is logged and the start error is returned.
 pub fn play(
     relay: &dyn Relay,
     game: &dyn Game,
@@ -133,8 +140,12 @@ pub fn play(
         }
         _ => {}
     }
+    let mut release = Release::new(relay, save_dir);
     let exit_code = game.run(env)?;
-    let pushed = sync_step(|resolve| relay.push(save_dir, resolve), choose)?;
+    let pushed = sync_step(|resolve| relay.push(save_dir, resolve), choose);
+    // The final push ran (synced, deferred or failed): it is the release; never push twice.
+    release.disarm();
+    let pushed = pushed?;
     Ok(Played {
         pulled,
         exit_code,
@@ -152,5 +163,54 @@ where
             step(Some(choice))
         }
         other => Ok(other),
+    }
+}
+
+/// Owns this device's "playing here" mark between a pull that synced and the final push: dropped
+/// while still armed (an early return or a panic), it pushes once with no conflict answer, which
+/// clears the mark when the saves are unchanged (save-relay's only public way to clear it; its
+/// `clear_mark` is private at the pinned rev) and touches nothing on a conflict. Best effort: an
+/// error, a conflict or a panic from that push is logged, never returned.
+struct Release<'a> {
+    relay: &'a dyn Relay,
+    save_dir: &'a Path,
+    armed: bool,
+}
+
+impl<'a> Release<'a> {
+    fn new(relay: &'a dyn Relay, save_dir: &'a Path) -> Self {
+        Self {
+            relay,
+            save_dir,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // A panic here while already unwinding would abort the process: catch it.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.relay.push(self.save_dir, None)
+        }));
+        match outcome {
+            Ok(Ok(Sync::Done(_) | Sync::Resolved { .. } | Sync::Off)) => {}
+            Ok(Ok(other)) => log::warn!(
+                "the game did not finish; releasing the island left it as it was: {other:?}"
+            ),
+            Ok(Err(error)) => log::warn!(
+                "the game did not finish; could not release the island on the relay: {error}"
+            ),
+            Err(_) => log::warn!(
+                "the game did not finish; releasing the island on the relay panicked"
+            ),
+        }
     }
 }
