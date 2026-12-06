@@ -1,5 +1,5 @@
-//! The recompiler's jump tables on the made-up modules of `tests/jump_tables.txt` (upstream 9dd6343), the same ones
-//! `tests/jump_tables.py` checks for the Python recompiler. No game data (M14).
+//! The recompiler's jump tables on the made-up modules of `tests/jump_tables.txt` (upstream 9dd6343), the ones
+//! upstream's `tests/jump_tables.py` checked for the Python recompiler (deleted in #781). No game data (M14).
 
 use acnh_recomp::analyse::analyse;
 use acnh_recomp::clobbers;

@@ -1,5 +1,5 @@
 # Made-up modules (no game code) whose jump tables the recompilers must find: prepare/recomp/recomp_test.cpp (C++) and
-# tests/jump_tables.py (Python) read them. Assembled by clang; numbers are hexadecimal, except the repeat counts.
+# crates/recomp/tests/jump_tables.rs (Rust) read them. Assembled by clang; numbers are hexadecimal, except the repeat counts.
 #   symbol <name> <address>      a function's symbol
 #   end <address>                the end of the text, which starts at 1000 (no unwind information: functions end at the
 #                                next entry, or here)
