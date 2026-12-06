@@ -3,6 +3,7 @@
 // preparation cut short (cancelled, a crash, a full disk, a rename refused) leaves nothing that is taken for complete;
 // run again on the same folder, it keeps what is right and does the rest.
 #include "prepare.h"
+#include "nx/env_flag.h"
 
 #include <algorithm>
 #include <atomic>
@@ -416,7 +417,7 @@ private:
     void check() {
         stage(Stage::Check, "inputs");
         skip_recompile_ = o_.skip_recompile;
-        if (const char* e = std::getenv("NX_PREPARE_SKIP_RECOMP"); e && e[0] == '1') skip_recompile_ = true;
+        if (nx::env_flag("NX_PREPARE_SKIP_RECOMP")) skip_recompile_ = true;
         np::ProbeOptions po = o_.probe;
         po.dlc = o_.dlc;
         po.dlc_index = o_.dlc_index;

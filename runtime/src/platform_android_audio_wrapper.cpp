@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include "nx/env_flag.h"
 // Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
@@ -217,7 +218,7 @@ void audio_error(AAudioStream* s, void*, aaudio_result_t error) {
 bool audio_open(AudioDone done, int) {
     g_done = done;
     // NX_MUTE=1 (and headless test runs): no device, the callers pace themselves with a timer (as on Windows and macOS).
-    if (headless() || std::getenv("NX_MUTE")) return false;
+    if (headless() || nx::env_flag("NX_MUTE")) return false;
     {
         std::lock_guard lk(g_reopen_mu);
         g_shutting_down = false;

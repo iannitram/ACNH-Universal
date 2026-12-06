@@ -283,7 +283,7 @@ pub(crate) fn yb_config() -> (bool, u64, u64) {
 
 pub(crate) fn deferred_wakes_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NX_DEFER_WAKES").ok().as_deref() != Some("0"))
+    *ON.get_or_init(|| acnh_envflag::flag_or("NX_DEFER_WAKES", true))
 }
 
 pub(crate) fn trace_addr() -> u64 {

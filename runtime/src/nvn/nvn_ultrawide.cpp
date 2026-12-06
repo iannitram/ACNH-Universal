@@ -1,6 +1,7 @@
 // projection_project (the tool ring steady under DLSS / FSR): Rafacasari/ACNHRecomp d90a9ad (MIT),
 // https://github.com/Rafacasari/ACNHRecomp/commit/d90a9ad96c752501c484aab062e4cd42dc58eb02 (#741).
 #include "nvn_ultrawide.h"
+#include "nx/env_flag.h"
 #include "nvn_aspect.h"
 
 #include <algorithm>
@@ -126,7 +127,7 @@ Scale wanted(uint64_t present) {
     // shader patch uses: capping the targets alone (as uw_resize did) left the shaders that read a target by pixel
     // position at the uncapped scale, and in a window of fewer rows than asked (1080 rows in a 720-row window, or
     // Windows at 125-150% scaling) the 3D picture zoomed into its top left corner.
-    static const bool cap = !(std::getenv("NX_UW_CAP") && std::getenv("NX_UW_CAP")[0] == '0');
+    static const bool cap = nx::env_flag("NX_UW_CAP", true);
     if (const uint32_t rows = g_display_rows.load(std::memory_order_relaxed); cap && rows >= 240)
         s = std::min(s, double(rows) / (native * std::max(1.0, 1.0 / k)));
     // video.antialiasing / NX_AA supersampling: that many times the rows, scaled down again when presented. After the
@@ -227,7 +228,7 @@ bool uw_widen_texture(Texture& t) {
     // Render targets (flags 8), the window textures (display, 1) and the scene colour (flags 0); not packaged assets (4).
     // 2D arrays too (target 4): the island's 960x540x2 target (fmt 0x11) left at 16:9 smeared the right of a wider
     // screen outdoors.
-    static const bool off = std::getenv("NX_SCREEN_SCALE") && std::getenv("NX_SCREEN_SCALE")[0] == '0';
+    static const bool off = !nx::env_flag("NX_SCREEN_SCALE", true);
     if (off || (t.target != 1 && t.target != 4) || (t.flags & 4) || t.width < 16 || t.height < 9) return false;
     // Pitch-linear (a stride) and smaller than the screen: a picture the CPU reads or writes at the game's size.
     // Happy Home Paradise decodes each photo's JPEG into a 960x540 one, and draws a new photo into another it copies
@@ -358,7 +359,7 @@ void uw_resize(Texture& t) {
     // Never more rows than the screen has: in handheld mode the scale that takes the 720-row targets to the asked
     // rows (x1.25 for 900) also took the game's 1080-row output to 1350 rows on a 1080-row phone, and the composite,
     // the frame generation and the present ran at 3000x1350 to be scaled down again. NX_UW_CAP=0: as before.
-    static const bool cap = !(std::getenv("NX_UW_CAP") && std::getenv("NX_UW_CAP")[0] == '0');
+    static const bool cap = nx::env_flag("NX_UW_CAP", true);
     // The scene's targets are capped by the scale itself (wanted()): the shaders that read targets by pixel position
     // scale with it. Only targets taller than the scene (handheld mode's 1080-row window textures over a 720-row scene)
     // are capped here, on their own: the present crops them by their own scale.
@@ -507,7 +508,7 @@ void rewrite(uint64_t object, Camera& c, float k, bool dirty) {
     // Only the world's cameras: the game's are narrow (a 22 degree vertical field, 0.384 rad). The 3D screens of the UI
     // (the map app, the NookPhone: 40 degrees, far plane 10000) keep Vert+, or their sides were cut off.
     // NX_UW_VERT_PLUS=1: Vert+ for all.
-    static const bool vert_plus = std::getenv("NX_UW_VERT_PLUS") && std::getenv("NX_UW_VERT_PLUS")[0] == '1';
+    static const bool vert_plus = nx::env_flag("NX_UW_VERT_PLUS");
     const bool world = f32_of(c.fov_base) < 0.5f;
     const PerspectiveParams pp = compute_perspective(f32_of(c.fov_base), k, vert_plus || !world);
     const uint32_t wide_bits = bits_of(pp.aspect);
@@ -543,7 +544,7 @@ void rewrite(uint64_t object, Camera& c, float k, bool dirty) {
 }
 
 bool camera_off() {
-    static const bool off = std::getenv("NX_UW_CAMERA") && std::getenv("NX_UW_CAMERA")[0] == '0';
+    static const bool off = !nx::env_flag("NX_UW_CAMERA", true);
     return off;
 }
 
@@ -562,7 +563,7 @@ void projection_update(CPU& c) {
         static const uint64_t skip_lr = std::getenv("NX_UW_SKIP_LR") ? std::strtoull(std::getenv("NX_UW_SKIP_LR"), nullptr, 16) : 0;
         const uint64_t lr = c.x[30] - kModuleBase;
         if (lr == 0x376d214 || lr == 0x376d224 || (skip_lr && lr == skip_lr)) it->second.skip = true;
-        static const bool trace = std::getenv("NX_UW_ORTHO_TRACE") != nullptr;
+        static const bool trace = nx::env_flag("NX_UW_ORTHO_TRACE");
         if (trace) {
             auto* p = as<sead::PerspectiveProjection>(object);
             log("uwpersp %llx: near %g far %g fovy %g aspect %g offset %g,%g (from main+%llx)", (unsigned long long)object,
@@ -653,7 +654,7 @@ void rewrite_ortho(uint64_t object, Ortho& o, float k, bool dirty) {
 // Off unless NX_UW_ORTHO=1: widening the 2D projections left ghosts of the 3D scene in the Nook Inc. scenes at 21:9;
 // the UI squeeze (nvn_draw.cpp) lays them out right.
 bool ortho_off() {
-    static const bool off = !(std::getenv("NX_UW_ORTHO") && std::getenv("NX_UW_ORTHO")[0] == '1');
+    static const bool off = !nx::env_flag("NX_UW_ORTHO");
     return off;
 }
 
@@ -666,7 +667,7 @@ void ortho_update(CPU& c) {
     auto it = g_orthos.find(object);
     if (it == g_orthos.end()) {
         it = g_orthos.emplace(object, Ortho{}).first;
-        static const bool trace = std::getenv("NX_UW_ORTHO_TRACE") != nullptr;
+        static const bool trace = nx::env_flag("NX_UW_ORTHO_TRACE");
         if (trace) {
             auto* p = as<sead::OrthoProjection>(object);
             log("uwortho %llx: near %g far %g top %g bottom %g left %g right %g (from main+%llx)",
@@ -817,7 +818,7 @@ void trace_tree(const Pane* p, int depth) {
 
 // main+27d4c0, nn::ui2d::Pane::Calculate(this = x0, DrawInfo&, CalculateContext&, bool), before its first instruction.
 void pane_calculate(CPU& c) {
-    static const bool off = std::getenv("NX_UW_LAYOUT") && std::getenv("NX_UW_LAYOUT")[0] == '0';
+    static const bool off = !nx::env_flag("NX_UW_LAYOUT", true);
     const uint64_t pane = c.x[0];
     const float k = g_wanted_k.load(std::memory_order_relaxed);
     if (off || !pane) return;
@@ -862,13 +863,13 @@ void pane_calculate(CPU& c) {
     // Taller than 16:9 (16:10, 4:3): layouts keep the 16:9 height, in the middle. A root made taller sent what is
     // anchored to its bottom edge out of place (the dialogue's "next" arrow under its box at 16:10), while the box,
     // placed from the middle, stayed. Backgrounds still cover the whole target (below). NX_UW_TALL_EDGES=1: taller.
-    static const bool tall_edges = std::getenv("NX_UW_TALL_EDGES") && std::getenv("NX_UW_TALL_EDGES")[0] == '1';
+    static const bool tall_edges = nx::env_flag("NX_UW_TALL_EDGES");
     const SafeEdgeLayout se = compute_safe_edge_layout(1920.0f, 1080.0f, k, tall_edges);
     const float kx = se.root_scale_x, ky = se.root_scale_y;
     if (root) {
         // The size the game gave it (followed), widened to the target when it is a screen layout.
         follow(p, p->size, fix.set, fix.base, nullptr);
-        static const bool trace_roots = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+        static const bool trace_roots = nx::env_flag("NX_UW_LAYOUT_TRACE");
         static std::set<uint64_t> seen_roots;
         if (trace_roots && seen_roots.insert(pane).second) {
             char name[25] = {};
@@ -879,7 +880,7 @@ void pane_calculate(CPU& c) {
         if (!is_screen_root(p, fix.base[0], fix.base[1])) return void(g_panes.erase(pane));
         const float want[2] = {kx, ky};
         follow(p, p->size, fix.set, fix.base, want);
-        static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;  // each screen layout's tree, once
+        static const bool trace = nx::env_flag("NX_UW_LAYOUT_TRACE");  // each screen layout's tree, once
         static std::map<uint64_t, int> traced;
         if (trace && ++traced[pane] == 60) trace_tree(p, 0);
         return;
@@ -920,7 +921,7 @@ void pane_calculate(CPU& c) {
             return;
         }
         follow(p, p->translate, fix.tset, fix.tbase, shift, true);
-        static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+        static const bool trace = nx::env_flag("NX_UW_LAYOUT_TRACE");
         static std::set<uint64_t> traced;
         if (trace && traced.insert(pane).second) {
             char name[25] = {};
@@ -974,7 +975,7 @@ void pane_calculate(CPU& c) {
             side = full = true;
             side_f = 1.0f + half * (kx - 1.0f) / (2.0f * hw0);
         }
-        static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+        static const bool trace = nx::env_flag("NX_UW_LAYOUT_TRACE");
         static std::set<uint64_t> traced;
         if (trace && !full && w >= 1000.0f && traced.insert(pane).second) {
             char name[25] = {};
@@ -1017,7 +1018,7 @@ void pane_calculate(CPU& c) {
     follow(p, p->scale, fix.set, fix.base, want);
     follow(p, p->translate, fix.tset, fix.tbase, shift, true);
     fix.applied[0] = side ? 1.0f : want[0], fix.applied[1] = side ? 1.0f : want[1];  // side bands: `cur` above
-    static const bool trace = std::getenv("NX_UW_LAYOUT_TRACE") != nullptr;
+    static const bool trace = nx::env_flag("NX_UW_LAYOUT_TRACE");
     static std::set<uint64_t> traced;
     if (trace && traced.insert(pane).second) {
         char name[25] = {};

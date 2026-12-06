@@ -7,6 +7,7 @@
 //   GetCompare(s, &mode, &func)      GetBorderColor(s, float[4])  GetMaxAnisotropy(s) -> float
 //   GetReductionFilter(s) -> enum
 #include <cstdlib>
+#include "nx/env_flag.h"
 #include <cstring>
 
 #include "nvn.h"
@@ -39,7 +40,7 @@ SamplerInfo decode_builder(CPU& c, uint64_t b) {
 }
 
 void log_sampler(const SamplerInfo& s) {
-    static const bool on = std::getenv("NX_NVN_STATES") != nullptr;
+    static const bool on = nx::env_flag("NX_NVN_STATES");
     if (on)
         log("nvn state sampler: filter %u/%u wrap %u %u %u lod %g..%g bias %g compare %u/%u aniso %g reduction %u",
             s.min_filter, s.mag_filter, s.wrap[0], s.wrap[1], s.wrap[2], double(s.lod_min), double(s.lod_max),

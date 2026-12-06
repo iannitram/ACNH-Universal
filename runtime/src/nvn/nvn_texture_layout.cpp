@@ -10,6 +10,7 @@
 // 64-byte aligned in width and block-aligned in height. Pre-tiled data (BNTX) is laid out the same way, so the
 // sizes must not come out smaller than the real driver's.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstdlib>
 
 #include "nvn.h"
@@ -113,7 +114,7 @@ Layout compute(CPU& c, uint64_t builder) {
 }
 
 void GetStorageSize(CPU& c) {  // size_t (const NVNtextureBuilder*)
-    static const bool trace = std::getenv("NX_TRACE_TEXTURE_SIZES") != nullptr;
+    static const bool trace = nx::env_flag("NX_TRACE_TEXTURE_SIZES");
     uint64_t b = c.x[0];
     c.x[0] = compute(c, b).size;
     if (trace && c.x[0] >= 0x100000) {

@@ -4,6 +4,7 @@
 // the player for hidden behind the scenery (a flat silhouette, issue #50). What Ryujinx does without the extension is
 // done here instead: before each return of the vertex entry point, gl_Position.z = (z + w) / 2.
 #include <cstdlib>
+#include "nx/env_flag.h"
 #include <map>
 
 #include "nvn_pipeline.h"
@@ -121,7 +122,7 @@ bool patch_clip_z(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
 bool depth_remap() {
     static const bool on = [] {
         const char* e = std::getenv("NX_CLIP_Z_PATCH");
-        if (e) return e[0] == '1';
+        if (e) return nx::env_flag_value(e);
         const bool remap = !vk_depth_clip_control();
         if (remap) log("nvn/vk: no depth clip control: vertex shaders map clip z to 0..w");
         return remap;

@@ -6,6 +6,7 @@
 // readers of a range bind that copy; ranges that meet are merged into a new copy on the GPU (vkCmdCopyBuffer, so in
 // command order); each range is written back once. NX_COMPUTE_SEPARATE=1: the previous behaviour.
 #include <atomic>
+#include "nx/env_flag.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -117,7 +118,7 @@ It containing(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t align, 
 }  // namespace
 
 bool written_separate() {
-    static const bool on = std::getenv("NX_COMPUTE_SEPARATE") != nullptr;
+    static const bool on = nx::env_flag("NX_COMPUTE_SEPARATE");
     return on;
 }
 
@@ -269,7 +270,7 @@ bool draw_inputs(VkCommandBuffer cb, const ShaderInfo* vs, bool indexed, const C
 }
 
 void check_vertex_ranges(const ShaderInfo* vs, const ShaderInfo* fs, bool indexed, const Cmd& c, const DrawInputs& in) {
-    static const bool on = std::getenv("NX_CHECK_VERTS") != nullptr;
+    static const bool on = nx::env_flag("NX_CHECK_VERTS");
     static uint64_t found = 0;
     if (!on || !vs) return;
     // The vertices and instances the draw fetches.
@@ -352,8 +353,8 @@ namespace nx::nvn {
 // exploded into beams and a band of stretched triangles at the horizon, for the rest of the run (DEBUG.md #56). Only
 // the words the GPU changed go back. NX_WRITE_BACK_WHOLE=1: the old whole-range copy.
 void apply_write_back(const WriteBack& w) {
-    static const bool whole = std::getenv("NX_WRITE_BACK_WHOLE") != nullptr;
-    static const bool trace_3d = std::getenv("NX_TRACE_3D") != nullptr;
+    static const bool whole = nx::env_flag("NX_WRITE_BACK_WHOLE");
+    static const bool trace_3d = nx::env_flag("NX_TRACE_3D");
     if (trace_3d)
         for (uint64_t m : replay::trace_3d_memories()) {
             const uint64_t to = reinterpret_cast<uint64_t>(w.to);

@@ -9,6 +9,7 @@
 //
 // Not in the parallel replay's workers (NX_PARALLEL_REPLAY).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -85,8 +86,7 @@ bool init() {
 
 bool gpu_checkpoints_on() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_GPU_CHECKPOINTS");
-        return e && std::atoi(e) != 0;
+        return nx::env_flag("NX_GPU_CHECKPOINTS");
     }();
     return on;
 }

@@ -12,6 +12,7 @@
 //   DrawArraysInstanced(cmd, mode, first, count, baseInstance, instances)
 // Shader stages are numbered 0 vertex, 1 fragment (the pairs the game binds), 5 compute.
 #include <atomic>
+#include "nx/env_flag.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -30,7 +31,7 @@ namespace {
 // NX_NVN_STATES=1: log each distinct decoded state once (to check the NVN enum values against what the game uses).
 template <typename T>
 void log_state(const char* what, const T& s) {
-    static const bool on = std::getenv("NX_NVN_STATES") != nullptr;
+    static const bool on = nx::env_flag("NX_NVN_STATES");
     if (!on) return;
     static std::mutex lock;
     static std::set<std::string> seen;
@@ -55,7 +56,7 @@ void BindProgram(CPU& c) {
     cmd.a[0] = c.x[1];
     cmd.mask = uint32_t(c.x[2]);
     record(c.x[0], cmd);
-    static const bool trace = std::getenv("NX_TRACE_PROGRAMS") != nullptr;  // binds of skinned programs (input 6)
+    static const bool trace = nx::env_flag("NX_TRACE_PROGRAMS");  // binds of skinned programs (input 6)
     static int logged = 0;
     if (const auto* sh = trace && logged < 40 ? program_shaders(c.x[1]) : nullptr)
         for (const ShaderInfo* s : *sh)
