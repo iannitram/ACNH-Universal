@@ -108,6 +108,45 @@ fn mods_source_root(dirs: &AppDirs) -> Option<PathBuf> {
         .then_some(packaged)
 }
 
+/// The launcher's assets a Steam shortcut needs, by target: the picture its artwork is made
+/// from, and on Windows the icon too.
+fn launcher_assets(target: Os) -> &'static [&'static str] {
+    if target == Os::Windows {
+        &[crate::steam::LAUNCHER_PICTURE, "acnhrecomp.ico"]
+    } else {
+        &[crate::steam::LAUNCHER_PICTURE]
+    }
+}
+
+/// Copies the launcher's assets (`launcher_assets`) from `assets` (`steam::assets_dir`) into
+/// the install folder beside the player, so a build a hub publishes carries them and a device
+/// that pulls it can add the Steam shortcut with its artwork (#668; `steam::launcher_picture`
+/// finds the copy). A copy already there is kept when the launcher has none; one missing from
+/// both is a warning, not a failure.
+pub fn install_launcher_assets(assets: &Path, install: &Path, target: Os) -> Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    fs::create_dir_all(install)?;
+    for name in launcher_assets(target) {
+        let from = assets.join(name);
+        let to = install.join(name);
+        if from.is_file() {
+            // The launcher may run from the install folder itself: never copy a file onto itself.
+            let same = fs::canonicalize(&to)
+                .is_ok_and(|to| fs::canonicalize(&from).is_ok_and(|from| from == to));
+            if !same {
+                fs::copy(&from, &to)?;
+            }
+        } else if !to.is_file() {
+            warnings.push(format!(
+                "the launcher's {name} is not in {}: a device that pulls this build cannot add \
+                 the Steam shortcut's artwork",
+                assets.display()
+            ));
+        }
+    }
+    Ok(warnings)
+}
+
 /// What follows a prepare that made `out` for `target`: the bare player becomes a
 /// self-contained one in the install folder, and on this device's own Linux or Windows the
 /// contained folder is packed. The Apple targets have nothing to assemble here (their
@@ -127,6 +166,8 @@ pub fn finish_local_build(
     let mut warnings = Vec::new();
     if target == Os::current() && matches!(target, Os::Linux | Os::Windows) {
         warnings = install_bundled_mods(dirs, out, &dirs.install())?;
+        let assets = crate::steam::assets_dir()?;
+        warnings.extend(install_launcher_assets(&assets, &dirs.install(), target)?);
         let local_data = dirs.data.parent().unwrap_or(&dirs.data);
         let app_dir = app_out_dir_for(target, launcher, local_data, home);
         pack_folder(&std::env::current_exe()?, &dirs.install(), out, &app_dir)?;
@@ -168,6 +209,48 @@ mod tests {
             from_importer: false,
             version: Version::V3_0_2,
         }
+    }
+
+    #[test]
+    fn the_launcher_assets_go_beside_the_player_by_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let assets = temp.path().join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("acnhrecomp.png"), b"picture").unwrap();
+        std::fs::write(assets.join("acnhrecomp.ico"), b"icon").unwrap();
+        for (target, ico) in [(Os::Linux, false), (Os::Windows, true)] {
+            let install = temp.path().join(target.key());
+            assert!(install_launcher_assets(&assets, &install, target)
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                fs::read(install.join("acnhrecomp.png")).unwrap(),
+                b"picture"
+            );
+            assert_eq!(install.join("acnhrecomp.ico").is_file(), ico);
+        }
+        // The launcher runs from the install folder: its own files stay as they are.
+        let linux = temp.path().join("linux");
+        assert!(install_launcher_assets(&linux, &linux, Os::Linux)
+            .unwrap()
+            .is_empty());
+        assert_eq!(fs::read(linux.join("acnhrecomp.png")).unwrap(), b"picture");
+    }
+
+    #[test]
+    fn missing_launcher_assets_keep_the_installed_copy_or_warn() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty = temp.path().join("empty");
+        let install = temp.path().join("install");
+        std::fs::create_dir_all(&install).unwrap();
+        let warnings = install_launcher_assets(&empty, &install, Os::Linux).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("acnhrecomp.png"));
+        std::fs::write(install.join("acnhrecomp.png"), b"pulled").unwrap();
+        assert!(install_launcher_assets(&empty, &install, Os::Linux)
+            .unwrap()
+            .is_empty());
+        assert_eq!(fs::read(install.join("acnhrecomp.png")).unwrap(), b"pulled");
     }
 
     #[test]

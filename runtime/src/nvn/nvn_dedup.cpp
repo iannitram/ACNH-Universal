@@ -10,6 +10,7 @@
 // persistent host-visible VkBuffer without re-copying, and retired entries with partial edits patch only dirty 256-byte
 // chunks. NX_PERSISTENT_DEDUP=0 disables the cross-submit cache.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -59,8 +60,7 @@ Front& front_of(const uint8_t* p) { return (*g_front)[(uintptr_t(p) >> 4 ^ uintp
 
 bool persistent_enabled() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_PERSISTENT_DEDUP");
-        return !(e && e[0] == '0');
+        return nx::env_flag("NX_PERSISTENT_DEDUP", true);
     }();
     return on && !draw_slow(kSlowUploads) && vk_device() != VK_NULL_HANDLE && vk_physical() != VK_NULL_HANDLE;
 }
@@ -258,7 +258,7 @@ Upload dedup_upload(const uint8_t* p, uint64_t size, uint64_t padded, uint64_t a
         std::memset(u.ptr, 0, padded);
         return u;
     }
-    static const bool off = std::getenv("NX_NO_DEDUP") != nullptr;  // bisecting: a fresh copy every time
+    static const bool off = nx::env_flag("NX_NO_DEDUP");  // bisecting: a fresh copy every time
     Front& f = front_of(p);
     const Entry* e = nullptr;
     if (!off && f.generation == (*g_generation) && f.p == p) {

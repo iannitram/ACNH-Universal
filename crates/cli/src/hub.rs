@@ -136,10 +136,21 @@ fn hub_publish(options: &HubOptions) -> Result<i32> {
         Some(install) => install.clone(),
         None => app_dirs()?.install(),
     };
+    let target = target(options)?;
+    // SpeedFix as the build was made with it: `mods.speedfix` in the data root's config.ini.
+    let config = match std::fs::read_to_string(app_dirs()?.data_root().join("config.ini")) {
+        Ok(text) => acnh_core::config::Config::parse(&text)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let speedfix = acnh_core::prepare::FanMods::for_target(&config, target).speedfix;
+    if let Some(warning) = hub::check_bundled_mods(&install, target, speedfix)? {
+        eprintln!("Warning: {warning}");
+    }
     let published = hub::publish_build(
         builds,
         &install,
-        target(options)?,
+        target,
         required(&options.version, "--version")?,
         options.commit.as_deref().unwrap_or("local"),
     )?;

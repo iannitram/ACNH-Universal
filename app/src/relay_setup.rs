@@ -350,11 +350,13 @@ mod system {
                     "Another program is using the sign-in port. Close it and try again.".to_owned()
                 })?)
             };
-            let prompt = acnh_core::relay::start_sign_in(
+            // The flow follows the Game Mode just decided, not a second read of the environment.
+            let prompt = acnh_core::relay::start_sign_in_with_mode(
                 relay_service(service),
                 &self.dirs,
                 &*creds,
                 transport,
+                game_mode,
             )
             .map_err(|error| plain_error(&error))?;
             // Keep the listener only if nobody backed out: check under the lock, so a Cancel
@@ -500,7 +502,7 @@ impl RecheckWhenClosed {
     }
 }
 
-/// The save sync rows of Settings with the work they start: Sign in again opens the setup
+/// The save sync rows of Settings with the work they start: Change account opens the setup
 /// pages, Turn off save sync forgets the account (on a thread of its own, since the credential
 /// store may be slow).
 pub struct RelaySettings {
@@ -625,7 +627,8 @@ impl RelaySettings {
                 Ok(()) => {
                     self.vm.account = None;
                     self.changed = true;
-                    self.vm.message = "Save sync is off. This device plays without syncing.".into();
+                    // The status line says save sync is off; no second line repeats it.
+                    self.vm.message.clear();
                 }
                 Err(reason) => self.vm.message = reason,
             }

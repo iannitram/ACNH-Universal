@@ -7,6 +7,7 @@
 // patch_int_inputs() rewrites a module so the chosen locations are declared as ivec4/uvec4 and every load is bitcast
 // back to the float the rest of the code expects: the Maxwell semantics exactly.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstring>
 #include <map>
 #include <set>
@@ -613,23 +614,19 @@ std::vector<uint32_t> patched_spirv(const ShaderInfo* s, const uint8_t* kinds, u
     }
     if (clamp_uniform_indices(code, next, nullptr)) code.swap(next);
     static const bool zero_outputs = [] {  // NX_ZERO_VS_OUTPUTS=0 turns it off
-        const char* e = std::getenv("NX_ZERO_VS_OUTPUTS");
-        return !(e && e[0] == '0');
+        return nx::env_flag("NX_ZERO_VS_OUTPUTS", true);
     }();
     if (zero_outputs && s->stage == ShaderStage::Vertex && zero_vertex_outputs(code, next)) code.swap(next);
     static const bool invariant = [] {
-        const char* e = std::getenv("NX_INVARIANT");  // off by default: it did not change the Intel silhouettes
-        return e && std::atoi(e) != 0;
+        return nx::env_flag("NX_INVARIANT");  // off by default: it did not change the Intel silhouettes
     }();
     if (invariant && s->stage == ShaderStage::Vertex && make_position_invariant(code, next)) code.swap(next);
     static const bool no_contraction = [] {
-        const char* e = std::getenv("NX_NO_CONTRACTION");
-        return e && std::atoi(e) != 0;
+        return nx::env_flag("NX_NO_CONTRACTION");
     }();
     if (no_contraction && s->stage == ShaderStage::Vertex && add_no_contraction(code, next)) code.swap(next);
     static const bool fc = [] {
-        const char* e = std::getenv("NX_FLOAT_CONTROLS");
-        return e && std::atoi(e) != 0;
+        return nx::env_flag("NX_FLOAT_CONTROLS");
     }();
     if (fc && s->stage != ShaderStage::Compute && preserve_inf_nan(code, next)) code.swap(next);
     return code;

@@ -132,31 +132,30 @@ pub unsafe extern "C" fn acnh_platform_set_host(h: *const AcnhPlatformHost) {
 
 // ---- Environment, Paths, and Window State ------------------------------------------------------
 
-/// Returns `true` when `NX_HEADLESS` is set in the environment.
+/// Returns `true` when `NX_HEADLESS` is on: set to anything but an off value (`0`, `false`, `off`,
+/// `no` or empty; `acnh_envflag`). `NX_HEADLESS=0` opens a window (#752).
 #[no_mangle]
 pub extern "C" fn acnh_platform_headless() -> bool {
-    std::env::var_os("NX_HEADLESS").is_some()
+    acnh_envflag::flag("NX_HEADLESS")
 }
 
 /// Returns `true` when live test files in the data folder should be polled.
 #[no_mangle]
 pub extern "C" fn acnh_platform_live_files(is_android: bool) -> bool {
-    if let Ok(v) = std::env::var("NX_LIVE") {
-        return v.starts_with('1');
+    if let Some(on) = acnh_envflag::get("NX_LIVE") {
+        return on;
     }
     if is_android {
-        std::env::var_os("NX_LIVE_FRAME").is_some()
+        acnh_envflag::flag("NX_LIVE_FRAME")
     } else {
         true
     }
 }
 
-/// Returns `true` when `NX_DEBUG_FILES=1`.
+/// Returns `true` when `NX_DEBUG_FILES` is on (`NX_DEBUG_FILES=1`).
 #[no_mangle]
 pub extern "C" fn acnh_platform_debug_files() -> bool {
-    std::env::var("NX_DEBUG_FILES")
-        .map(|v| v.starts_with('1'))
-        .unwrap_or(false)
+    acnh_envflag::flag("NX_DEBUG_FILES")
 }
 
 /// Look up `NX_<UPPER_KEY>` in the environment, writing to `out` and returning full length.

@@ -17,6 +17,7 @@
 //
 // Unlinking zeroes those records, rehashes and re-encrypts with the same header.
 #include "save_unlink.h"
+#include "nx/env_flag.h"
 
 #include <algorithm>
 #include <array>
@@ -336,8 +337,7 @@ bool request_restart() {
 }
 
 void run_if_requested() {
-    const char* e = std::getenv("NX_UNLINK_SAVE");
-    if (!e || std::strcmp(e, "1") != 0) return;
+    if (!nx::env_flag("NX_UNLINK_SAVE")) return;
 #if defined(_WIN32)
     SetEnvironmentVariableW(L"NX_UNLINK_SAVE", nullptr);
     _putenv_s("NX_UNLINK_SAVE", "");

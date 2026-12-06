@@ -14,7 +14,7 @@ use crate::play::{Player, Runner, Session};
 use crate::relay_setup::{PageView, RecheckWhenClosed, RelaySettings};
 use crate::ui::{from_slint, to_slint};
 use crate::vm::fleet::FleetVm;
-use crate::vm::saves::SavesVm;
+use crate::vm::saves::{SavesStep, SavesVm, PAGE_ROWS};
 use crate::vm::settings::{move_in, settings_rows, RelayRows, SettingsFocus, SettingsVm};
 use crate::vm::{AboutVm, ContinuePageVm, Nav};
 use crate::{CreditEntry, FixEntry, FleetEntry, MainWindow, SettingsControl};
@@ -98,9 +98,6 @@ fn render(window: &Weak<MainWindow>, session: &Session, dirs: &AppDirs) {
         window.set_saves_relay(view.saves_relay.as_str().into());
         window.set_saves_sync_enabled(view.sync_now);
         if view.saves_open {
-            if !window.get_view().saves_open {
-                window.set_saves_offset(0);
-            }
             let saves = SavesVm::new(dirs.data_root());
             window.set_saves_island(saves.island_card().text.into());
             let (backups, message) = match saves.backups() {
@@ -108,16 +105,16 @@ fn render(window: &Weak<MainWindow>, session: &Session, dirs: &AppDirs) {
                 Ok(backups) => (backups, ""),
                 Err(_) => (Vec::new(), "Could not read backups."),
             };
-            let offset =
-                (window.get_saves_offset().max(0) as usize).min(backups.len().saturating_sub(3));
-            window.set_saves_offset(offset as i32);
+            let mut cursor = session.saves().clone();
+            cursor.clamp(backups.len());
+            let offset = cursor.offset;
             window.set_saves_has_previous(offset > 0);
-            window.set_saves_has_next(offset + 3 < backups.len());
-            window.set_saves_position(if backups.len() > 3 {
+            window.set_saves_has_next(offset + PAGE_ROWS < backups.len());
+            window.set_saves_position(if backups.len() > PAGE_ROWS {
                 format!(
                     "Showing {}–{} of {}",
                     offset + 1,
-                    (offset + 3).min(backups.len()),
+                    (offset + PAGE_ROWS).min(backups.len()),
                     backups.len()
                 )
                 .into()
@@ -127,11 +124,13 @@ fn render(window: &Weak<MainWindow>, session: &Session, dirs: &AppDirs) {
             let rows: Vec<SharedString> = backups
                 .into_iter()
                 .skip(offset)
-                .take(3)
-                .map(Into::into)
+                .take(PAGE_ROWS)
+                .map(|name| crate::vm::saves::when(&name).into())
                 .collect();
             window.set_saves_backups(slint::ModelRc::new(slint::VecModel::from(rows)));
             window.set_saves_message(message.into());
+            window.set_saves_selected(cursor.shown_row().map_or(-1, |row| row as i32));
+            window.set_saves_note(cursor.note().into());
         }
         if view.fleet_open {
             if !window.get_view().fleet_open {
@@ -202,31 +201,45 @@ fn move_settings_focus(focus: SettingsControl, nav: Nav, relay: RelayRows) -> Se
     to_control(move_in(&settings_rows(relay), to_focus(focus), nav))
 }
 
+/// Do what a press or click on the Saves page asked for.
+fn saves_step(session: &mut Session, saves: &SavesVm, step: SavesStep) {
+    match step {
+        SavesStep::Stay => {}
+        SavesStep::Close => {
+            session.nav(Nav::Back);
+        }
+        // Accept on the buttons presses the highlighted one: Sync now when it can run,
+        // otherwise Back.
+        SavesStep::Buttons => {
+            let sync = session.vm().view().sync_now;
+            session.nav(if sync { Nav::Accept } else { Nav::Back });
+        }
+        SavesStep::Restore(name) => {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|since| since.as_secs())
+                .unwrap_or(0);
+            session.restore(saves, &name, now);
+        }
+    }
+}
+
 fn navigate(
     window: &Weak<MainWindow>,
     session: &mut Session,
     relay: &mut RelaySettings,
     hub: &mut HubController,
+    dirs: &AppDirs,
     nav: Nav,
 ) {
-    if let Some(window) = window.upgrade().filter(|_| session.vm().saves_open()) {
-        // Accept presses the highlighted button: Sync now when it can run, otherwise Back.
-        if nav == Nav::Accept {
-            let sync = session.vm().view().sync_now;
-            session.nav(if sync { Nav::Accept } else { Nav::Back });
+    if session.vm().saves_open() {
+        if session.vm().busy() {
             return;
         }
-        let offset = window.get_saves_offset().max(0) as usize;
-        let rows = if window.get_saves_has_next() {
-            offset + 4
-        } else {
-            offset + 3
-        };
-        let (offset, close) = crate::vm::saves::navigate(offset, rows, nav);
-        window.set_saves_offset(offset as i32);
-        if close {
-            session.nav(Nav::Back);
-        }
+        let saves = SavesVm::new(dirs.data_root());
+        let backups = saves.backups().unwrap_or_default();
+        let step = session.saves_mut().nav(&backups, nav);
+        saves_step(session, &saves, step);
         return;
     }
     if let Some(window) = window.upgrade().filter(|_| session.vm().fleet_open()) {
@@ -542,10 +555,31 @@ pub fn run(config: ShellConfig, mut extra_nav: ExtraNav) -> Result<(), Box<dyn s
         let session = Rc::clone(&session);
         let dirs = dirs.clone();
         move |delta| {
-            if let Some(window) = weak.upgrade() {
-                window.set_saves_offset(window.get_saves_offset().saturating_add(delta).max(0));
-                render(&weak, &session.borrow(), &dirs);
+            let mut session = session.borrow_mut();
+            let len = SavesVm::new(dirs.data_root())
+                .backups()
+                .map_or(0, |backups| backups.len());
+            session.saves_mut().scroll(len, delta as isize);
+            render(&weak, &session, &dirs);
+        }
+    });
+
+    window.on_saves_row_clicked({
+        let weak = window.as_weak();
+        let session = Rc::clone(&session);
+        let dirs = dirs.clone();
+        move |shown| {
+            let mut session = session.borrow_mut();
+            if session.vm().busy() {
+                return;
             }
+            let saves = SavesVm::new(dirs.data_root());
+            let backups = saves.backups().unwrap_or_default();
+            let step = session
+                .saves_mut()
+                .click_row(&backups, shown.max(0) as usize);
+            saves_step(&mut session, &saves, step);
+            render(&weak, &session, &dirs);
         }
     });
 
@@ -663,7 +697,14 @@ pub fn run(config: ShellConfig, mut extra_nav: ExtraNav) -> Result<(), Box<dyn s
             }
             let mut session = session.borrow_mut();
             let mut relay = relay.borrow_mut();
-            navigate(&weak, &mut session, &mut relay, &mut hub.borrow_mut(), nav);
+            navigate(
+                &weak,
+                &mut session,
+                &mut relay,
+                &mut hub.borrow_mut(),
+                &dirs,
+                nav,
+            );
             if let Some(window) = weak.upgrade() {
                 show_relay_settings(&window, &relay);
             }
@@ -719,7 +760,14 @@ pub fn run(config: ShellConfig, mut extra_nav: ExtraNav) -> Result<(), Box<dyn s
         let mut relay = relay.borrow_mut();
         if !first_open {
             for nav in &navs {
-                navigate(&weak, &mut session, &mut relay, &mut hub.borrow_mut(), *nav);
+                navigate(
+                    &weak,
+                    &mut session,
+                    &mut relay,
+                    &mut hub.borrow_mut(),
+                    &dirs,
+                    *nav,
+                );
             }
         }
         let settings_open = session.vm().settings_open();

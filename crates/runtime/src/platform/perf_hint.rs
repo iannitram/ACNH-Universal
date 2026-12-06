@@ -320,9 +320,7 @@ pub extern "C" fn acnh_platform_perf_hint_frame(ns: i64) {
 
 #[no_mangle]
 pub extern "C" fn acnh_platform_gpu_turbo() {
-    let turbo = std::env::var("NX_GPU_TURBO")
-        .map(|v| v.starts_with('1'))
-        .unwrap_or(false);
+    let turbo = acnh_envflag::flag("NX_GPU_TURBO");
     if let Some(f) = host().kgsl_set_pwrctrl {
         f(!turbo);
     }

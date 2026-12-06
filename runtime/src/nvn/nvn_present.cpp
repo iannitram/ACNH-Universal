@@ -7,6 +7,7 @@
 //   final image has no meaningful alpha.
 // NX_PRESENT_PASS=1 turns it on (FSR and FXAA do too), =0 off (the blit).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -457,7 +458,7 @@ bool fsr_on() {
     static std::atomic<uint64_t> gen{~0ull};
     static std::atomic<bool> v{false};
     return live_setting(gen, v, [] {
-        if (const char* e = config_env_override("NX_FSR")) return e[0] == '1';
+        if (const char* e = config_env_override("NX_FSR")) return nx::env_flag_value(e);
         return config_get("video.upscaler", plat::kDefaultUpscaler) == "fsr";  // phones: on (platform.h)
     });
 }
@@ -754,7 +755,7 @@ bool present_pass_wanted() {
     static const bool on = [] {
         const char* e = std::getenv("NX_PRESENT_PASS");
 #if defined(__ANDROID__)
-        return !e || e[0] != '0';
+        return (!e || nx::env_flag_value(e));
 #else
 #if defined(_WIN32)
         constexpr bool windows = true;
@@ -766,7 +767,7 @@ bool present_pass_wanted() {
         p_vkGetPhysicalDeviceProperties(vk_physical(), &props);
         const bool by_default = windows && props.vendorID == 0x1002;
         // FSR, FXAA and HDR are passes of this one
-        return (e ? e[0] == '1' : by_default) || fsr_on() || fxaa_on() || hdr_requested() != HdrOutput::Off;
+        return (e ? nx::env_flag_value(e) : by_default) || fsr_on() || fxaa_on() || hdr_requested() != HdrOutput::Off;
 #endif
     }();
     return on;

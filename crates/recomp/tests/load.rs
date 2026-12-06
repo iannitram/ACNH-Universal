@@ -1,3 +1,5 @@
+//! The NSO loader on hand-built images (synthetic, no game code: M14).
+
 use acnh_recomp::load::{
     decompress_lz4_block, load, load_bytes, plt_imports, Error, DT_FINI_ARRAY, DT_FINI_ARRAYSZ,
     DT_INIT_ARRAY, DT_INIT_ARRAYSZ, DT_JMPREL, DT_NULL, DT_PLTRELSZ, DT_RELA, DT_RELASZ, DT_RELR,

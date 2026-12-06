@@ -9,6 +9,7 @@
 //  - the design editor's canvas: the pen follows the mouse and draws while its button is down.
 // docs/ACNH.md ("Touch / mouse") has the overview.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -115,7 +116,7 @@ Hover g_hover;
 uint64_t g_hover_polled = ~0ull;
 
 bool tracing() {
-    static const bool on = std::getenv("NX_TRACE_TOUCH") != nullptr;
+    static const bool on = nx::env_flag("NX_TRACE_TOUCH");
     return on;
 }
 

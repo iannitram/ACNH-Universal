@@ -30,6 +30,7 @@
 // Also the images of destroyed textures (freed once the submits that could use them are retired) are handled here, in
 // every mode.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -151,7 +152,7 @@ struct ReuseKey {
 ReuseKey reuse_key(const Texture& t) {
     uint32_t swizzle = uint32_t(t.swizzle[0]) | uint32_t(t.swizzle[1]) << 8 | uint32_t(t.swizzle[2]) << 16 |
                   uint32_t(t.swizzle[3]) << 24;
-    static const bool key_swizzle = std::getenv("NX_KEY_SWIZZLE") != nullptr;  // as image_of's key (#46)
+    static const bool key_swizzle = nx::env_flag("NX_KEY_SWIZZLE");  // as image_of's key (#46)
     if (!key_swizzle) swizzle = 0;
     return {t.memory, t.format, t.width, t.height, t.depth, t.levels, t.target, t.samples, swizzle, t.shadow};
 }
@@ -188,8 +189,7 @@ uint64_t g_late_waits = 0, g_late_reads = 0, g_late_copies = 0;
 
 bool write_back_late() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_WRITE_BACK_LATE");
-        return !(e && e[0] == '0');
+        return nx::env_flag("NX_WRITE_BACK_LATE", true);
     }();
     return on;
 }
@@ -351,7 +351,7 @@ bool late_copy(VkCommandBuffer cb, const uint8_t* p, uint64_t size, VkBuffer to,
         // particles are moved by a compute shader while the game writes each new drop's birth time beside them, and
         // the whole earlier copy put the first frames' births back over every new one (every drop dead: no rain).
         // NX_LATE_COPY_WHOLE=1: the whole range, as before.
-        static const bool whole = std::getenv("NX_LATE_COPY_WHOLE") != nullptr;
+        static const bool whole = nx::env_flag("NX_LATE_COPY_WHOLE");
         std::vector<VkBufferCopy> runs;
         const uint64_t src0 = uint64_t(r.from - g_ring_ptr), dst0 = to_offset;
         if (whole || !r.before || r.before->size() < r.size || (lo - r.p) % 4 || (hi - lo) % 4) {
@@ -512,8 +512,7 @@ VkCommandBuffer next_part(Slot& s) {
 bool pipelined() {
     static const bool on = [] {
         if (env_int("NX_ASYNC_GPU") > 0) return false;
-        const char* e = std::getenv("NX_PIPELINED");
-        return !e || std::atoi(e) > 0;
+        return nx::env_flag("NX_PIPELINED", true);
     }();
     return on;
 }
@@ -534,7 +533,7 @@ void frame_init(VkCommandPool pool, uint32_t family, VkBuffer ring, uint8_t* rin
     g_max_replays = frames;
     g_slot_count = std::min(kMaxSlots, frames * 2);
     VkDevice d = vk_device();
-    g_slot_pools = std::getenv("NX_CB_RESET") == nullptr;
+    g_slot_pools = !nx::env_flag("NX_CB_RESET");
     g_family = family;
     for (uint32_t k = 0; k < g_slot_count; k++) {
         if (g_slot_pools) {
@@ -594,7 +593,7 @@ VkCommandBuffer frame_begin(bool replay) {
 // ---- pipelined: the split after the last dispatch ----------------------------------------------------------------
 
 size_t frame_plan_split(const std::vector<std::shared_ptr<CmdList>>& lists) {
-    static const bool off = std::getenv("NX_PIPELINED_NO_SPLIT") != nullptr;
+    static const bool off = nx::env_flag("NX_PIPELINED_NO_SPLIT");
     g_plan_dispatches = g_seen_dispatches = 0;
     g_chunking = g_chunk_draws && g_current, g_chunk_from = UINT64_MAX;  // not with the profile (not called then)
     // NX_COMPUTE_SEPARATE's write-backs are not counted by written_bind_count(): such a submit is waited for whole.
@@ -761,7 +760,7 @@ void frame_submit(VkSemaphore wait, VkSemaphore signal, std::vector<WriteBack> w
     if (!s.write_backs.empty()) g_barrier = s.serial;
     // NX_ASYNC_COMPUTE_WAIT=1: submits with compute results are waited for at once, as synchronously (the game then
     // finds them in its memory right after nvnQueueSubmitCommands, without waiting on a sync).
-    static const bool compute_wait = std::getenv("NX_ASYNC_COMPUTE_WAIT") != nullptr;
+    static const bool compute_wait = nx::env_flag("NX_ASYNC_COMPUTE_WAIT");
     if (wait_done || (compute_wait && !s.write_backs.empty())) retire_through(s.serial);
 }
 
@@ -1013,8 +1012,7 @@ std::shared_ptr<GpuImage> reuse_image(const Texture& t) {
     // On by default (NX_IMAGE_REUSE=0 turns it off): the course's player samples AO/ambient targets of a destroyed
     // texture object two frames later (DEBUG.md #39); without the reused image they were black (a dark Mario).
     static const bool off = [] {
-        const char* e = std::getenv("NX_IMAGE_REUSE");
-        return e && e[0] == '0';
+        return !nx::env_flag("NX_IMAGE_REUSE", true);
     }();
     if (!t.memory || off) return nullptr;
     std::lock_guard lk(g_grave_lock);

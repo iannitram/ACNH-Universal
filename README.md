@@ -772,12 +772,15 @@ with VSync on, `vsync_pacing = 0` under `[video]` in `config.ini` and a restart,
 (remove the line afterwards). Attach a problem report of a run without any of them: its log has what was measured
 (`nvn/vk: slow presents`), and add your display's refresh rate.
 
-**Native 60 FPS at the normal game speed.** On a computer this is the default: the package carries the SpeedFix and
-*Settings* > *Video* > *Frame rate* is already 60. From a source checkout, run `tools/setup_60fps.sh` once: it
-builds tmouh's [ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) (CC BY-NC 4.0; its patches of main are
-in `prepare/recomp/acnh/`) from your dump and recompiles `main` with it as a second version of every function it
-changes. Then choose *Frame rate* > *60*. The game's speed follows the frame rate, so it plays slower wherever the
-computer cannot hold 60.
+**Native 60 FPS at the normal game speed.** On a computer this is the default: the package carries the SpeedFix's
+parameter files and *Settings* > *Video* > *Frame rate* is already 60. The SpeedFix's code patch, tmouh's
+[ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) (CC BY-NC 4.0), is not downloaded: Prepare reads it as
+`speedfix_main.pchtxt` (3.0.3) or `speedfix_main_302.pchtxt` (3.0.2) from the game folder, its `exefs/` or the
+source tree's `private/mods_cache/`, in that order, and recompiles `main` with it as a second version of every
+function it changes. Put the file in one of those places on each machine that prepares (the repository's copies in
+`prepare/recomp/acnh/` are the same patch with a licence header; see `prepare/recomp/acnh/SPEEDFIX.md`). Without it,
+Prepare warns and builds without the SpeedFix, and the game runs at 30. The game's speed follows the frame rate, so it
+plays slower wherever the computer cannot hold 60.
 
 **The setup stops with "no game in ...: pass --game".**
 The game folder has not been linked yet: pass `--game <your game folder>` on the first run.
@@ -929,9 +932,9 @@ and [docs/STATUS.md](docs/STATUS.md) (problems found and fixed).
   (`SwapChainPass`, `ToneMapPass`, RenoDRT, user grading) compiled into the HDR shaders (`tools/shaders/hdr`; the
   generated `.inc` files are in the repository, regenerating them needs a RenoDX checkout: `tools/gen_spirv_inc.py`).
 - [ACNH 60 FPS + SpeedFix](https://github.com/tmouh/acnh-60fps) by tmouh (CC BY-NC 4.0): the 60 FPS game-speed
-  rescaling, downloaded by `tools/setup_60fps.sh` (or, with a release, at the first start) and applied on your
-  machine. Its patches of main for 3.0.2 and 3.0.3 are in `prepare/recomp/acnh/`, unchanged, under that license
-  (`prepare/recomp/acnh/SPEEDFIX.md`).
+  rescaling: its parameter files come with the package (`tools/bundle_mods.sh`), and Prepare reads its code patch
+  (`speedfix_main.pchtxt`) from the game folder and applies it on your machine. Its patches of main for 3.0.2 and
+  3.0.3 are in `prepare/recomp/acnh/`, unchanged, under that license (`prepare/recomp/acnh/SPEEDFIX.md`).
 - [NookKit](https://github.com/acnhmodding/nookkit) by acnhmodding: the JSON patch mod format (Message, Bcsv, Pack)
   that Project Dodo applies in memory (`runtime/src/nookkit.cpp`, reimplemented in C++).
 - [zstd](https://github.com/facebook/zstd) (BSD): decompressing and recompressing the game's `.zs` files for NookKit

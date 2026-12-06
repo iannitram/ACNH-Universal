@@ -173,6 +173,7 @@ fn request(name: &str) -> Request {
 }
 
 #[test]
+#[cfg_attr(not(feature = "recomp"), ignore = "needs the recompiler")]
 fn a_fake_build_through_the_prepare_runner_keeps_the_island() {
     let d = scratch("fake-build");
     let save_dir = island(&d);

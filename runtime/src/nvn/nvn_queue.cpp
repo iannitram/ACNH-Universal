@@ -6,6 +6,7 @@
 // values follow the SDK driver (nvnSyncWait sdk+45a960: 0 once the fence has passed; nvnWindowAcquireTexture
 // sdk+45e050: 0 on success).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
@@ -72,7 +73,7 @@ uint64_t g_sub_called = 0, g_sub_done = 0;
 std::atomic<uint64_t> g_sub_blocked{0};
 
 bool sync_loose() {
-    static const bool on = std::getenv("NX_SYNC_LOOSE") != nullptr;
+    static const bool on = nx::env_flag("NX_SYNC_LOOSE");
     return on;
 }
 
@@ -239,7 +240,7 @@ void QueueSubmitCommands(CPU& c) {  // (NVNqueue*, int count, const NVNcommandHa
         else if (++missing <= 5)
             log("nvn: submitted handle %llx is unknown", (unsigned long long)as<uint64_t>(c.x[2])[k]);
     }
-    static const bool trace_lists = std::getenv("NX_NVN_LISTS") != nullptr;
+    static const bool trace_lists = nx::env_flag("NX_NVN_LISTS");
     if (trace_lists && g_presents > 900 && g_presents < 905)
         for (uint32_t k = 0; k < uint32_t(c.x[1]); k++) {
             auto l = command_list(as<uint64_t>(c.x[2])[k]);
@@ -248,7 +249,7 @@ void QueueSubmitCommands(CPU& c) {  // (NVNqueue*, int count, const NVNcommandHa
         }
     if ((submitted & 1023) == 0) log("nvn: %llu handles submitted, %llu unknown", (unsigned long long)submitted, (unsigned long long)missing);
     // NX_DEFERRED_SNAPSHOT=1: read the Deferred arrays here; by default they are read when the submit is replayed.
-    static const bool snap = std::getenv("NX_DEFERRED_SNAPSHOT") != nullptr;
+    static const bool snap = nx::env_flag("NX_DEFERRED_SNAPSHOT");
     auto deferred = snap ? std::make_shared<const DeferredValues>(deferred_snapshot(lists)) : nullptr;
     {
         std::lock_guard lk(g_sub_lock);
@@ -358,9 +359,9 @@ uint32_t governor_max(uint64_t now) {
     static const bool on = [] {
         const char* e = std::getenv("NX_GOVERNOR");
 #if defined(__ANDROID__)
-        return !(e && e[0] == '0');
+        return (!e || nx::env_flag_value(e));
 #else
-        return e && e[0] == '1';
+        return nx::env_flag_value(e);
 #endif
     }();
     if (!on) return 0;
@@ -500,7 +501,7 @@ void frame_time_probe(CPU& c) {
         if (int(c.x[1]) > int(max)) c.x[1] = max;
     }
     // NX_FW_PROBE=1: which words of the framework object count with the frames (study fps-unlock-1710).
-    static const bool fwprobe = std::getenv("NX_FW_PROBE") != nullptr;
+    static const bool fwprobe = nx::env_flag("NX_FW_PROBE");
     if (fwprobe) {
         static uint32_t prev[0xc0] = {};
         static uint32_t changed[0xc0] = {}, sum[0xc0] = {};
@@ -524,7 +525,7 @@ void frame_time_probe(CPU& c) {
                 (unsigned long long)ivsum, fw->step);
     }
     // NX_CPU_LOG=1: process CPU use per 300 frames, total and by thread (Linux /proc), for the low-end study.
-    static const bool cpulog = std::getenv("NX_CPU_LOG") != nullptr;
+    static const bool cpulog = nx::env_flag("NX_CPU_LOG");
     if (cpulog) cpu_log_tick();
     static uint64_t bins[5] = {}, frames = 0;
     double ms = double(fw->frame_ticks) / 19200.0;
@@ -580,7 +581,7 @@ void WindowSetPresentInterval(CPU& c) {
 // twice as fast and what follows is measured at the game's pace; unpaced, loads that follow the clock took thousands
 // of frames and a frame-numbered input script lost its place).
 void pace_present(int interval) {
-    static const bool off = std::getenv("NX_NO_FRAME_LIMIT") != nullptr;
+    static const bool off = nx::env_flag("NX_NO_FRAME_LIMIT");
     static const uint64_t fast_until = std::getenv("NX_FAST_UNTIL") ? std::strtoull(std::getenv("NX_FAST_UNTIL"), nullptr, 10) : 0;
     static uint64_t next = 0;
     if (off || interval <= 0) return;

@@ -438,9 +438,11 @@ fn map_err(err: save_relay::Error) -> Error {
 }
 
 /// A browser sign-in waiting for the app's redirect (desktop and Mac; Game Mode's code flow
-/// waits in the credential store instead).
+/// waits in the credential store instead). It is held in the process, so it names the save-relay
+/// config folder it was started for: only a finish or a `forget` for that folder touches it (#678).
 struct PendingPlatform {
     service: Service,
+    config: std::path::PathBuf,
     sign_in: PlatformSignIn,
     device: String,
     root: String,
@@ -816,13 +818,26 @@ pub fn setup_nextcloud(
 }
 
 /// Start a Google Drive or Dropbox sign-in in the shape the launcher's page can draw: the
-/// browser flow on a desktop, or save-relay's code flow in Game Mode (`oauth::in_game_mode`).
-/// Nothing is set up until `finish_sign_in` succeeds.
+/// browser flow on a desktop, or save-relay's code flow in Game Mode (`oauth::in_game_mode`,
+/// read from this process's environment). Nothing is set up until `finish_sign_in` succeeds.
 pub fn start_sign_in(
     service: Service,
     dirs: &AppDirs,
     creds: &dyn CredentialStore,
     transport: Arc<dyn Transport>,
+) -> Result<SignInPrompt> {
+    let game_mode = oauth::in_game_mode(&|name| std::env::var(name).ok());
+    start_sign_in_with_mode(service, dirs, creds, transport, game_mode)
+}
+
+/// `start_sign_in` with Game Mode decided by the caller, so a caller that already looked (the
+/// CLI, through its injected environment) starts the flow it then finishes.
+pub fn start_sign_in_with_mode(
+    service: Service,
+    dirs: &AppDirs,
+    creds: &dyn CredentialStore,
+    transport: Arc<dyn Transport>,
+    game_mode: bool,
 ) -> Result<SignInPrompt> {
     if !service.uses_oauth() {
         return Err(Error::Saves(
@@ -835,7 +850,7 @@ pub fn start_sign_in(
     let store = LocalStore::new(dirs.clone());
     let now = save_relay::stamp::now();
 
-    if oauth::in_game_mode(&|name| std::env::var(name).ok()) {
+    if game_mode {
         return start_code_sign_in(service, creds, transport);
     }
 
@@ -856,6 +871,7 @@ pub fn start_sign_in(
     };
     *platform_lock()? = Some(PendingPlatform {
         service,
+        config: dirs.config.clone(),
         sign_in,
         device,
         root,
@@ -945,7 +961,7 @@ pub fn finish_sign_in_cancellable(
     let store = LocalStore::new(dirs.clone());
     let clock = save_relay::stamp::now;
 
-    if let Some(pending) = take_platform_sign_in(service)? {
+    if let Some(pending) = take_platform_sign_in(service, dirs)? {
         let client = platform_client(service, &clients);
         if cancelled() {
             return Err(Error::Saves(format!("sign-in failed: {CANCELLED}")));
@@ -1068,7 +1084,12 @@ pub fn forget(dirs: &AppDirs, creds: &dyn CredentialStore) -> Result<()> {
         }
     }
     if let Ok(mut pending) = platform_lock() {
-        *pending = None;
+        if pending
+            .as_ref()
+            .is_some_and(|waiting| waiting.config == dirs.config)
+        {
+            *pending = None;
+        }
     }
     match std::fs::remove_file(dirs.config.join("config.json")) {
         Ok(()) => {}
@@ -1083,11 +1104,11 @@ pub fn forget(dirs: &AppDirs, creds: &dyn CredentialStore) -> Result<()> {
     }
 }
 
-fn take_platform_sign_in(service: Service) -> Result<Option<PendingPlatform>> {
+fn take_platform_sign_in(service: Service, dirs: &AppDirs) -> Result<Option<PendingPlatform>> {
     let mut pending = platform_lock()?;
     if pending
         .as_ref()
-        .is_some_and(|waiting| waiting.service == service)
+        .is_some_and(|waiting| waiting.service == service && waiting.config == dirs.config)
     {
         Ok(pending.take())
     } else {
