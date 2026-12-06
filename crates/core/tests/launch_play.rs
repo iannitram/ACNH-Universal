@@ -378,18 +378,26 @@ fn push_conflict_calls_choose_once_and_pushes_with_answer() {
     );
 }
 
+// #773: a pull that synced wrote this device's "playing here" mark, and only a push clears it.
+// A player that fails to start still pushes once (no conflict answer), so the mark is released,
+// and the start error comes back.
 #[test]
-fn game_error_stops_before_push() {
+fn game_error_releases_the_mark_and_returns_the_start_error() {
     let history = Rc::new(RefCell::new(Vec::new()));
-    let relay = FakeRelay::new(Rc::clone(&history)).with_pull(Ok(Sync::Done("ok".into())));
+    let relay = FakeRelay::new(Rc::clone(&history))
+        .with_pull(Ok(Sync::Done("ok".into())))
+        .with_push(Ok(Sync::Done("Nothing to push.".into())));
     let game = FakeGame::new(
         Rc::clone(&history),
-        Err(Error::Unsupported("binary missing".into())),
+        Err(Error::Io("cannot start acnh: not found".into())),
     );
     let save_dir = Path::new("/saves/island");
 
-    let err = play(&relay, &game, save_dir, &[], &|_| Keep::Server).unwrap_err();
-    assert_eq!(err, Error::Unsupported("binary missing".into()));
+    let err = play(&relay, &game, save_dir, &[], &|_| {
+        panic!("a release never asks the player")
+    })
+    .unwrap_err();
+    assert_eq!(err, Error::Io("cannot start acnh: not found".into()));
 
     assert_eq!(
         *history.borrow(),
@@ -399,6 +407,133 @@ fn game_error_stops_before_push() {
                 resolve: None,
             },
             Action::Run { env: vec![] },
+            Action::Push {
+                dir: PathBuf::from("/saves/island"),
+                resolve: None,
+            },
         ]
     );
+}
+
+#[test]
+fn a_failed_release_does_not_hide_the_start_error() {
+    let history = Rc::new(RefCell::new(Vec::new()));
+    let relay = FakeRelay::new(Rc::clone(&history))
+        .with_pull(Ok(Sync::Done("ok".into())))
+        .with_push(Err(Error::RelayUnreachable));
+    let game = FakeGame::new(
+        Rc::clone(&history),
+        Err(Error::Unsupported("binary missing".into())),
+    );
+
+    let err = play(&relay, &game, Path::new("/saves/island"), &[], &|_| {
+        Keep::Server
+    })
+    .unwrap_err();
+    assert_eq!(err, Error::Unsupported("binary missing".into()));
+    assert_eq!(history.borrow().len(), 3);
+    assert!(matches!(
+        history.borrow()[2],
+        Action::Push { resolve: None, .. }
+    ));
+}
+
+#[test]
+fn a_release_that_meets_a_conflict_touches_nothing_and_never_asks() {
+    let history = Rc::new(RefCell::new(Vec::new()));
+    let relay = FakeRelay::new(Rc::clone(&history))
+        .with_pull(Ok(Sync::Done("ok".into())))
+        .with_push(Ok(Sync::Conflict {
+            server: card("other"),
+            local: card("here"),
+            backup: None,
+        }));
+    let game = FakeGame::new(Rc::clone(&history), Err(Error::Io("spawn".into())));
+
+    let err = play(&relay, &game, Path::new("/s"), &[], &|_| {
+        panic!("a release never asks the player")
+    })
+    .unwrap_err();
+    assert_eq!(err, Error::Io("spawn".into()));
+    let pushes = history
+        .borrow()
+        .iter()
+        .filter(|a| matches!(a, Action::Push { .. }))
+        .count();
+    assert_eq!(pushes, 1);
+}
+
+struct PanickingGame;
+
+impl Game for PanickingGame {
+    fn run(&self, _env: &[(String, String)]) -> Result<i32> {
+        panic!("player crashed the launcher");
+    }
+}
+
+#[test]
+fn a_panic_after_the_pull_still_releases_the_mark() {
+    let history = Rc::new(RefCell::new(Vec::new()));
+    let relay = FakeRelay::new(Rc::clone(&history)).with_pull(Ok(Sync::Done("ok".into())));
+    let save_dir = Path::new("/saves/island");
+
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        play(&relay, &PanickingGame, save_dir, &[], &|_| Keep::Server)
+    }));
+    assert!(caught.is_err());
+    assert_eq!(
+        *history.borrow(),
+        vec![
+            Action::Pull {
+                dir: PathBuf::from("/saves/island"),
+                resolve: None,
+            },
+            Action::Push {
+                dir: PathBuf::from("/saves/island"),
+                resolve: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_pull_that_did_not_sync_has_no_mark_to_release() {
+    for pulled in [
+        Sync::Offline,
+        Sync::Held {
+            device: "other".into(),
+            since: "now".into(),
+        },
+        Sync::Conflict {
+            server: card("other"),
+            local: card("here"),
+            backup: None,
+        },
+    ] {
+        let history = Rc::new(RefCell::new(Vec::new()));
+        let relay = FakeRelay::new(Rc::clone(&history))
+            .with_pull(Ok(pulled.clone()))
+            .with_pull(Ok(pulled));
+        let game = FakeGame::new(Rc::clone(&history), Ok(0));
+        assert!(play(&relay, &game, Path::new("/s"), &[], &|_| Keep::Server).is_err());
+        assert!(history
+            .borrow()
+            .iter()
+            .all(|a| matches!(a, Action::Pull { .. })));
+    }
+}
+
+#[test]
+fn a_clean_play_pushes_once_and_the_guard_adds_nothing() {
+    let history = Rc::new(RefCell::new(Vec::new()));
+    let relay = FakeRelay::new(Rc::clone(&history)).with_push(Err(Error::RelayUnreachable));
+    let game = FakeGame::new(Rc::clone(&history), Ok(0));
+    let err = play(&relay, &game, Path::new("/s"), &[], &|_| Keep::Server).unwrap_err();
+    assert_eq!(err, Error::RelayUnreachable);
+    let pushes = history
+        .borrow()
+        .iter()
+        .filter(|a| matches!(a, Action::Push { .. }))
+        .count();
+    assert_eq!(pushes, 1);
 }
