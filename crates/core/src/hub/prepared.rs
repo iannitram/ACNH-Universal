@@ -1264,53 +1264,21 @@ mod tests {
         let root = temp.path();
         let source = root.join("game_source.txt");
 
-        fs::write(
-            &source,
-            format!(
-                "{}
-ignored
-",
-                game.display()
-            ),
-        )
-        .unwrap();
+        fs::write(&source, format!("{}\nignored\n", game.display())).unwrap();
         assert_eq!(game_source(root), Some(game.clone()));
 
         for relative in ["game", "./game", "../game", "", "   "] {
-            fs::write(
-                &source,
-                format!(
-                    "{relative}
-"
-                ),
-            )
-            .unwrap();
+            fs::write(&source, format!("{relative}\n")).unwrap();
             assert_eq!(game_source(root), None, "{relative:?} should be refused");
         }
 
         // Exactly at the cap is read; one byte over is refused.
         let line = game.display().to_string();
         let pad = MAX_GAME_SOURCE as usize - line.len() - 1;
-        fs::write(
-            &source,
-            format!(
-                "{line}
-{}",
-                "x".repeat(pad)
-            ),
-        )
-        .unwrap();
+        fs::write(&source, format!("{line}\n{}", "x".repeat(pad))).unwrap();
         assert_eq!(fs::metadata(&source).unwrap().len(), MAX_GAME_SOURCE);
         assert_eq!(game_source(root), Some(game.clone()));
-        fs::write(
-            &source,
-            format!(
-                "{line}
-{}",
-                "x".repeat(pad + 1)
-            ),
-        )
-        .unwrap();
+        fs::write(&source, format!("{line}\n{}", "x".repeat(pad + 1))).unwrap();
         assert_eq!(game_source(root), None);
 
         fs::remove_file(&source).unwrap();
@@ -1321,33 +1289,19 @@ ignored
     fn aoc_link_is_refused_when_game_source_is_relative_or_too_big() {
         let temp = tempfile::tempdir().unwrap();
         let game = temp.path().join("game");
-        let root = linked_aoc_root(
-            temp.path(),
-            format!(
-                "{}
-",
-                game.display()
-            )
-            .as_bytes(),
-        );
+        let root = linked_aoc_root(temp.path(), format!("{}\n", game.display()).as_bytes());
         let (manifest, _) = make_manifest(&root, &LINUX).unwrap();
         assert!(manifest.files.iter().any(|f| f.path == "aoc/1000/data"));
 
         // A relative path would resolve against the hub's working directory: refused.
-        fs::write(
-            root.join("game_source.txt"),
-            b"game
-",
-        )
-        .unwrap();
+        fs::write(root.join("game_source.txt"), b"game\n").unwrap();
         let err = make_manifest(&root, &LINUX)
             .err()
             .expect("relative path refused");
         assert!(err.to_string().contains("prepared path is a symlink"));
 
         let big = format!(
-            "{}
-{}",
+            "{}\n{}",
             game.display(),
             " ".repeat(MAX_GAME_SOURCE as usize)
         );
