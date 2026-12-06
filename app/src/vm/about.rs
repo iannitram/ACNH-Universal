@@ -254,11 +254,85 @@ impl AboutVm {
     pub fn slint_notice(&self) -> &str {
         &self.slint_notice
     }
+
+    /// The launcher's version (`CARGO_PKG_VERSION`).
+    pub fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    /// The build id: the first 12 characters of `ACNH_BUILD_ID`, which `build.rs` sets from
+    /// the release's commit, this checkout's `HEAD` or `dev`.
+    pub fn build_id(&self) -> &'static str {
+        first_chars(env!("ACNH_BUILD_ID"), 12)
+    }
+
+    /// The line under About's title: "Version 0.12.0, build 1a2b3c4d5e6f".
+    pub fn version_line(&self) -> String {
+        format!("Version {}, build {}", self.version(), self.build_id())
+    }
+}
+
+/// The first `count` characters of `text` (all of it when it is shorter).
+fn first_chars(text: &str, count: usize) -> &str {
+    text.char_indices()
+        .nth(count)
+        .map_or(text, |(end, _)| &text[..end])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The helper `build.rs` picks `ACNH_BUILD_ID` with (`app/build_id.rs`).
+    mod build_id {
+        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build_id.rs"));
+    }
+
+    #[test]
+    fn test_about_shows_version_and_build_id() {
+        let about = AboutVm::new();
+        assert_eq!(about.version(), env!("CARGO_PKG_VERSION"));
+        let id = about.build_id();
+        assert!(
+            id == "dev"
+                || ((1..=12).contains(&id.len())
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())),
+            "build id {id:?}"
+        );
+        let line = about.version_line();
+        assert_eq!(
+            line,
+            format!("Version {}, build {id}", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(line.contains(about.version()) && line.contains(id));
+        // A release build (`ACNH_SOURCE_COMMIT=0123456789abcdef`) shows `0123456789ab`.
+        if let Some(commit) = option_env!("ACNH_SOURCE_COMMIT").filter(|c| !c.trim().is_empty()) {
+            assert_eq!(id, build_id::pick(Some(commit), None));
+        }
+    }
+
+    #[test]
+    fn test_build_id_prefers_the_release_commit_then_git_then_dev() {
+        use build_id::pick;
+
+        assert_eq!(
+            pick(Some("0123456789abcdef"), Some("fedcba987654")),
+            "0123456789ab"
+        );
+        assert_eq!(pick(Some(" 0123456789ABCDEF\n"), None), "0123456789ab");
+        assert_eq!(pick(Some(""), Some("1a2b3c4d5e6f")), "1a2b3c4d5e6f");
+        assert_eq!(pick(None, Some("1a2b3c")), "1a2b3c");
+        assert_eq!(pick(None, None), "dev");
+        assert_eq!(pick(Some("  "), Some("")), "dev");
+    }
+
+    #[test]
+    fn test_first_chars_keeps_at_most_twelve() {
+        assert_eq!(first_chars("0123456789abcdef", 12), "0123456789ab");
+        assert_eq!(first_chars("dev", 12), "dev");
+    }
 
     #[test]
     fn test_view_model_reads_offered_fixes_and_checks_slint_notice() {
