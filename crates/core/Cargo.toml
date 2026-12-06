@@ -12,6 +12,13 @@ name = "acnh_core"
 path = "src/lib.rs"
 
 [features]
+# The in-process recompiler (`acnh-recomp`, which builds Capstone's C through capstone-sys) for
+# Prepare's recompile stage. On by default for the desktop faces (`app/`, `crates/cli`), where
+# Prepare runs; the Android and iOS runtime builds turn it off, as Prepare never runs on a phone
+# (#721), so the core they link stays C-library-free (SPEC.md M13, #778). Without it,
+# `prepare::recomp_hash` and the recompile stage return an error saying so.
+default = ["recomp"]
+recomp = ["dep:acnh-recomp"]
 # `relay` links iannitram/save-relay's library (src/relay.rs); its issue adds the
 # dependency. The core builds without it, so every module is testable with no network.
 relay = ["dep:save-relay"]
@@ -23,7 +30,7 @@ hub = ["dep:mdns-sd", "dep:spake2", "dep:hmac", "dep:serde", "dep:chacha20poly13
 # Pure-Rust dependencies keep the core portable across desktop and mobile platforms.
 # An issue may add a pure-Rust crate when it needs one (say why in the PR).
 [dependencies]
-acnh-recomp = { path = "../recomp" }
+acnh-recomp = { path = "../recomp", optional = true }
 # SHA-256 for bundles (`bundle::manifest`, `verify`).
 sha2 = "0.10"
 # SHA-1 for `NX_GAME_ABI` (same RustCrypto family as sha2, so one digest trait).

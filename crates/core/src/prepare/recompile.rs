@@ -26,10 +26,35 @@ pub(super) fn build_version() -> String {
 /// invalidates `gen/`: the emitter's own source fingerprint (taken when it was built) and
 /// the values of the `NX_REGCACHE*` switches. `source` is the repo root; nothing under it
 /// is read now that the recompiler is the in-process `acnh_recomp` crate.
+///
+/// A core built without the `recomp` feature (the Android and iOS players', #778) has no
+/// emitter to fingerprint, so this returns `Error::Unsupported` there.
 pub fn recomp_hash(_source: &Path) -> Result<String> {
-    Ok(recomp_hash_with(acnh_recomp::EMITTER_FINGERPRINT, |name| {
+    Ok(recomp_hash_with(emitter_fingerprint()?, |name| {
         std::env::var(name).ok()
     }))
+}
+
+/// The in-process emitter's source fingerprint, taken when `acnh-recomp` was built.
+#[cfg(feature = "recomp")]
+fn emitter_fingerprint() -> Result<&'static str> {
+    Ok(acnh_recomp::EMITTER_FINGERPRINT)
+}
+
+/// Without the `recomp` feature there is no emitter in this build.
+#[cfg(not(feature = "recomp"))]
+fn emitter_fingerprint() -> Result<&'static str> {
+    Err(no_recompiler())
+}
+
+/// What a core without the `recomp` feature says for anything that needs the recompiler.
+#[cfg(not(feature = "recomp"))]
+pub(super) fn no_recompiler() -> Error {
+    Error::Unsupported(
+        "this build has no recompiler (acnh-core's `recomp` feature is off): \
+         Prepare runs on a computer, not in the phone or tablet player"
+            .into(),
+    )
 }
 
 /// `recomp_hash` for a given emitter fingerprint and environment lookup.
@@ -202,27 +227,65 @@ pub(super) fn rust_recompile(req: &Request, root: &Path, jobs: u32) -> Result<Ve
         }
 
         let log_path = logs.join(format!("recomp_{module}.log"));
-        let mut log_file = std::io::BufWriter::new(std::fs::File::create(&log_path)?);
-        let opts = acnh_recomp::RecompileOptions {
+        let module_job = ModuleJob {
             nso: req.out.join("exefs").join(module),
-            out: gen.clone(),
-            name: module.to_owned(),
+            gen: gen.clone(),
+            module,
             base,
-            jobs: jobs as usize,
-            only: None,
+            jobs,
             hooks: hooks_path,
             variant: pch,
         };
-        let result = acnh_recomp::recompile(&opts, &mut |line| {
-            let _ = writeln!(log_file, "{line}");
-        });
-        let _ = log_file.flush();
-        if let Err(err) = result {
-            return Err(Error::Build(format!("stage recompile ({module}): {err}")));
-        }
+        recompile_module(module_job, &log_path)?;
         crate::platform::atomic_write(&prof_file, format!("{profile}\n").as_bytes())?;
     }
     Ok(warnings)
+}
+
+/// One module's recompile: what `rust_recompile` hands the in-process recompiler.
+#[cfg_attr(not(feature = "recomp"), allow(dead_code))]
+struct ModuleJob<'a> {
+    nso: PathBuf,
+    gen: PathBuf,
+    module: &'a str,
+    base: u64,
+    jobs: u32,
+    hooks: Option<PathBuf>,
+    variant: Option<PathBuf>,
+}
+
+/// One module through the in-process recompiler, its output lines in `log_path`.
+#[cfg(feature = "recomp")]
+fn recompile_module(job: ModuleJob<'_>, log_path: &Path) -> Result<()> {
+    use std::io::Write;
+    let mut log_file = std::io::BufWriter::new(std::fs::File::create(log_path)?);
+    let opts = acnh_recomp::RecompileOptions {
+        nso: job.nso,
+        out: job.gen,
+        name: job.module.to_owned(),
+        base: job.base,
+        jobs: job.jobs as usize,
+        only: None,
+        hooks: job.hooks,
+        variant: job.variant,
+    };
+    let result = acnh_recomp::recompile(&opts, &mut |line| {
+        let _ = writeln!(log_file, "{line}");
+    });
+    let _ = log_file.flush();
+    match result {
+        Ok(_) => Ok(()),
+        Err(err) => Err(Error::Build(format!(
+            "stage recompile ({}): {err}",
+            job.module
+        ))),
+    }
+}
+
+/// Without the `recomp` feature there is no recompiler to run, and no log is made.
+#[cfg(not(feature = "recomp"))]
+fn recompile_module(_job: ModuleJob<'_>, _log_path: &Path) -> Result<()> {
+    Err(no_recompiler())
 }
 
 #[cfg(test)]
@@ -267,6 +330,32 @@ mod recomp_staleness_tests {
         }
     }
 
+    #[cfg(not(feature = "recomp"))]
+    #[test]
+    fn without_the_recompiler_the_hash_and_the_stage_say_so() {
+        use super::{recompile_module, ModuleJob};
+        use crate::Error;
+        let dir = std::env::temp_dir().join(format!("acnh-no-recomp-{}", std::process::id()));
+        let log = dir.join("recomp_main.log");
+        let unsupported = |r: crate::Result<_>| match r {
+            Err(Error::Unsupported(why)) => assert!(why.contains("no recompiler"), "{why}"),
+            other => panic!("expected Unsupported, got {other:?}"),
+        };
+        unsupported(recomp_hash(Path::new("/nonexistent")).map(|_| ()));
+        let job = ModuleJob {
+            nso: dir.join("exefs/main"),
+            gen: dir.join("gen/main"),
+            module: "main",
+            base: 0,
+            jobs: 1,
+            hooks: None,
+            variant: None,
+        };
+        unsupported(recompile_module(job, &log));
+        assert!(!log.exists(), "no log is made without a recompiler");
+    }
+
+    #[cfg(feature = "recomp")]
     #[test]
     fn the_real_hash_carries_the_built_fingerprint_and_ignores_the_source_folder() {
         let a = recomp_hash(Path::new("/nonexistent-a")).unwrap();

@@ -136,6 +136,7 @@ fn installed(name: &str, commit: &str) -> (PathBuf, PathBuf, AppDirs) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "recomp"), ignore = "needs the recompiler")]
 fn a_packaged_source_is_copied_to_the_data_folder_and_the_runner_runs_there() {
     let req = request("installed-copy", Os::Linux);
     let (_base, exe, dirs) = installed("installed-copy", "abc123");

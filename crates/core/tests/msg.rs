@@ -159,6 +159,7 @@ fn unrelated_archives_are_not_opened() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "recomp"), ignore = "needs the recompiler")]
 fn late_setup_and_a_fully_cached_retry_consume_pending_reflow() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -133,6 +133,17 @@ jobs:
           host=$(rustc -vV | sed -n 's/^host: //p')
           test -n "$(cargo tree --locked -e normal --target "$host" -p acnh-app -i save-relay)"
           test -n "$(cargo tree --locked -e normal --target "$host" -p acnh-cli -i save-relay)"
+      - name: The phone and tablet players carry no recompiler or Capstone (#778)
+        shell: bash
+        run: |
+          # Prepare runs on a computer, so the Android and iOS runtime builds leave acnh-core's
+          # `recomp` feature off. `cargo tree` prints nothing (a warning on stderr) when it is gone.
+          for target in aarch64-linux-android aarch64-apple-ios; do
+            for crate in acnh-recomp capstone-sys; do
+              tree=$(cargo tree --locked -e normal --target "$target" -p acnh-runtime -i "$crate")
+              test -z "$tree" || { echo "$target pulls $crate:"; echo "$tree"; exit 1; }
+            done
+          done
       - name: Stage the Dropbox game folder (Linux and Android modes, a size and a hash)
         if: runner.os == 'Linux'
         run: |
