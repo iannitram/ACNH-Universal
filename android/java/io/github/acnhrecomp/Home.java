@@ -112,7 +112,7 @@ public class Home extends Activity {
         super.onCreate(state);
         if (backToGame(getIntent())) return;
         if (Relay.running()) {  // a pull is waiting (on a dialog, or the browser's sign-in): this screen shows it
-            box = Screen.page(this, "ACNH Recomp");
+            box = Screen.page(this, "ACNH Universal");
             box.addView(Screen.text(this, t("Syncing your island with Dropbox...", "Sincronizando a sua ilha com o Dropbox..."),
                     16, Screen.TEXT));
             Relay.attach(this);
@@ -252,9 +252,9 @@ public class Home extends Activity {
             return;
         }
         if (url != null) {
-            say(t("Sign in to Dropbox in the browser, allow ACNH Recomp's access, then come back here. The same "
+            say(t("Sign in to Dropbox in the browser, allow ACNH Universal's access, then come back here. The same "
                             + "sign-in turns save sync on: your island then goes through your Dropbox too.",
-                    "Entre no Dropbox no navegador, permita o acesso do ACNH Recomp e volte aqui. O mesmo login liga "
+                    "Entre no Dropbox no navegador, permita o acesso do ACNH Universal e volte aqui. O mesmo login liga "
                             + "a sincronização: a sua ilha passa a ir pelo seu Dropbox também."), false);
             DropboxAuth.openSignIn(this, url);
         }
@@ -415,8 +415,8 @@ public class Home extends Activity {
     private void setUpSync() {
         if (busy || GameDownload.running) return;
         busy = true;
-        say(t("Sign in to Dropbox in the browser, allow ACNH Recomp's access, then come back here.",
-                "Entre no Dropbox no navegador, permita o acesso do ACNH Recomp e volte aqui."), false);
+        say(t("Sign in to Dropbox in the browser, allow ACNH Universal's access, then come back here.",
+                "Entre no Dropbox no navegador, permita o acesso do ACNH Universal e volte aqui."), false);
         new Thread(() -> {
             final String failed = Relay.signIn(false);
             runOnUiThread(() -> {
@@ -590,7 +590,7 @@ public class Home extends Activity {
         final File gameDir = privateGameDir();
         final boolean fromDevice = !new File(folder).getAbsolutePath().equals(gameDir.getAbsolutePath());
         if (quiet) {
-            box = Screen.page(this, "ACNH Recomp");
+            box = Screen.page(this, "ACNH Universal");
             message = Screen.text(this, t("Starting the game...", "Abrindo o jogo..."), 16, Screen.TEXT);
             box.addView(message);
             ProgressBar p = new ProgressBar(this);

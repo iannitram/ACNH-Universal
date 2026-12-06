@@ -223,11 +223,11 @@ final class DropboxAuth {
                 String code = param(query, "code"), err = param(query, "error"), got = param(query, "state");
                 if ((code == null && err == null) || !state.equals(got)) {
                     // a favicon, a stray request, or an older sign-in's page reloaded: not this sign-in's answer
-                    reply(s.getOutputStream(), 404, page("Not this sign-in. Go back to ACNH Recomp."));
+                    reply(s.getOutputStream(), 404, page("Not this sign-in. Go back to ACNH Universal."));
                     continue;
                 }
                 if (err != null) {
-                    reply(s.getOutputStream(), 200, page("Dropbox sign-in was cancelled. Go back to ACNH Recomp."));
+                    reply(s.getOutputStream(), 200, page("Dropbox sign-in was cancelled. Go back to ACNH Universal."));
                     String why = param(query, "error_description");
                     return why != null ? why : err;
                 }
@@ -290,15 +290,15 @@ final class DropboxAuth {
         String app = "intent://signed-in#Intent;scheme=acnhrecomp;package=io.github.acnhrecomp;end";
         return "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
                 + "<body style='font-family:sans-serif;padding:2em;background:#fffae8;color:#5c4632;text-align:center'>"
-                + "<h2>Returning to ACNH Recomp</h2><p>Go back to ACNH Recomp to finish signing in.</p>"
+                + "<h2>Returning to ACNH Universal</h2><p>Go back to ACNH Universal to finish signing in.</p>"
                 + "<p><a href='" + app + "' style='display:inline-block;padding:16px 28px;border-radius:26px;"
-                + "background:#5aaa5a;color:white;font-size:20px;text-decoration:none'>Back to ACNH Recomp</a></p>"
+                + "background:#5aaa5a;color:white;font-size:20px;text-decoration:none'>Back to ACNH Universal</a></p>"
                 + "<script>location.replace('" + app + "')</script>";
     }
 
     private static String page(String text) {
         return "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-                + "<body style='font-family:sans-serif;padding:2em;background:#fffae8;color:#5c4632'><h2>ACNH Recomp</h2><p>"
+                + "<body style='font-family:sans-serif;padding:2em;background:#fffae8;color:#5c4632'><h2>ACNH Universal</h2><p>"
                 + text.replace("&", "&amp;").replace("<", "&lt;") + "</p>";
     }
 
