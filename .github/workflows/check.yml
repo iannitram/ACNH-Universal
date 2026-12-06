@@ -530,7 +530,7 @@ jobs:
         run: cargo build --locked -p acnh-runtime --release --target aarch64-apple-ios
       - name: Homebrew headers (SDL3, Vulkan)
         run: brew install ninja sdl3 vulkan-headers libvpx libvorbis
-      - name: Compact and desktop guest layout (macOS)
+      - name: Compact and desktop guest layout, loader unwind, touch layout (macOS)
         run: |
           # layout_test links the Rust runtime since the Memory port (#59): build it and hand CMake the archive.
           cargo build --locked -p acnh-runtime --release
@@ -540,8 +540,10 @@ jobs:
           cmake -B build-layout -G Ninja -DNX_GAME=acnh -DNX_TESTS=ON -DCMAKE_BUILD_TYPE=Release \
             -DNX_RUNTIME_ARCHIVE="$PWD/target/release/libacnh_runtime.a" \
             -DNX_RUNTIME_INCLUDE="$PWD/$(dirname "$inc")"
-          cmake --build build-layout --target layout_test desktop_layout_test touch_input_test
-          ctest --test-dir build-layout -R 'compact_layout|desktop_layout|touch_input' --output-on-failure
+          # loader_unwind_test: a C++ LongJmp crossing the loader's Rust C-unwind frames (#682).
+          # touch_layout_test: the drawn touch controls and right stick in crates/runtime/src/input/ (#770).
+          cmake --build build-layout --target layout_test desktop_layout_test touch_input_test loader_unwind_test touch_layout_test
+          ctest --test-dir build-layout -R '^(compact_layout|desktop_layout|touch_input|loader_unwind|touch_layout)$' --output-on-failure
       - name: Player (Mac, arm64, Homebrew SDL3 and MoltenVK path)
         env:
           ACNH_GAME: acnh
