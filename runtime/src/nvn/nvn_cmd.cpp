@@ -8,6 +8,7 @@
 // NVNboolean depthMask, int stencil, int stencilMask); SetViewport / SetScissor(cmd, int x, int y, int w, int h);
 // CallCommands(cmd, int count, const NVNcommandHandle*).
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -71,7 +72,7 @@ uint64_t g_cross_pool_drops = 0;  // lists dropped by a list recorded in another
 // its draw lists when a course loads; a dropped one left its draws on the vertex buffers bound before them (exploded
 // geometry at course 1-1's start for the session, DEBUG-2 #90). NX_CMD_REGION_OLD=1: the old key.
 uint64_t command_memory_address(uint64_t pool, uint64_t offset) {
-    static const bool old = std::getenv("NX_CMD_REGION_OLD") != nullptr;
+    static const bool old = nx::env_flag("NX_CMD_REGION_OLD");
     if (!old)
         if (auto* p = get<MemoryPool>(pool)) return p->gpu + offset;
     return pool + offset;
@@ -97,7 +98,7 @@ std::atomic<uint64_t> g_next_handle{1};
 // (DEBUG-2 #77, #91). Now it counts live lists (g_handles) and stale queue entries are compacted away.
 // NX_HANDLES_OLD=1: the old count. NX_KEEP_HANDLES=<n>: the limit (to reproduce it quickly).
 bool handles_old() {
-    static const bool on = std::getenv("NX_HANDLES_OLD") != nullptr;
+    static const bool on = nx::env_flag("NX_HANDLES_OLD");
     return on;
 }
 size_t keep_handles() {
@@ -124,7 +125,7 @@ std::vector<Dropped> g_dropped;
 std::map<uint64_t, Dropped> g_aged_lists;  // the safety net's drops, by handle
 uint64_t g_aged = 0, g_aged_called = 0, g_overlap_drops = 0, g_pool_drops = 0;
 bool drops_on() {
-    static const bool on = std::getenv("NX_CMD_DROPS") != nullptr;
+    static const bool on = nx::env_flag("NX_CMD_DROPS");
     return on;
 }
 void note_drop(uint64_t h, const HandleEntry& e, uint64_t by, uint64_t by_start, uint64_t by_end, uint64_t by_pool,
@@ -241,7 +242,7 @@ void CommandBufferEndRecording(CPU& c) {  // NVNcommandHandle
                                std::to_string(g_skin_replays.load()) + " replays")
                                   .c_str()
                             : "");
-    static const bool trace_lists = std::getenv("NX_NVN_LISTS") != nullptr;
+    static const bool trace_lists = nx::env_flag("NX_NVN_LISTS");
     if (trace_lists && g_ends > 20000 && g_ends < 20200) {
         size_t draws = 0, calls = 0;
         for (auto& k : list->cmds) {
@@ -489,7 +490,7 @@ std::shared_ptr<CmdList> peek_list(uint64_t handle) {
 }
 
 bool skin_lists_on() {
-    static const bool on = std::getenv("NX_TRACE_SKINLISTS") != nullptr;
+    static const bool on = nx::env_flag("NX_TRACE_SKINLISTS");
     return on;
 }
 
@@ -549,8 +550,7 @@ std::shared_ptr<CmdList> command_list(uint64_t handle) {
 // (DEBUG-2 #91). NX_CMD_POOL_DROP=0: they stay.
 void command_memory_released(uint64_t gpu, uint64_t size) {
     static const bool off = [] {
-        const char* e = std::getenv("NX_CMD_POOL_DROP");
-        return e && e[0] == '0';
+        return !nx::env_flag("NX_CMD_POOL_DROP", true);
     }();
     if (off || !gpu) return;
     std::lock_guard lk(g_handles_lock);
@@ -622,6 +622,6 @@ NX_HLE("nvnCommandBufferGetControlMemoryFree", (memory_query<false, 2>));
 
 // runtime.h: an engine's clear-on-bind, marked by a game hook (the next clear of this thread).
 void nx::nvn_mark_bind_clear() {
-    static const bool off = std::getenv("NX_BIND_CLEAR") && std::getenv("NX_BIND_CLEAR")[0] == '0';
+    static const bool off = !nx::env_flag("NX_BIND_CLEAR", true);
     if (!off) nvn::g_bind_clear = true;
 }

@@ -10,6 +10,7 @@
 // SPIR-V freed after load (shader_for): Rafacasari/ACNHRecomp ae3953b (MIT),
 // https://github.com/Rafacasari/ACNHRecomp/commit/ae3953b352a8957e52af3a91c4a50f4f4aa2c6a1 (#742).
 #include "nvn_shaders.h"
+#include "nx/env_flag.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -367,7 +368,7 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
     if (!read_spirv(hash, bytes) || bytes.size() % 4 || bytes.empty()) {
         log("nvn: shader %s (code %#x bytes, control %llx): no %s%s.spv", hash.c_str(), c.code_size,
             (unsigned long long)control, dir.c_str(), hash.c_str());
-        if (std::getenv("NX_DUMP_SHADER_MISSES")) {  // for translating shaders the offline inventory missed
+        if (nx::env_flag("NX_DUMP_SHADER_MISSES")) {  // for translating shaders the offline inventory missed
             std::string out = plat::data_root() + "/shader_misses/";
             plat::make_dirs(out);
             if (FILE* f = plat::fopen_utf8(out + "code_" + hash + ".bin", "wb")) {
@@ -399,7 +400,7 @@ const ShaderInfo* shader_for(uint64_t code_host, uint64_t control) {
     info->written_storage = written_storage_bindings(info.get());
     uniform_read_extents(info->spirv, info->uniform_extent);
     // NX_DEPTH_PASS_COLOUR=1: an effect's depth pass writes its yellow too, as before (A/B).
-    static const bool depth_pass_colour = std::getenv("NX_DEPTH_PASS_COLOUR") && std::getenv("NX_DEPTH_PASS_COLOUR")[0] == '1';
+    static const bool depth_pass_colour = nx::env_flag("NX_DEPTH_PASS_COLOUR");
     info->depth_pass = info->stage == ShaderStage::Fragment && !depth_pass_colour && writes_depth_pass_yellow(info->spirv);
     info->masks_known = true;
     if (std::lock_guard lk(g_hdr_lock); g_hdr_replaced.count(hash)) info->hdr_replacement = true;

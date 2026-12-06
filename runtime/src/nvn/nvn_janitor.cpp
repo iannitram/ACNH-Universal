@@ -4,6 +4,7 @@
 // its pools can be reset here meanwhile (Vulkan's external synchronisation holds: one thread at a time), and
 // frame_begin waits for the slot's flag, which is normally set long before. NX_JANITOR=0: the resets stay inline.
 #include <condition_variable>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -44,8 +45,7 @@ void run() {
 
 bool janitor_on() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_JANITOR");
-        return !(e && e[0] == '0');
+        return nx::env_flag("NX_JANITOR", true);
     }();
     return on;
 }

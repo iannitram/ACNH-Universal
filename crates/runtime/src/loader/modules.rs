@@ -15,7 +15,7 @@ pub(super) fn find_symbol_internal(name: &str) -> u64 {
 }
 
 pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &str, dynamic: bool) {
-    let mut variant_on = std::env::var("NX_SPEEDFIX").as_deref() == Ok("1");
+    let mut variant_on = acnh_envflag::flag("NX_SPEEDFIX");
     let has_main_variant = variants().lock_or_recover().contains_key("main");
     if variant_on && !has_main_variant {
         log_msg("loader: frame rate 60 asked, but this game's code has no SpeedFix: 30 fps");
@@ -40,9 +40,9 @@ pub(super) fn load_modules_internal(mods: &[*const AcnhModuleInfo], data_dir: &s
             }
         }
     }
-    let variant_code = std::env::var("NX_VARIANT_CODE").as_deref() != Ok("0");
-    let words_on = std::env::var("NX_VARIANT_WORDS").as_deref() != Ok("0");
-    let cache_on = std::env::var("NX_CALL_CACHE").as_deref() != Ok("0");
+    let variant_code = acnh_envflag::flag_or("NX_VARIANT_CODE", true);
+    let words_on = acnh_envflag::flag_or("NX_VARIANT_WORDS", true);
+    let cache_on = acnh_envflag::flag_or("NX_CALL_CACHE", true);
 
     let h = host();
     for &mi_ptr in mods {

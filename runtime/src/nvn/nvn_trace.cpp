@@ -9,6 +9,7 @@
 // The trace is <data root>/nvn_trace.txt: one line per call (the first kFullCalls of each proc), each proc's
 // driver address ("# real"), and a count per proc at exit.
 #include <atomic>
+#include "nx/env_flag.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -81,12 +82,12 @@ bool driver_serves(const std::string& name) {
     static const std::regex pure(
         "nvn(\\w+Builder\\w+|(Blend|Color|DepthStencil|Multisample|Polygon|VertexAttrib|VertexStream|ChannelMask)"
         "State\\w+|TextureView\\w+)");
-    return std::regex_match(name, pure) && !std::getenv("NX_NVN_NO_DRIVER");
+    return std::regex_match(name, pure) && !nx::env_flag("NX_NVN_NO_DRIVER");
 }
 
 uint64_t proc_address(CPU& c, const std::string& name) {
     if (name.empty()) return 0;
-    static const bool note_all = std::getenv("NX_NVN_REAL") != nullptr;  // record every proc's driver address
+    static const bool note_all = nx::env_flag("NX_NVN_REAL");  // record every proc's driver address
     if (note_all) nvn::real_proc_slow(c, name.c_str());
     if (hle_lookup(name.c_str())) return hle_address(name.c_str());
     if (driver_serves(name))

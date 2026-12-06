@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include "nx/env_flag.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -292,9 +293,9 @@ bool headless();
 // off unless NX_LIVE=1 or a test run (NX_LIVE_FRAME); elsewhere on unless NX_LIVE=0.
 inline bool live_files() {
     static const bool on = [] {
-        if (const char* e = std::getenv("NX_LIVE")) return e[0] == '1';
+        if (const char* e = std::getenv("NX_LIVE")) return nx::env_flag_value(e);
 #if defined(__ANDROID__)
-        return std::getenv("NX_LIVE_FRAME") != nullptr;
+        return nx::env_flag("NX_LIVE_FRAME");
 #else
         return true;
 #endif
@@ -304,7 +305,7 @@ inline bool live_files() {
 // Debugging files polled while the game runs (trace_cmds, trace_draws, skip_fs, uw_nosqueeze, uw_trace, uw_cams,
 // uw_probe): some were checked every 2000-3000 draws, ~500 file opens a second at 60 fps. Only with NX_DEBUG_FILES=1.
 inline bool debug_files() {
-    static const bool on = std::getenv("NX_DEBUG_FILES") && std::getenv("NX_DEBUG_FILES")[0] == '1';
+    static const bool on = nx::env_flag("NX_DEBUG_FILES");
     return on;
 }
 // Ends the process when its memory footprint passes NX_MEM_LIMIT_GB (default: each system's own); logs it every 30 s (macOS).

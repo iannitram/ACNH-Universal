@@ -26,6 +26,8 @@ player = ["dep:cmake"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(acnh_sdl_host)'] }
 
 [dependencies]
+# The one rule for boolean NX_* switches (NX_HEADLESS, ...; issue #752), shared with acnh-recomp.
+acnh-envflag = { path = "../envflag" }
 # AES-128 in CTR mode for the save unlinker (src/aes_ctr.rs), the RustCrypto family already in the lock (cipher 0.5).
 aes = "0.9"
 ctr = "0.10"

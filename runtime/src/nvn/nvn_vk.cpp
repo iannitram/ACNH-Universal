@@ -23,6 +23,8 @@
 #include <tuple>
 #include <vector>
 
+#include "nx/env_flag.h"
+
 #include "nvn_frame_cap.h"
 #include "nvn_shaders.h"
 #include "nvn_aspect.h"
@@ -249,7 +251,7 @@ bool init() {
     g_nvidia = props.vendorID == 0x10de;
     // An integrated GPU shares the package's power budget with the CPU: ask the desktop for its performance profile
     // (NX_POWER_PROFILE=1: also with a discrete GPU; 0: never). frame_stats.cpp.
-    if (g_integrated || (std::getenv("NX_POWER_PROFILE") && std::getenv("NX_POWER_PROFILE")[0] == '1'))
+    if (g_integrated || (nx::env_flag("NX_POWER_PROFILE")))
         plat::request_performance_profile();
 
     g_gipa = reinterpret_cast<void*>(gipa);
@@ -406,7 +408,7 @@ bool init() {
         const uint32_t dv = dprops.driverVersion, major = dv >> 14, minor = dv & 0x3fff;
         g_intel_windows_legacy = g_oob_not_zero && (major < 101 || (major == 101 && minor < 3000));
         const char* e = std::getenv("NX_ROBUST2");
-        const bool want = e ? e[0] == '1' : g_oob_not_zero;
+        const bool want = e ? nx::env_flag_value(e) : g_oob_not_zero;
         if (want && has_extension(dext, "VK_EXT_robustness2")) {
             dexts.push_back("VK_EXT_robustness2");
             *tail = &frob2, tail = &frob2.pNext;
@@ -436,7 +438,7 @@ bool init() {
         const char* e = std::getenv("NX_SUBGROUP32");
         bool can = f13.subgroupSizeControl && sgc.minSubgroupSize <= 32 && sgc.maxSubgroupSize >= 32 &&
                    (sgc.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
-        g_require_sg32 = can && e && e[0] == '1';  // experimental, off by default: no visible effect on the Intel silhouettes
+        g_require_sg32 = can && nx::env_flag_value(e);  // experimental, off by default: no visible effect on the Intel silhouettes
         log("nvn/vk: subgroup sizes %u..%u, compute subgroup size %s", sgc.minSubgroupSize, sgc.maxSubgroupSize,
             g_require_sg32 ? "pinned to 32" : "left to the driver");
     }
@@ -480,8 +482,8 @@ bool init() {
     ffx_fg_device_ready(g_device, g_queue);
     vk_defer_install();  // nvn_vk_defer.cpp
     temporal_device_ready();
-    static const bool ui_off = std::getenv("NX_UI") && std::getenv("NX_UI")[0] == '0';  // NX_UI=0: no settings screen
-    if ((!plat::headless() || std::getenv("NX_UI_OPEN")) && !ui_off)  // the settings screen (ui/ui.cpp)
+    static const bool ui_off = !nx::env_flag("NX_UI", true);  // NX_UI=0: no settings screen
+    if ((!plat::headless() || nx::env_flag("NX_UI_OPEN")) && !ui_off)  // the settings screen (ui/ui.cpp)
         ui::ui_vulkan_ready(reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_gipa), g_instance, g_physical, g_device, g_family,
                             g_queue, g_dynamic_rendering);
 
@@ -710,13 +712,13 @@ bool make_swapchain() {
     // MAILBOX never blocks and shows the newest frame at each refresh, else IMMEDIATE.
     // NX_FIFO=1: FIFO either way (DEBUG.md #62).
     ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-    const bool vsync = !(std::getenv("NX_VSYNC") && std::getenv("NX_VSYNC")[0] == '0');
+    const bool vsync = nx::env_flag("NX_VSYNC", true);
     uint32_t modes_n = 0;
     p_vkGetPhysicalDeviceSurfacePresentModesKHR(g_physical, g_surface, &modes_n, nullptr);
     std::vector<VkPresentModeKHR> modes(modes_n);
     p_vkGetPhysicalDeviceSurfacePresentModesKHR(g_physical, g_surface, &modes_n, modes.data());
     auto has = [&](VkPresentModeKHR m) { return std::find(modes.begin(), modes.end(), m) != modes.end(); };
-    if (!vsync && !std::getenv("NX_FIFO")) {
+    if (!vsync && !nx::env_flag("NX_FIFO")) {
         if (has(VK_PRESENT_MODE_MAILBOX_KHR))
             ci.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
         else if (has(VK_PRESENT_MODE_IMMEDIATE_KHR))
@@ -1033,7 +1035,7 @@ void present_headless(uint64_t texture) {
     if (presents % 60 == 0) log_timing(60), gpu_profile_log(60);
     if (presents % 300 == 0) zero_draws_log();
     // NX_PRESENT_TEST_ALL=1 (with NX_PRESENT_TEST): the present pass runs for every frame, and its submit is timed.
-    static const bool every = std::getenv("NX_PRESENT_TEST_ALL") != nullptr;
+    static const bool every = nx::env_flag("NX_PRESENT_TEST_ALL");
     bool due = frame_dump_due(presents);
     if (due && (!src || src->layout == VK_IMAGE_LAYOUT_UNDEFINED))
     {
@@ -1087,7 +1089,7 @@ void present_headless(uint64_t texture) {
         if (GpuImage* test = present_pass_test_target(); test && present_pass_record(g_cb, *src, nullptr, 0))
             test->layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, shown = test;
         // NX_UI_OPEN=1 headless: the settings screen drawn over the dumped frame (to test it without a display).
-        static const bool ui_test = std::getenv("NX_UI_OPEN") != nullptr;
+        static const bool ui_test = nx::env_flag("NX_UI_OPEN");
         if (ui_test && due) {
             transition(g_cb, *shown, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
             ui::ui_record(g_cb, shown->image, shown->format, VkExtent2D{shown->width, shown->height});
@@ -1189,7 +1191,7 @@ bool presenter_wanted() {
     if (ffx_fg_on()) return false;  // AMD frame generation presents from threads of its own
     static const bool on = [] {
         const char* e = std::getenv("NX_PRESENT_THREAD");
-        if (e) return e[0] == '1';
+        if (e) return nx::env_flag_value(e);
 #if defined(__ANDROID__)
         return true;
 #elif defined(__APPLE__)
@@ -1518,7 +1520,7 @@ bool refresh_is_multiple_of_60() {
 }
 
 bool present_vsync_paced() {
-    static const bool off = std::getenv("NX_VSYNC_PACING") && std::getenv("NX_VSYNC_PACING")[0] == '0';
+    static const bool off = !nx::env_flag("NX_VSYNC_PACING", true);
     return !off && g_fifo.load() && !framegen_wanted() && !plat::headless() && refresh_is_multiple_of_60();
 }
 
@@ -1624,7 +1626,7 @@ void gpu_present(uint64_t texture, const int32_t* crop, int interval) {
         // FIFO (VSync): the real frame is queued right behind the generated one and the display shows them a refresh
         // apart, by itself. The half-frame sleep that timed it made the replay thread wait (replay + delay per game
         // frame: ~21 fps where the replay took 29 ms on a Snapdragon 865). Without FIFO, or NX_FG_SLEEP=1: the sleep.
-        static const bool sleep_env = std::getenv("NX_FG_SLEEP") && std::getenv("NX_FG_SLEEP")[0] == '1';
+        static const bool sleep_env = nx::env_flag("NX_FG_SLEEP");
         if (sleep_env || !g_fifo.load()) {
             uint64_t at = plat::monotonic_ns() + framegen_real_delay_ns(), slept = plat::monotonic_ns();
             lk.unlock();

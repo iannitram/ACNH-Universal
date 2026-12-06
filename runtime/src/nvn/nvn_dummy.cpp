@@ -1,6 +1,7 @@
 // The 1x1 stand-in images sampled where a texture has no usable image (nvn_pipeline.h). Split from nvn_pipeline.cpp
 // (700-line rule).
 #include <cstdlib>
+#include "nx/env_flag.h"
 #include <map>
 
 #include "nvn_pipeline.h"
@@ -64,7 +65,7 @@ VkImageView dummy_view(VkCommandBuffer cb, const ImageShape& shape) {
         p_vkCmdClearDepthStencilImage(cb, d.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &r);
     } else {
         VkClearColorValue v{};
-        if (std::getenv("NX_DUMMY_MAGENTA")) v = {{1.0f, 0.0f, 1.0f, 1.0f}};  // debug: where the dummy is sampled
+        if (nx::env_flag("NX_DUMMY_MAGENTA")) v = {{1.0f, 0.0f, 1.0f, 1.0f}};  // debug: where the dummy is sampled
         p_vkCmdClearColorImage(cb, d.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &v, 1, &r);
     }
     transition(cb, d, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);

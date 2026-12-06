@@ -278,9 +278,7 @@ pub unsafe extern "C" fn acnh_input_show_controller_support(out: *mut u8) {
 ///
 /// All non-null pointers passed from C++ must be valid for the expected size.
 pub unsafe extern "C" fn acnh_input_get_touch_screen_state1(out: *mut u8, lr: u64) {
-    if std::env::var_os("NX_TRACE_TOUCH").is_some()
-        && TRACE_TOUCH_1.fetch_add(1, Ordering::Relaxed) < 3
-    {
+    if acnh_envflag::flag("NX_TRACE_TOUCH") && TRACE_TOUCH_1.fetch_add(1, Ordering::Relaxed) < 3 {
         let desc = host_describe(lr);
         host_log(&format!("hid: GetTouchScreenState<1> from {desc}"));
     }
@@ -337,9 +335,7 @@ pub unsafe extern "C" fn acnh_input_get_touch_screen_states16(
     count: i32,
     lr: u64,
 ) -> u64 {
-    if std::env::var_os("NX_TRACE_TOUCH").is_some()
-        && TRACE_TOUCH_16.fetch_add(1, Ordering::Relaxed) < 3
-    {
+    if acnh_envflag::flag("NX_TRACE_TOUCH") && TRACE_TOUCH_16.fetch_add(1, Ordering::Relaxed) < 3 {
         let desc = host_describe(lr);
         host_log(&format!(
             "hid: GetTouchScreenStates<16>(count {count}) from {desc}"
@@ -727,23 +723,15 @@ pub unsafe extern "C" fn acnh_input_script(p: *mut AcnhPadState) {
 #[no_mangle]
 pub extern "C" fn acnh_input_touch_enabled() -> bool {
     static ENV_ON: OnceLock<bool> = OnceLock::new();
-    let env_on = *ENV_ON.get_or_init(|| {
-        std::env::var("NX_TOUCH_SHOW")
-            .map(|e| !e.starts_with('0'))
-            .unwrap_or(true)
-    });
+    let env_on = *ENV_ON.get_or_init(|| acnh_envflag::flag_or("NX_TOUCH_SHOW", true));
     env_on && config_get_bool("input.touch_controls", true)
 }
 
-/// Returns `true` when `NX_TOUCH_MIRROR=1` is set.
+/// Returns `true` when `NX_TOUCH_MIRROR` is on (`NX_TOUCH_MIRROR=1`).
 #[no_mangle]
 pub extern "C" fn acnh_input_touch_mirrored() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("NX_TOUCH_MIRROR")
-            .map(|e| e.starts_with('1'))
-            .unwrap_or(false)
-    })
+    *ON.get_or_init(|| acnh_envflag::flag("NX_TOUCH_MIRROR"))
 }
 
 /// Returns the touch overlay brightness scale relative to 85% baseline.
@@ -1106,7 +1094,7 @@ pub extern "C" fn acnh_input_touch_hit(x: f32, y: f32, aspect: f32) -> u64 {
 /// All non-null pointers passed from C++ must be valid for the expected size.
 pub unsafe extern "C" fn acnh_input_touch_overlay(out: *mut AcnhOverlayShape, max: usize) -> usize {
     static DEMO: OnceLock<bool> = OnceLock::new();
-    if !*DEMO.get_or_init(|| std::env::var_os("NX_OVERLAY_DEMO").is_some()) {
+    if !*DEMO.get_or_init(|| acnh_envflag::flag("NX_OVERLAY_DEMO")) {
         return 0;
     }
     if out.is_null() || max == 0 {

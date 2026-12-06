@@ -4,6 +4,7 @@
 // what the GPU would have read. Render targets become a dynamic-rendering pass, begun at the first draw and ended
 // before any transfer.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -51,7 +52,7 @@ PerThread<uint64_t> g_vertex_barriers;
 // Off by default (NX_PASS_BARRIER_NARROW=1 turns it on): the first S23 run with it showed a black band over the course
 // background in 2 of 28 frames (phone_n6def, 15000 and 16200), a timing-dependent hazard of the DEBUG-2 #71 class.
 bool narrow_pass_barrier() {
-    static const bool on = std::getenv("NX_PASS_BARRIER_NARROW") != nullptr;
+    static const bool on = nx::env_flag("NX_PASS_BARRIER_NARROW");
     return on;
 }
 
@@ -189,7 +190,7 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
     if (clears_pending_other(t)) clears_flush(cb);  // other targets' clears first, in order
     // An image never written (layout UNDEFINED) has nothing to load: loadOp CLEAR to zero, not a LOAD of whatever
     // the memory held (G3, docs/nvn/DEBUG.md #50); a pending clear still wins (clears_apply). Env: bisecting.
-    static const bool load_undefined = std::getenv("NX_UNDEFINED_LOAD") != nullptr;
+    static const bool load_undefined = nx::env_flag("NX_UNDEFINED_LOAD");
     uint32_t fresh = 0;  // bit c colour c, bit 8 depth: begun cleared to 0 (depth 0, stencil 0)
     VkRenderingAttachmentInfo colors[8]{};
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
@@ -224,7 +225,7 @@ void begin_rendering(VkCommandBuffer cb, const Targets& t) {
         if (const uint64_t f = g_frame.load(std::memory_order_relaxed); img->drawn_frame != f)
             img->drawn_before = img->drawn_frame, img->drawn_frame = f;
         static int logged_3d = 0;
-        static const bool trace_3d = std::getenv("NX_TRACE_3D") != nullptr;
+        static const bool trace_3d = nx::env_flag("NX_TRACE_3D");
         if (trace_3d && img->view_type == VK_IMAGE_VIEW_TYPE_3D && logged_3d++ < 16)
             log("nvn: render into 3D texture %llx (%ux%ux%u) slice %u level %u", (unsigned long long)t.colors[k],
                 img->width, img->height, img->depth, t.views.layer[k], t.views.level[k]);
@@ -315,7 +316,7 @@ uint64_t g_dump_draws = 0, g_dump_request = 0;
 // DispatchCompute: the bound program's compute stage over (x, y, z) groups, outside render passes, then a barrier
 // so what it wrote is visible to what follows.
 void dispatch(VkCommandBuffer cb, const Cmd& c) {
-    static const bool off = std::getenv("NX_NO_COMPUTE") != nullptr;  // debug: skip compute dispatches
+    static const bool off = nx::env_flag("NX_NO_COMPUTE");  // debug: skip compute dispatches
     if (off) return;
     sets_keep_texture_set(VK_NULL_HANDLE);  // the draw fast path's set 2 is a graphics layout's
     const auto* shaders = program_shaders((*g_state).program);
@@ -381,7 +382,7 @@ constexpr int kDrawPartCount = 11;
 uint64_t g_draw_part[kDrawPartCount] = {}, g_draw_mark = 0, g_draw_timed = 0;
 std::map<std::string, uint64_t> g_draws_by_target;
 bool draw_timing() {
-    static const bool on = std::getenv("NX_DRAW_TIMING") != nullptr;
+    static const bool on = nx::env_flag("NX_DRAW_TIMING");
     return on;
 }
 inline uint64_t draw_ticks() {
@@ -493,7 +494,7 @@ uint64_t motion_ident(uint64_t index_address = 0) {
             h = (h ^ r.address) * 0x100000001b3ull, any = true;
     }
     // NX_TAA_IDENT_LOG: one rigid mesh's vertex uniform blocks, each time it is drawn (every 15 s, the first indexed one).
-    static const bool trace = std::getenv("NX_TAA_IDENT_LOG") != nullptr;
+    static const bool trace = nx::env_flag("NX_TAA_IDENT_LOG");
     static uint64_t watched = 0, next = 0;
     static int lines = 0;
     if (trace && plat::monotonic_ns() >= next) next = plat::monotonic_ns() + 15'000'000'000ull, watched = 0, lines = 0;
@@ -669,7 +670,7 @@ bool merge_on() {
 #if defined(__ANDROID__)
         if (!e) return !parallel_replay_on();
 #endif
-        return e && e[0] == '1' && !parallel_replay_on();
+        return nx::env_flag_value(e) && !parallel_replay_on();
     }();
     return on;
 }
@@ -801,7 +802,7 @@ bool merge_extends(VkCommandBuffer cb, const Prepared& prep, bool indexed, const
         return why(4);
     if (m.epoch != *g_upload_epoch) return why(0);  // guest memory changed since the run's first draw
     if (m.n >= kMergeMax) return why(14);
-    static const bool detail = std::getenv("NX_MERGE_WHY") && std::getenv("NX_MERGE_WHY")[0] == '2';
+    static const bool detail = nx::env_flag("NX_MERGE_WHY") && std::getenv("NX_MERGE_WHY")[0] == '2';
     static int shown = 0;
     const State& s = *g_state;
     if (m.n == 1) {  // the run's second draw: which blocks move, and may they be read by instance
@@ -873,8 +874,7 @@ bool merge_extends(VkCommandBuffer cb, const Prepared& prep, bool indexed, const
 
 bool fast_draw_on() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_FAST_DRAW");
-        if (e && e[0] == '0') return false;
+        if (!nx::env_flag("NX_FAST_DRAW", true)) return false;
         // Debug features that work per draw (snapshots, traces, overrides) need the full path.
         for (const char* v : {"NX_SNAP_FS", "NX_SNAP_FS_BEFORE", "NX_SNAP_FOLLOW", "NX_DUMP_ON_FS", "NX_DUMP_ON_TARGET",
                               "NX_DUMP_DRAW_TEXTURES", "NX_TRACE_DRAWS", "NX_DRAW_SLOW", "NX_PASS_BARRIER_NARROW",
@@ -1090,7 +1090,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // NX_KEEP_SAMPLED_DEPTH=1: as before.
     Targets detached;
     const Targets& tt = [&]() -> const Targets& {
-        static const bool keep = std::getenv("NX_KEEP_SAMPLED_DEPTH") != nullptr;
+        static const bool keep = nx::env_flag("NX_KEEP_SAMPLED_DEPTH");
         const DepthStencilInfo& d = (*g_state).depth;
         if (keep || !t.depth || d.depth_test || d.depth_write || d.stencil_test) return t;
         GpuImage* dimg = image_of(t.depth);
@@ -1147,7 +1147,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     if (wi) (*g_uw) = {true, wi->sx, wi->sy};
     bool need_break = gathered & kNeedBreak;
     if (gathered & kSampledPending) clears_flush(cb);  // cleared (and stored) before it is sampled
-    static const bool bytes = std::getenv("NX_TARGETS_MEMCMP") != nullptr;  // bisecting
+    static const bool bytes = nx::env_flag("NX_TARGETS_MEMCMP");  // bisecting
     bool targets_changed = !(*g_rendering) || (bytes ? std::memcmp(&(*g_pass), &tt, sizeof tt) != 0 : !targets_same((*g_pass), tt));
     if ((*g_rendering) && (need_break || targets_changed)) {
         (targets_changed ? (*g_stats).breaks_targets : (*g_stats).breaks_textures)++;
@@ -1203,7 +1203,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     key.color = (*g_state).color, key.mask = (*g_state).mask, key.depth = (*g_state).depth, key.polygon = (*g_state).polygon;
     key.color_count = t.color_count, key.depth_clamp = (*g_state).depth_clamp;
     key.alpha_to_coverage = (*g_state).alpha_to_coverage;
-    static const bool alpha_off = std::getenv("NX_ALPHA_TEST") && std::getenv("NX_ALPHA_TEST")[0] == '0';
+    static const bool alpha_off = !nx::env_flag("NX_ALPHA_TEST", true);
     if (!alpha_off && (*g_state).color.alpha_test >= 1 && (*g_state).color.alpha_test <= 7)
         key.alpha_func = (*g_state).color.alpha_test, key.alpha_ref = (*g_state).alpha_ref;
     for (uint32_t k = 0; k < t.color_count; k++) {
@@ -1219,7 +1219,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // for the HUD, never scaled) and composited into the scene target by a quad: the vertex shaders seen drawing into
     // such layer targets are the "UI" ones, and a UI quad into a scaled target that does not sample a scaled texture
     // is squeezed. NX_UW_CAMERA=0 (no camera patch): every geometry draw is squeezed, a world-and-UI shrink.
-    static const bool cam_patch = !(std::getenv("NX_UW_CAMERA") && std::getenv("NX_UW_CAMERA")[0] == '0');
+    static const bool cam_patch = nx::env_flag("NX_UW_CAMERA", true);
     const bool aniso = (*g_uw).on && ((*g_uw).ax() != 1.0f || (*g_uw).ay() != 1.0f);
     if (uw_on() && cam_patch && !(*g_uw).on && t.color_count && t.colors[0]) {
         const Texture* lt = get<Texture>(t.colors[0]);
@@ -1283,7 +1283,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         if (ok && (mx < 0.49f || my < 0.49f)) key.uw_x = ui_x = (*g_uw).ax() < 1.0f ? (*g_uw).ax() : -(*g_uw).ay();
     }
     // A pass over the whole widened target (not the squeezed UI) sees gl_FragCoord in the game's 16:9 units.
-    static const bool fc_off = std::getenv("NX_UW_FRAGCOORD") && std::getenv("NX_UW_FRAGCOORD")[0] == '0';
+    static const bool fc_off = !nx::env_flag("NX_UW_FRAGCOORD", true);
     if (aniso && !fc_off && fs_reads_fragcoord(fs)) {
         const bool wide = (*g_uw).ax() < 1.0f;
         if (ui_x != 0 && key.uw_x == ui_x) {  // the squeezed UI: its 16:9 middle starts this many pixels in
@@ -1425,7 +1425,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     static const std::string dump_fs = [] { const char* e = std::getenv("NX_DUMP_ON_FS"); return std::string(e ? e : ""); }();
     static const uint64_t dump_from = [] { const char* e = std::getenv("NX_DUMP_FROM"); return e ? std::strtoull(e, nullptr, 10) : 0; }();
     if (!dump_fs.empty() && fs && g_frame >= dump_from && dump_fs.find(fs->hash) != std::string::npos && g_dump_draws < 400 &&
-        t.colors[0] && image_of(t.colors[0]) && (std::getenv("NX_DUMP_ANY") || image_of(t.colors[0])->view_type == VK_IMAGE_VIEW_TYPE_CUBE ||
+        t.colors[0] && image_of(t.colors[0]) && (nx::env_flag("NX_DUMP_ANY") || image_of(t.colors[0])->view_type == VK_IMAGE_VIEW_TYPE_CUBE ||
                                                            image_of(t.colors[0])->view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)) {
         debug_dump_add(t.colors[0]);
         for (const ResolvedTexture& r : (*g_textures).resolved) debug_dump_add(r.texture);
@@ -1495,7 +1495,7 @@ void draw_log_stats() {
             (unsigned long long)*g_merge_runs, double(*g_merge_draws) / double(*g_merge_runs),
             (unsigned long long)*g_merge_fallbacks, (unsigned long long)*g_merge_quick);
     *g_merge_runs = *g_merge_draws = *g_merge_fallbacks = *g_merge_quick = 0;
-    if (std::getenv("NX_MERGE_WHY")) {
+    if (nx::env_flag("NX_MERGE_WHY")) {
         std::string w;
         for (int k = 0; k < 20; k++) w += " " + std::to_string((*g_merge_why)[k]), (*g_merge_why)[k] = 0;
         log("nvn: draw merging refused by reason:%s", w.c_str());
@@ -1542,7 +1542,7 @@ void pass_end_only(VkCommandBuffer cb, int reason) {
     // Narrow (PHASE4.md G4; NX_PASS_BARRIER_NARROW=1): the later stages only, so the next pass's vertex work and
     // binning may start while this one finishes. A draw whose vertex shader samples a rendered image gets a barrier
     // of its own first (vertex_read_barrier). By default ALL_COMMANDS, as before.
-    static const bool no_barrier = std::getenv("NX_NO_PASS_BARRIER") != nullptr;
+    static const bool no_barrier = nx::env_flag("NX_NO_PASS_BARRIER");
     if (!no_barrier) {
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |

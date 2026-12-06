@@ -1,5 +1,6 @@
 // The VkImage behind an NVN texture, and its layout transitions (split from nvn_vk.cpp). Under the GPU lock.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -87,8 +88,7 @@ std::map<StorageKey, std::weak_ptr<GpuImage>> g_live_images;
 std::map<StorageKey, std::shared_ptr<GpuImage>> g_kept_targets;
 bool keep_targets() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_RT_KEEP");
-        return !(e && e[0] == '0');
+        return nx::env_flag("NX_RT_KEEP", true);
     }();
     return on;
 }
@@ -121,12 +121,12 @@ GpuImage* image_of(uint64_t guest) {
                   uint32_t(t->swizzle[3]) << 24;
     // Swizzles apply when sampling (sampled_view, #44): neither the key's nor a pool view's keeps textures from sharing.
     // With them, the shadow map and the UI's text strips were sampled as stale uploads (#46). Env: bisecting.
-    static const bool key_swizzle = std::getenv("NX_KEY_SWIZZLE") != nullptr;
+    static const bool key_swizzle = nx::env_flag("NX_KEY_SWIZZLE");
     if (!key_swizzle) swizzle = 0;
     StorageKey key{t->memory, t->format, t->width, t->height, t->depth, t->levels, t->target, t->samples, swizzle, t->shadow};
-    static const bool share = std::getenv("NX_NO_IMAGE_SHARE") == nullptr;  // bisecting
+    static const bool share = !nx::env_flag("NX_NO_IMAGE_SHARE");  // bisecting
     // An R8 image widened for alpha-from-red keeps its own.
-    static const bool old_rule = std::getenv("NX_SHARE_NO_POOL_SWIZZLE") != nullptr;  // bisecting
+    static const bool old_rule = nx::env_flag("NX_SHARE_NO_POOL_SWIZZLE");  // bisecting
     bool widened = t->format == 0x1 && t->pool_swizzle == 0x02010101u;
     if (share && t->memory && (old_rule ? t->pool_swizzle == 0 : !widened))
         if (auto it = g_live_images.find(key); it != g_live_images.end())
@@ -153,7 +153,7 @@ GpuImage* image_of(uint64_t guest) {
     // R11G11B10F (nvn_format.cpp): views keep the image's format, copies to and from guest memory are skipped (the
     // host stores it differently), texture copies become blits.
     // Bisecting: NX_HDR_NO_UPGRADE (none), NX_HDR_UPGRADE=window|targets (only those).
-    static const bool no_upgrade = std::getenv("NX_HDR_NO_UPGRADE") != nullptr;
+    static const bool no_upgrade = nx::env_flag("NX_HDR_NO_UPGRADE");
     static const std::string only = std::getenv("NX_HDR_UPGRADE") ? std::getenv("NX_HDR_UPGRADE") : "";
     // Screen-sized ones only (nvn_ultrawide.cpp's screen targets): the game's small RGB10A2 targets (354x290, 132x60:
     // effects of the opening and the transitions) are written past 0..1 and relied on the clamp; as floats they flashed.
@@ -195,7 +195,7 @@ GpuImage* image_of(uint64_t guest) {
     uint32_t largest = std::max({img->width, img->height, img->depth}), fit = 1;
     while (largest >>= 1) fit++;
     img->levels = std::min(img->levels, fit);
-    if (is3d && std::getenv("NX_TRACE_3D")) {
+    if (is3d && nx::env_flag("NX_TRACE_3D")) {
         log("3d texture %llx: %ux%ux%u fmt %#x levels %u flags %#x mem %llx +%llx", (unsigned long long)guest, t->width,
             t->height, t->depth, t->format, t->levels, t->flags, (unsigned long long)t->memory,
             (unsigned long long)t->storage_size);
@@ -263,9 +263,9 @@ GpuImage* image_of(uint64_t guest) {
         static const bool all = [] {
             const char* e = std::getenv("NX_STORAGE_ALL");
 #if defined(__ANDROID__)
-            return e && e[0] == '1';
+            return nx::env_flag_value(e);
 #else
-            return !(e && e[0] == '0');
+            return (!e || nx::env_flag_value(e));
 #endif
         }();
         img->storage = !compressed && !aspect && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) &&

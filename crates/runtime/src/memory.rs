@@ -209,7 +209,7 @@ fn page_size() -> u64 {
 }
 
 fn write_watch_enabled() -> bool {
-    !matches!(std::env::var("NX_WRITE_WATCH"), Ok(v) if v.starts_with('0'))
+    acnh_envflag::flag_or("NX_WRITE_WATCH", true)
 }
 
 fn vm_set_locked(vm: &mut BTreeMap<u64, AcnhVmInfo>, addr: u64, size: u64, state: u32, perm: u32) {
