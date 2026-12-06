@@ -79,7 +79,11 @@ export component MainWindow inherits Window {
     in property <[string]> saves-backups;
     in property <string> saves-message;
     in property <string> saves-position;
-    in-out property <int> saves-offset;
+    // The focused backup among the shown rows (-1: the buttons have the focus) and the line
+    // Restore writes under the backups.
+    in property <int> saves-selected: -1;
+    in property <string> saves-note;
+    callback saves-row-clicked(int);
     in property <bool> saves-has-previous;
     in property <bool> saves-has-next;
     callback saves-scroll(int);
@@ -220,6 +224,9 @@ export component MainWindow inherits Window {
             has-next: root.saves-has-next;
             relay: root.saves-relay;
             sync-enabled: root.saves-sync-enabled;
+            selected: root.saves-selected;
+            note: root.saves-note;
+            row-clicked(row) => { root.pointer-used(); root.saves-row-clicked(row); }
             back => { root.pointer-used(); root.clicked(PadTarget.back); }
             previous => { root.pointer-used(); root.saves-scroll(-1); }
             next => { root.pointer-used(); root.saves-scroll(1); }
