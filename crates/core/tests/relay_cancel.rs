@@ -1,7 +1,7 @@
 //! Backing out of a Game Mode sign-in: the poll stops, and nothing is written.
 #![cfg(feature = "relay")]
 
-use acnh_core::relay::{finish_sign_in_cancellable, start_sign_in};
+use acnh_core::relay::{finish_sign_in_cancellable, start_sign_in_with_mode};
 use save_relay::creds::{CredentialStore, MemoryStore};
 use save_relay::fake::FakeDrive;
 use save_relay::http::{Request, Response, Transport};
@@ -39,7 +39,6 @@ fn a_cancelled_device_flow_poll_ends_with_an_error_and_writes_nothing() {
         data: root.join("data"),
     };
     std::fs::create_dir_all(&dirs.config).unwrap();
-    std::env::set_var("XDG_CURRENT_DESKTOP", "gamescope");
     let creds = MemoryStore::new();
     let cancel = Arc::new(AtomicBool::new(false));
     #[allow(clippy::arc_with_non_send_sync)]
@@ -48,7 +47,7 @@ fn a_cancelled_device_flow_poll_ends_with_an_error_and_writes_nothing() {
         polls: AtomicUsize::new(0),
         cancel: cancel.clone(),
     });
-    start_sign_in(Service::Gdrive, &dirs, &creds, transport.clone()).unwrap();
+    start_sign_in_with_mode(Service::Gdrive, &dirs, &creds, transport.clone(), true).unwrap();
     assert!(creds
         .get(&service::pending_account(Service::Gdrive))
         .unwrap()
@@ -81,6 +80,5 @@ fn a_cancelled_device_flow_poll_ends_with_an_error_and_writes_nothing() {
         .unwrap()
         .is_none());
 
-    std::env::remove_var("XDG_CURRENT_DESKTOP");
     let _ = std::fs::remove_dir_all(&root);
 }

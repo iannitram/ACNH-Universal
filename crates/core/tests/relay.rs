@@ -2,7 +2,7 @@
 
 use acnh_core::launch::{Keep, Relay, Sync};
 use acnh_core::relay::{
-    finish_sign_in, forget, map_sync, open, setup_nextcloud, start_sign_in, SaveRelay,
+    finish_sign_in, forget, map_sync, open, setup_nextcloud, start_sign_in_with_mode, SaveRelay,
 };
 use save_relay::api::{Action, Held, Side, SyncData, SyncReport};
 use save_relay::clients::DROPBOX_REDIRECT;
@@ -591,9 +591,9 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
     let (root, dirs) = temp_dirs("sign-in");
     let creds = MemoryStore::new();
 
-    std::env::set_var("XDG_CURRENT_DESKTOP", "gamescope");
     let drive = Arc::new(FakeDrive::new());
-    let prompt = start_sign_in(Service::Gdrive, &dirs, &creds, drive.clone()).unwrap();
+    let prompt =
+        start_sign_in_with_mode(Service::Gdrive, &dirs, &creds, drive.clone(), true).unwrap();
     assert!(prompt.code.is_some());
     assert!(prompt.url.contains("google.com/device"), "{}", prompt.url);
     finish_sign_in(Service::Gdrive, &dirs, &creds, drive, "").unwrap();
@@ -604,10 +604,9 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
         .unwrap()
         .is_some());
 
-    std::env::remove_var("XDG_CURRENT_DESKTOP");
-    std::env::remove_var("SteamGamepadUI");
     let dropbox = Arc::new(FakeDropbox::new());
-    let prompt = start_sign_in(Service::Dropbox, &dirs, &creds, dropbox.clone()).unwrap();
+    let prompt =
+        start_sign_in_with_mode(Service::Dropbox, &dirs, &creds, dropbox.clone(), false).unwrap();
     assert!(prompt.code.is_none());
     assert!(prompt.url.contains("redirect_uri"), "{}", prompt.url);
     let state = query_param(&prompt.url, "state").unwrap();
@@ -620,6 +619,32 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
     );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+/// #678: the waiting desktop sign-in is held in the process. `forget` for another save-relay
+/// folder (another machine in a test, another test on another thread) must leave it alone.
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn forget_for_another_folder_keeps_a_waiting_desktop_sign_in() {
+    let (root, dirs) = temp_dirs("sign-in-kept");
+    let (other_root, other) = temp_dirs("sign-in-other");
+    let creds = MemoryStore::new();
+    let dropbox = Arc::new(FakeDropbox::new());
+    let prompt =
+        start_sign_in_with_mode(Service::Dropbox, &dirs, &creds, dropbox.clone(), false).unwrap();
+    forget(&other, &MemoryStore::new()).unwrap();
+    let state = query_param(&prompt.url, "state").unwrap();
+    let redirect = format!("{DROPBOX_REDIRECT}?code={SIGN_IN_CODE}&state={state}");
+    // Another folder cannot finish this sign-in either.
+    assert!(finish_sign_in(Service::Dropbox, &other, &creds, dropbox.clone(), &redirect).is_err());
+    finish_sign_in(Service::Dropbox, &dirs, &creds, dropbox, &redirect).unwrap();
+    let account = service::token_account(Service::Dropbox, "fake@example.com").unwrap();
+    assert_eq!(
+        creds.get(&account).unwrap().unwrap().expose(),
+        REFRESH_TOKEN
+    );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&other_root);
 }
 
 #[test]

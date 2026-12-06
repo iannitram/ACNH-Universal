@@ -350,11 +350,13 @@ mod system {
                     "Another program is using the sign-in port. Close it and try again.".to_owned()
                 })?)
             };
-            let prompt = acnh_core::relay::start_sign_in(
+            // The flow follows the Game Mode just decided, not a second read of the environment.
+            let prompt = acnh_core::relay::start_sign_in_with_mode(
                 relay_service(service),
                 &self.dirs,
                 &*creds,
                 transport,
+                game_mode,
             )
             .map_err(|error| plain_error(&error))?;
             // Keep the listener only if nobody backed out: check under the lock, so a Cancel

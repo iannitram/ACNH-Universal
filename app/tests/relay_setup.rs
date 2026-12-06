@@ -952,3 +952,33 @@ fn signing_in_again_to_the_same_account_still_asks_for_a_recheck() {
     }
     assert!(settings.take_changed(), "same account, still a recheck");
 }
+
+/// #678: the adapter decides Game Mode once (its injected check) and the sign-in it starts
+/// follows that answer, whatever this process's environment says: a Game Mode Google Drive
+/// sign-in shows a code and opens no browser.
+#[test]
+fn a_game_mode_sign_in_follows_the_injected_check_not_the_environment() {
+    let machine = Machine::new();
+    let creds = machine.creds.clone();
+    let setup = SystemSetup::with(
+        machine.dirs.clone(),
+        Arc::new(move || {
+            #[allow(clippy::arc_with_non_send_sync)]
+            let drive: Arc<dyn Transport> = Arc::new(save_relay::fake::FakeDrive::new());
+            (
+                Box::new(Shared(creds.clone())) as Box<dyn CredentialStore>,
+                drive,
+            )
+        }),
+        Arc::new(|| true),
+        Arc::new(|_| panic!("Game Mode has no browser to open")),
+        "desktop".into(),
+    );
+    let prompt = setup
+        .start_sign_in(Service::GoogleDrive, &|| false)
+        .unwrap();
+    assert!(prompt.code.is_some(), "{}", prompt.url);
+    assert!(prompt.url.contains("google.com/device"), "{}", prompt.url);
+    assert!(!prompt.browser);
+    setup.cancel_sign_in();
+}
