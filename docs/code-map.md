@@ -217,7 +217,7 @@ Header drift (#402): `acnh_runtime.h` is generated into `OUT_DIR` on every build
 
 ### C++ that stays (SPEC M13)
 
-The owner's ruling of 2026-12-04 on #352, quoted in SPEC M13: the C++ below stays for 1.0, by category, and is ported after 1.0, saves first (#795). The renderer, the overlay and `games/acnh/` stay as SPEC already allowed. Online play (hostnet, ssl, npns, Nextendo, Mbed TLS) and `mod_manager` were deleted by the same ruling (#719, #720), and upstream's C++ Prepare left the APK (#721). One row per top-level file in `runtime/src` at `e0658889` (45 `.cpp`/`.mm` files outside the renderer); a new C++ file there needs a row here and a category from the ruling, or the owner's word.
+The owner's ruling of 2026-12-04 on #352, quoted in SPEC M13: the C++ below stays for 1.0, by category, and is ported after 1.0, saves first (#795). The renderer, the overlay and `games/acnh/` stay as SPEC already allowed. Online play (hostnet, ssl, npns, Nextendo, Mbed TLS) and `mod_manager` were deleted by the same ruling (#719, #720), and upstream's C++ Prepare left the APK (#721). Every top-level file in `runtime/src` at `e0658889` (45 `.cpp`/`.mm` files outside the renderer) is named in its category's row; a new C++ file there needs a place here and a category from the ruling, or the owner's word.
 
 | Category (#352) | Files in `runtime/src` (lines) | What they are |
 |---|---|---|
