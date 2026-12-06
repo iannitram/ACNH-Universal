@@ -160,7 +160,14 @@ struct FileHashes {
 }
 
 fn hash_file_streaming(path: &Path) -> Result<FileHashes> {
-    let mut file = File::open(path)?;
+    hash_reader_streaming(&mut File::open(path)?)
+}
+
+/// The size, SHA-256 and Dropbox `content_hash` of everything `reader` holds. Dropbox's rule
+/// (<https://www.dropbox.com/developers/reference/content-hash>): the SHA-256 of the
+/// concatenated SHA-256 digests of each 4 MiB block. No bytes means no blocks, so an empty
+/// file hashes to the SHA-256 of nothing (#755, as save-relay `src/dropbox/upload.rs`).
+fn hash_reader_streaming(reader: &mut dyn Read) -> Result<FileHashes> {
     let mut sha = Sha256::new();
     let mut block_hashes = Vec::new();
     let mut block_hasher = Sha256::new();
@@ -169,7 +176,11 @@ fn hash_file_streaming(path: &Path) -> Result<FileHashes> {
     let mut buf = vec![0u8; IO_BUF_SIZE];
 
     loop {
-        let n = file.read(&mut buf)?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
         if n == 0 {
             break;
         }
@@ -188,7 +199,7 @@ fn hash_file_streaming(path: &Path) -> Result<FileHashes> {
             }
         }
     }
-    if block_pos > 0 || total == 0 {
+    if block_pos > 0 {
         block_hashes.extend_from_slice(&block_hasher.finalize());
     }
     let content_digest = Sha256::digest(&block_hashes);
@@ -480,4 +491,60 @@ pub fn collect_linux_cloud_files(
     walk_dir_sorted(&install_dir.join("mods"), "mods", &mut files)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn hashes_of(bytes: &[u8]) -> FileHashes {
+        hash_reader_streaming(&mut std::io::Cursor::new(bytes)).unwrap()
+    }
+
+    #[test]
+    fn empty_file_content_hash_is_sha256_of_no_blocks() {
+        // Dropbox's content_hash for a 0-byte file: SHA-256 of the empty string (#755).
+        let hashes = hashes_of(&[]);
+        assert_eq!(hashes.size, 0);
+        assert_eq!(
+            hashes.dropbox_content_hash,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(hashes.sha256, hashes.dropbox_content_hash);
+    }
+
+    #[test]
+    fn small_file_content_hash_is_sha256_of_its_one_block_hash() {
+        let hashes = hashes_of(b"hello");
+        let expected = Sha256::digest(Sha256::digest(b"hello"));
+        assert_eq!(hashes.dropbox_content_hash, hex(&expected));
+    }
+
+    #[test]
+    fn multi_block_content_hash_concatenates_each_block_hash() {
+        // One full 4 MiB block, a second full block and a 3-byte tail: three block hashes.
+        let mut data = vec![0u8; 2 * DROPBOX_HASH_BLOCK + 3];
+        for (i, byte) in data.iter_mut().enumerate() {
+            *byte = (i % 251) as u8;
+        }
+        let mut blocks = Vec::new();
+        for chunk in data.chunks(DROPBOX_HASH_BLOCK) {
+            blocks.extend_from_slice(&Sha256::digest(chunk));
+        }
+        let hashes = hashes_of(&data);
+        assert_eq!(hashes.size, data.len() as u64);
+        assert_eq!(hashes.dropbox_content_hash, hex(&Sha256::digest(&blocks)));
+        assert_eq!(hashes.sha256, hex(&Sha256::digest(&data)));
+    }
+
+    #[test]
+    fn exact_block_multiple_adds_no_empty_trailing_block() {
+        let data = vec![7u8; DROPBOX_HASH_BLOCK];
+        let expected = Sha256::digest(Sha256::digest(&data));
+        assert_eq!(hashes_of(&data).dropbox_content_hash, hex(&expected));
+    }
 }
