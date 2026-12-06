@@ -1,6 +1,7 @@
 // Thin C++ wrapper forwarding the Horizon kernel, synchronization, IPC, and diagnostics
 // to kernel/diag.rs.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <atomic>
 #include <cstdarg>
 #include <cstddef>
@@ -487,7 +488,7 @@ void svc_profile_report(uint64_t frames, int role) {
 // NX_FRAME_PROFILE, as kernel/diag.rs reads it; nvn_queue.cpp asks for it (the C++ kernel defined it
 // before the Rust port).
 bool frame_profile_on() {
-    static const bool on = std::getenv("NX_FRAME_PROFILE") != nullptr;
+    static const bool on = nx::env_flag("NX_FRAME_PROFILE");
     return on;
 }
 

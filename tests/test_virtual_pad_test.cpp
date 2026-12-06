@@ -246,9 +246,38 @@ void test_schedule() {
     CHECK(!clamped && steps[0].at_ms == 9500 && floor_ms == 9500);
 }
 
+#ifdef NX_PAD_FIXTURE
+// The hot-plug script the Mac run uses (tests/mac/hotplug.pad, #124) parses: attach, a joining press, detach, attach
+// again, in that order.
+void test_hotplug_fixture() {
+    std::FILE* f = std::fopen(NX_PAD_FIXTURE, "rb");
+    CHECK(f != nullptr);
+    if (!f) return;
+    std::string text;
+    char buf[4096];
+    for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) text.append(buf, n);
+    std::fclose(f);
+
+    std::vector<PadStep> steps;
+    std::string error;
+    CHECK(parse_pad_script(text, steps, error));
+    if (!error.empty()) std::fprintf(stderr, "hotplug.pad: %s\n", error.c_str());
+    std::vector<PadStep::Kind> plugs;
+    for (const PadStep& s : steps) {
+        if (s.kind == PadStep::Kind::Attach || s.kind == PadStep::Kind::Detach) plugs.push_back(s.kind);
+    }
+    CHECK((plugs == std::vector<PadStep::Kind>{PadStep::Kind::Attach, PadStep::Kind::Detach, PadStep::Kind::Attach}));
+    // Steps follow the last attach (the press that joins it again).
+    CHECK(!steps.empty() && steps.back().kind != PadStep::Kind::Attach);
+}
+#endif
+
 }  // namespace
 
 int main() {
+#ifdef NX_PAD_FIXTURE
+    test_hotplug_fixture();
+#endif
     test_valid_script();
     test_button_names();
     test_axis_names();

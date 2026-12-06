@@ -65,8 +65,14 @@ mod tests {
         assert_eq!(page.focus(), FocusTarget::Saves);
         page.handle(Nav::Accept);
         assert!(page.saves_open());
-        assert_eq!(super::saves::navigate(0, 5, Nav::Down), (1, false));
-        assert_eq!(super::saves::navigate(1, 5, Nav::Back), (1, true));
+        let backups: Vec<String> = (1..=5).map(|day| format!("2026010{day}-000000")).collect();
+        let mut saves = super::saves::SavesCursor::default();
+        saves.nav(&backups, Nav::Up);
+        assert_eq!(saves.row, Some(2));
+        assert_eq!(
+            saves.nav(&backups, Nav::Back),
+            super::saves::SavesStep::Close
+        );
         page.handle(Nav::Back);
         assert!(!page.saves_open());
         for (nav, target) in [

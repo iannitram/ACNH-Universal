@@ -14,6 +14,7 @@
 // those keep their copies (nvn_written.cpp). The GPU then reads the game's bytes when it runs, not as they were when
 // the replay got to them.
 #include "nvn.h"
+#include "nx/env_flag.h"
 #include "nvn_draw_state.h"
 #include "nvn_vk.h"
 #include "platform.h"
@@ -43,7 +44,7 @@ bool wanted() {
     if (!vk_physical() || !p_vkGetPhysicalDeviceProperties) return false;
     static const bool on = [] {
         const char* e = std::getenv("NX_ZERO_COPY");
-        if (e) return e[0] != '0';  // an explicit value always wins
+        if (e) return nx::env_flag_value(e);  // an explicit value always wins
         // Mali advertises dma-buf export, but its driver cannot map the exported FD back into the process: each pool
         // allocated a Vulkan buffer, exported an FD and tore it down again ("mmap of the dma-buf" for every eligible
         // pool). NX_ZERO_COPY=1 keeps the path available there as an experiment. (The device is chosen before the

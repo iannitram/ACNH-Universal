@@ -38,11 +38,38 @@ SOFTWARE.
 - `crates/core/src/platform.rs` (atomic write): adapted from
   [iannitram/craft-libs](https://github.com/iannitram/craft-libs), commit `f3327e14ca55e6ff65ab82e629917b38a6590e3a`
   (`crates/atomic`), MIT OR Apache-2.0. The licence texts are the ones in the craft-libs repository.
-- `runtime/src/yield_backoff.h`: from [fedebuonco/nxrt](https://github.com/fedebuonco/nxrt), commit
-  `c41d913` (`runtime/yield_backoff.{c,h}`), Unlicense (public domain dedication). The header carries the credit.
+- `crates/runtime/src/kernel/state.rs` (`yield_backoff_sleep_ns`, `yield_backoff_progress`): adapted from
+  [fedebuonco/nxrt](https://github.com/fedebuonco/nxrt), commit `c41d913` (`runtime/yield_backoff.{c,h}`),
+  Unlicense (public domain dedication). The comment beside `yield_backoff_sleep_ns` carries the credit. (The C++
+  copy, `runtime/src/yield_backoff.h`, was removed in #327.)
 - `runtime/src/nvn/nvn_zero_copy.cpp` (Mali off by default): from
   [YousefMohsen0/ACNHRecomp](https://github.com/YousefMohsen0/ACNHRecomp), commit
   `dd72002a77e402fcf4877f8ff4bf7ac57a431fbc`, MIT. The header carries the credit.
+- `runtime/src/nvn/nvn_polygon.h` and `tests/polygon_offset_test.cpp` (polygon offset enables per mode): from
+  [marcantoinewilly/ACNHRecomp](https://github.com/marcantoinewilly/ACNHRecomp), commit
+  `df7485dfb8be4dd3438b059bf8b307ab0a0d1e5c` (closed upstream PR #104, unmerged), MIT. The headers carry the credit
+  (#469).
+- `games/acnh/budget.h` (the cScene reserve for Kapp'n's boat tours on 3.0.3): from
+  [darkwingduck32/ACNHRecomp](https://github.com/darkwingduck32/ACNHRecomp), commit `f77fbb55`, MIT. The header
+  carries the credit (#468).
+- `runtime/src/nvn/nvn_shaders.cpp` (`shader_for`: SPIR-V freed after load): from
+  [Rafacasari/ACNHRecomp](https://github.com/Rafacasari/ACNHRecomp), commit
+  `ae3953b352a8957e52af3a91c4a50f4f4aa2c6a1` (branch `perf/pipelines-memory`), MIT. The header carries the credit
+  (#742).
+- `runtime/src/nvn/nvn_ultrawide.cpp` (`projection_project`, the tool ring steady under DLSS / FSR),
+  `games/acnh/hooks.txt` and `games/acnh/hooks-3.0.3.txt`: from
+  [Rafacasari/ACNHRecomp](https://github.com/Rafacasari/ACNHRecomp), commit
+  `d90a9ad96c752501c484aab062e4cd42dc58eb02` (branch `fix/dlss-ui-jitter`), MIT. The header of
+  `nvn_ultrawide.cpp` carries the credit (#741).
+- `third_party/capstone/` (82 files): Capstone 5.0.7, trimmed to the core and the AArch64 back end, the
+  disassembler of upstream's C++ recompiler (`prepare/recomp/`, built on desktop):
+  [aquynh/capstone](https://github.com/aquynh/capstone) (now capstone-engine/capstone), BSD-3-Clause
+  (`third_party/capstone/LICENSE.TXT`); its LLVM-derived tables are under the LLVM licence (`LICENSE_LLVM.TXT`).
+  Release copies: licences/capstone/.
+- `third_party/save-relay/` (`save_relay.h`, `save_relay_jni.c`): the C interface and JNI glue of
+  [iannitram/save-relay](https://github.com/iannitram/save-relay), revision
+  `1bb84b888f43c531afe3181b0888098979df71cb`, MIT (`third_party/save-relay/LICENSE`); built into the Android app's
+  `lib<game>.so`, beside its Java port in `android/java/org/saverelay/`. Release copies: licences/save-relay/.
 
 ## Included in this repository under another licence
 
@@ -50,8 +77,8 @@ SOFTWARE.
   [tmouh/acnh-60fps](https://github.com/tmouh/acnh-60fps), commit
   `e5e03e64739334c9fbd36f19658b98e805f8ba8d`, CC BY-NC 4.0
   (https://creativecommons.org/licenses/by-nc/4.0/). The files keep their own licence and are not under this
-  repository's MIT licence. The patch is built into the player only when the SpeedFix switch is on (it is off by
-  default). Releases are free and non-commercial.
+  repository's MIT licence. The patch is built into the player only when the SpeedFix switch is on (it is on by
+  default on computers and off on Android and iPhone/iPad). Releases are free and non-commercial.
 
 ## Linked into the desktop launcher and command line (acnh-app, acnh-universal)
 
@@ -61,8 +88,10 @@ SOFTWARE.
 - `slint`: [slint-ui/slint](https://github.com/slint-ui/slint), the launcher's user interface, under the Slint
   Royalty-Free License 2.0 with attribution (ADR 0003). Its licence texts are in licences/rust/slint-<version>/.
   GUI powered by Slint (https://slint.dev). Copyright © SixtyFPS GmbH.
-- Capstone, the ARM64 disassembler the recompiler uses through the `capstone` crate: [aquynh/capstone](https://github.com/aquynh/capstone),
-  BSD-3-Clause; its LLVM-derived tables are under the LLVM licence (licences/capstone/).
+- Capstone, the ARM64 disassembler the recompiler uses through the `capstone` crate (Capstone 5.0.6, bundled by
+  `capstone-sys`): [aquynh/capstone](https://github.com/aquynh/capstone), BSD-3-Clause; its LLVM-derived tables are
+  under the LLVM licence (licences/capstone/). Through `acnh-core` -> `acnh-recomp` it is also built into
+  `acnh-runtime`, the players' and the Android and iOS apps' Rust library (below).
 
 ## Shipped with the desktop preparation
 
@@ -74,6 +103,8 @@ SOFTWARE.
 
 ## Linked into the players and the Android app
 
+- Capstone (the `capstone` crate, through `acnh-runtime` -> `acnh-core` -> `acnh-recomp`): as above, BSD-3-Clause
+  with LLVM-licence tables.
 - `libvpx`: [webm/libvpx](https://github.com/webm/libvpx), BSD-3-Clause; VP8 and VP9 decoding for the opening movie
   (built by tools/build_libvpx.sh, or taken from the system).
 - `libvorbis`: [xiph/vorbis](https://github.com/xiph/vorbis), BSD-3-Clause; Vorbis audio for the movies.
@@ -102,5 +133,5 @@ SOFTWARE.
 - [cesar527/ACNHRecomp](https://github.com/cesar527/ACNHRecomp), MIT: the thermal governor and handheld power modes.
 - [ZUlxian/ACNHRecomp](https://github.com/ZUlxian/ACNHRecomp), MIT: the plain game-folder import and the Windows port.
 - [fedebuonco/nxrt, nxrt-frontend](https://github.com/fedebuonco/nxrt), Unlicense: the shared runtime plan and the
-  launcher's Continue screen (the copied header is above).
-- [iannitram/save-relay](https://github.com/iannitram/save-relay), MIT: save synchronisation (linked, above).
+  launcher's Continue screen (the copied yield back-off is above).
+- [iannitram/save-relay](https://github.com/iannitram/save-relay), MIT: save synchronisation (copied and linked, above).

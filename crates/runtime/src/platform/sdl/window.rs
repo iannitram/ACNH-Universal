@@ -53,8 +53,7 @@ fn setting(key: &str) -> String {
 /// `NX_FULLSCREEN`, or the computer default when neither config.ini nor the environment sets it
 /// (#710). `config_apply` writes the same default into the environment before the window is made.
 fn fullscreen_requested() -> bool {
-    std::env::var("NX_FULLSCREEN").unwrap_or_else(|_| crate::config::DEFAULT_FULLSCREEN.to_string())
-        == "1"
+    acnh_envflag::flag_or("NX_FULLSCREEN", crate::config::DEFAULT_FULLSCREEN == "1")
 }
 
 fn parse_resolution(text: &str) -> Option<(i32, i32)> {

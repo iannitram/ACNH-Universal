@@ -842,7 +842,7 @@ pub use prepared::{
     lock_install_and_sweep, pull_prepared, pull_prepared_app, pull_prepared_app_with,
     pull_prepared_desktop, serve_prepared,
 };
-pub use publish::{publish_build, resume_dir};
+pub use publish::{check_bundled_mods, publish_build, resume_dir};
 pub use service::{
     pair_hub, prepared_root, pull_hub, pull_hub_prepared, pull_hub_prepared_app,
     pull_hub_prepared_app_with, pull_hub_prepared_desktop, read_fleet, report_hub,

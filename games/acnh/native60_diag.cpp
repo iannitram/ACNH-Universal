@@ -2,6 +2,7 @@
 //   <root>/scan1: candidate Vector3f near the camera target (heap scan); <root>/scan2: those that changed since;
 //   <root>/watchnow + "<address>" in <root>/watchaddr: writes "<address>" to watch.txt and raises SIGTRAP.
 #include <cmath>
+#include "nx/env_flag.h"
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -82,7 +83,7 @@ void rescan() {
 // sead::LookAtCamera::doUpdateMatrix (main+37e4624).
 void lookat_update(CPU& c) {
     nvn::temporal_lookat_hook(c);
-    if (!std::getenv("NX_NATIVE60_TRACE")) return;
+    if (!nx::env_flag("NX_NATIVE60_TRACE")) return;
     uint64_t address = c.x[0];
     if (address < kHeapBase || address >= kHeapBase + kHeapMax) return;
     // The field camera: looks down at a target 10 units above the ground.
@@ -112,7 +113,7 @@ void lookat_update(CPU& c) {
 
 template <uint64_t F>
 void entry_regs(CPU& c) {
-    if (!std::getenv("NX_NATIVE60_TRACE")) return;
+    if (!nx::env_flag("NX_NATIVE60_TRACE")) return;
     static int n = 0;
     if (n++ % 600 == 5)
         log("native60diag: entry main+%llx x0 %llx x1 %llx x2 %llx x3 %llx (lr %s)", (unsigned long long)F,

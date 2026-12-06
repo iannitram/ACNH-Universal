@@ -2,6 +2,7 @@
 // state; NX_TRACE_TARGET, NX_TRACE_FS_HASH, NX_TRACE_COUNT select them; NX_TRACE_VS_BLOCKS and NX_TRACE_GLYPHS add
 // uniform blocks and glyph records. Moved out of nvn_draw.cpp, which calls trace_draw() after every draw.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -118,13 +119,13 @@ void trace_cube_draw(const Targets& t, const ShaderInfo* vs, const ShaderInfo* f
 namespace {
 std::map<uint64_t, std::string> g_nan_writers;  // storage address -> the last compute shader bound to it
 bool trace_nan_on() {
-    static const bool on = std::getenv("NX_TRACE_NAN") != nullptr;
+    static const bool on = nx::env_flag("NX_TRACE_NAN");
     return on;
 }
 }  // namespace
 
 void trace_nan_dispatch(const ShaderInfo* cs) {
-    static const bool c8 = std::getenv("NX_TRACE_C8") != nullptr;  // each compute dispatch's storage ranges (and uniform c3..)
+    static const bool c8 = nx::env_flag("NX_TRACE_C8");  // each compute dispatch's storage ranges (and uniform c3..)
     static int dispatches = 0;
     static std::map<std::string, uint64_t> seen;
     if (c8 && seen[cs->hash]++ == 0)
@@ -209,7 +210,7 @@ bool snap_follow(const Targets& t, const ShaderInfo* vs, const ShaderInfo* fs, c
     }
     log("follow: draw %llu vs %s fs %s%s", (unsigned long long)(*g_stats).done, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
         tex.c_str());
-    static const bool nosnap = std::getenv("NX_SNAP_FOLLOW_NOSNAP") != nullptr;  // log only (8 MB per snapshot)
+    static const bool nosnap = nx::env_flag("NX_SNAP_FOLLOW_NOSNAP");  // log only (8 MB per snapshot)
     return !nosnap;
 }
 
@@ -388,7 +389,7 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
                 int((*g_state).color.blend_enable[0]), unsigned((*g_state).mask.mask[0]), tex.c_str());
         }
     // NX_TRACE_3D=1: draws into a slice of a 3D texture (a colour-grading LUT), briefly (400 at most).
-    static const bool trace_3d = std::getenv("NX_TRACE_3D") != nullptr;
+    static const bool trace_3d = nx::env_flag("NX_TRACE_3D");
     static int traced_3d = 0;
     // And draws into a 2D target over the memory of a 3D texture sampled since (an alias of the LUT).
     if (trace_3d && t.color_count && t.colors[0] && traced_3d < 400)
@@ -429,7 +430,7 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
         (live.trace_left && live.trace_left--)) {
         traced++;
         // NX_TRACE_VERTS=1: the first 3 vertices of stream 0 as floats and halves (8 words each at most).
-        if (std::getenv("NX_TRACE_VERTS") && !(*g_state).streams.empty())
+        if (nx::env_flag("NX_TRACE_VERTS") && !(*g_state).streams.empty())
             if (const Range& vb = (*g_state).vertex_buffers[0]; vb.address)
                 if (const auto* w = reinterpret_cast<const uint32_t*>(guest_bytes(vb.address))) {
                     uint32_t stride = (*g_state).streams[0].stride, words = std::min<uint32_t>(stride / 4, 8);
@@ -454,7 +455,7 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
             texture_for(handles[k], texture, si, &vw);
             Texture* tx = texture ? get<Texture>(texture) : nullptr;
             char b[96];
-            if (std::getenv("NX_TRACE_GLYPHS") || std::getenv("NX_TRACE_SAMPLERS"))  // NX_TRACE_SAMPLERS: only these
+            if (nx::env_flag("NX_TRACE_GLYPHS") || nx::env_flag("NX_TRACE_SAMPLERS"))  // NX_TRACE_SAMPLERS: only these
                 log("  sampler for t%zu: min %u mag %u wrap %u/%u/%u compare %u/%u reduction %u lod %g..%g bias %g aniso %g; "
                     "view levels %u+%u layers %u+%u swizzle %08x format %#x; texture levels %u swizzle %u%u%u%u pool %08x",
                     k, si.min_filter, si.mag_filter, si.wrap[0], si.wrap[1], si.wrap[2], si.compare_mode, si.compare_func,
@@ -467,12 +468,12 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
                           tx && tx->image && tx->image->rendered ? " rt" : "");
             tex += b;
         }
-        if (std::getenv("NX_TRACE_VS_BLOCKS"))
+        if (nx::env_flag("NX_TRACE_VS_BLOCKS"))
             if (const Range& u = (*g_state).uniforms[0][0]; u.address)
                 if (auto* f = reinterpret_cast<const float*>(guest_bytes(u.address)))
                     for (int row = 0; row < std::min<int>(int(u.size / 16), 36); row++)
                         log("  vs c3[%d]: %g %g %g %g", row, f[4 * row], f[4 * row + 1], f[4 * row + 2], f[4 * row + 3]);
-        for (int blk = 1; blk <= 3 && std::getenv("NX_TRACE_VS_BLOCKS"); blk++)
+        for (int blk = 1; blk <= 3 && nx::env_flag("NX_TRACE_VS_BLOCKS"); blk++)
             if (const Range& u = (*g_state).uniforms[0][blk]; u.address)
                 if (auto* f = reinterpret_cast<const float*>(guest_bytes(u.address)))
                     log("  vs c%d: %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", blk + 3, f[0], f[1], f[2], f[3],
@@ -486,7 +487,7 @@ void trace_draw(const Targets& t, uint32_t mode, bool indexed, const Cmd& c, con
                 for (uint64_t k = 0; k < std::min<uint64_t>(u.size / 16, 8); k++)
                     log("  fs c3[%llu] @%llx: %g %g %g %g", (unsigned long long)k, (unsigned long long)u.address,
                         f[4 * k], f[4 * k + 1], f[4 * k + 2], f[4 * k + 3]);
-        if (const Range& r = (*g_state).storage[0][0]; r.address && std::getenv("NX_TRACE_GLYPHS"))
+        if (const Range& r = (*g_state).storage[0][0]; r.address && nx::env_flag("NX_TRACE_GLYPHS"))
             if (auto* g = guest_bytes(r.address))
                 for (uint64_t k = 0; k < std::min<uint64_t>(r.size / 64, 3); k++) {
                     const uint32_t* w = reinterpret_cast<const uint32_t*>(g + 64 * k);
@@ -599,7 +600,7 @@ uint32_t read_uint(const uint8_t* p, uint32_t size, uint32_t k) {
 }  // namespace
 
 void trace_skin(bool indexed, const Cmd& c, const ShaderInfo* vs, const ShaderInfo* fs) {
-    static const bool on = std::getenv("NX_TRACE_SKIN") != nullptr;
+    static const bool on = nx::env_flag("NX_TRACE_SKIN");
     static std::map<const ShaderInfo*, int> seen;
     static int total = 0;
     if (!on || !vs || total >= 60) return;

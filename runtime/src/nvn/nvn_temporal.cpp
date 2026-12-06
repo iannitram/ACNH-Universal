@@ -16,6 +16,7 @@
 // of its own. The settings screen switches all of it while the game runs. NX_TEMPORAL_TRACE=1: the cameras the hooks
 // see, once a second.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -95,7 +96,7 @@ float halton(uint32_t i, uint32_t base) {
 }
 
 bool trace_on() {
-    static const bool on = std::getenv("NX_TEMPORAL_TRACE") != nullptr;
+    static const bool on = nx::env_flag("NX_TEMPORAL_TRACE");
     return on;
 }
 
@@ -215,7 +216,7 @@ Backend backend() {
 bool temporal_capable() {
     static const bool c = [] {
 #if defined(_WIN32) && (defined(NX_FFX) || defined(NX_DLSS))
-        if (std::getenv("NX_TEMPORAL_LIVE") && std::getenv("NX_TEMPORAL_LIVE")[0] == '0') return backend() != Backend::None;
+        if (!nx::env_flag("NX_TEMPORAL_LIVE", true)) return backend() != Backend::None;
         return true;
 #else
         return false;
@@ -241,7 +242,7 @@ float temporal_render_ratio() { return uw_render_ratio(); }
 // Object motion vectors (nvn_spirv_motion.cpp): the patch and its push constants in every pipeline when temporal AA
 // can be on (temporal_capable), unless NX_TAA_OBJECT_MOTION=0; kept per draw only while it is on.
 bool temporal_object_motion_on() {
-    static const bool on = temporal_capable() && !(std::getenv("NX_TAA_OBJECT_MOTION") && std::getenv("NX_TAA_OBJECT_MOTION")[0] == '0');
+    static const bool on = temporal_capable() && nx::env_flag("NX_TAA_OBJECT_MOTION", true);
     return on;
 }
 bool temporal_object_motion_active() { return temporal_object_motion_on() && temporal_on(); }
@@ -544,7 +545,7 @@ bool ffx_create(uint32_t w, uint32_t h, uint32_t dw, uint32_t dh) {
     cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     // The scene is linear light before the tonemap; its exposure is the game's own (FSR measures one).
     cd.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
-    if (std::getenv("NX_FSR_DEBUG")) cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING | FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION;
+    if (nx::env_flag("NX_FSR_DEBUG")) cd.flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING | FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION;
     cd.maxRenderSize = {w, h}, cd.maxUpscaleSize = {dw, dh};
     cd.fpMessage = ffx_message;
     ffxCreateBackendVKDesc be{};
@@ -781,7 +782,7 @@ void mv_readback(VkCommandBuffer cb, const TemporalFrame& fr) {
 }
 
 bool push_view() {
-    static const bool view = std::getenv("NX_TAA_MV_VIEW") != nullptr;
+    static const bool view = nx::env_flag("NX_TAA_MV_VIEW");
     return view;
 }
 
@@ -929,7 +930,7 @@ bool dispatch(const TemporalInputs& in, const TemporalFrame& fr) {
     dd.cameraNear = fr.n, dd.cameraFar = fr.f;
     dd.cameraFovAngleVertical = 2.0f * std::atan(fr.tan_half);
     dd.viewSpaceToMetersFactor = 0.1f;  // the island's grid: 10 units a tile, about a metre
-    dd.flags = std::getenv("NX_FSR_DEBUG") ? FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW : 0;
+    dd.flags = nx::env_flag("NX_FSR_DEBUG") ? FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW : 0;
     if (ffxReturnCode_t r = g.fx.dispatch(&g.ctx, &dd.header); r != FFX_API_RETURN_OK) {
         if (g.failed < 5) log("nvn/fsr: ffxDispatch failed (%u)", r);
         return false;
@@ -952,7 +953,7 @@ void ffx_fg_prepare(const TemporalInputs& in, const TemporalFrame& fr, uint32_t 
 // the static objects' motion read about a pixel each frame, following the jitter (DLSS told the next frame's jitter:
 // a heat-haze vibration, 1.5 screen pixels when upscaling); with this, 0.00. NX_TAA_LAG=0: as before.
 void temporal_allow(std::shared_ptr<const TemporalFrame> frame) {
-    static const bool lag = !(std::getenv("NX_TAA_LAG") && std::getenv("NX_TAA_LAG")[0] == '0');
+    static const bool lag = nx::env_flag("NX_TAA_LAG", true);
     static std::shared_ptr<const TemporalFrame> held;
     if (lag) std::swap(held, frame);
     *t_frame = std::move(frame);
@@ -1026,7 +1027,7 @@ void temporal_motion_draw(VkCommandBuffer cb, VkPipelineLayout layout, const Sha
             log("temporal: object motion: %llu draws, %llu with last frame's, %llu past the budget", (unsigned long long)om.draws,
                 (unsigned long long)om.matched, (unsigned long long)om.full);
         static uint64_t next_ex = 0;
-        if (uint64_t now = plat::monotonic_ns(); std::getenv("NX_TAA_MOTION_LOG") && now >= next_ex && (next_ex = now + 2'000'000'000))
+        if (uint64_t now = plat::monotonic_ns(); nx::env_flag("NX_TAA_MOTION_LOG") && now >= next_ex && (next_ex = now + 2'000'000'000))
             log("temporal: object motion: %llu draws kept, %llu matched (rigid %llu, %llu matched); %llu past the size limit "
                 "(%u..%u vertices, %llu in all)",
                 (unsigned long long)om.draws, (unsigned long long)om.matched, (unsigned long long)g_rigid.draws,
@@ -1139,7 +1140,7 @@ GpuImage* temporal_sample_redirect(GpuImage* img) {
     return img;
 }
 void temporal_tonemap_done() {
-    static const bool trace = std::getenv("NX_TAA_REDIRECT_LOG") != nullptr;
+    static const bool trace = nx::env_flag("NX_TAA_REDIRECT_LOG");
     if (trace) {
         g_redirects.frames += g.redirect_to ? 1 : 0;
         if (const uint64_t now = plat::monotonic_ns(); now >= g_redirects.next) {
@@ -1249,7 +1250,7 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
             uint32_t reactive;  // the buffer's entry where its reactive half starts (0: none this frame)
             float reactive_scale;
         } push{};
-        static const bool view = std::getenv("NX_TAA_MV_VIEW") != nullptr;
+        static const bool view = nx::env_flag("NX_TAA_MV_VIEW");
         push.objects = (objects && !reset ? 1 : 0) | (view ? 2 : 0);
         // NX_TAA_OBJECT_LIMIT: pixels at 1440 lines (default 24): a run's or a bug's own motion in a frame stays under.
         static const float limit = std::getenv("NX_TAA_OBJECT_LIMIT") ? float(std::atof(std::getenv("NX_TAA_OBJECT_LIMIT"))) : 24.0f;
@@ -1289,7 +1290,7 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
         return;
     }
 
-    if (std::getenv("NX_TAA_PROBE")) {
+    if (nx::env_flag("NX_TAA_PROBE")) {
         mv_readback(cb, *fr);
         static uint64_t next = 0, burst = 0;
         if (const uint64_t now = plat::monotonic_ns(); now >= next) next = now + 1'000'000'000, burst = 4;
@@ -1529,7 +1530,7 @@ bool fg_make_context(const VkSwapchainCreateInfoKHR& ci) {
 // Read live (the settings screen): nvn_vk.cpp makes the swapchain again, through AMD's or not, when this changes.
 bool ffx_fg_wanted() {
     std::string v = config_get("video.frame_gen", "off");
-    if (const char* e = config_env_override("NX_FFX_FRAMEGEN")) v = e[0] == '1' ? "fsr" : "off";
+    if (const char* e = config_env_override("NX_FFX_FRAMEGEN")) v = nx::env_flag_value(e) ? "fsr" : "off";
     return v == "fsr" && temporal_on();  // its depth and motion vectors are temporal AA's
 }
 
@@ -1779,7 +1780,7 @@ void ffx_fg_ui_split(VkCommandBuffer cb, VkImage backbuffer, uint32_t slot) {
         return props.vendorID != 0x1002;
     }();
     const char* split_override = std::getenv("NX_FG_UI_SPLIT");
-    if (split_override ? split_override[0] == '0' :
+    if (split_override ? !nx::env_flag_value(split_override) :
                          !config_get_bool("video.framegen_ui_split", split_by_default)) return;
     const VkImage hudless = fg.hudless[slot];
     if (!fg.swapchain_ctx || !hudless || !split_init()) return;

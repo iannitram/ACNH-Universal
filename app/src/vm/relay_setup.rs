@@ -1,5 +1,5 @@
 //! Setting up save sync (the brief's `RelaySetup`), shared by the guided first run (step 5) and
-//! Settings' "Sign in again". Nextcloud takes a server, a user name and an app password, each
+//! Settings' "Change account". Nextcloud takes a server, a user name and an app password, each
 //! typed on the on-screen keyboard (`text_entry`). Google Drive and Dropbox sign in through the
 //! browser on a desktop; in Game Mode the page shows a code and a URL for a phone and waits.
 //!

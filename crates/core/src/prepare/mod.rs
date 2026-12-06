@@ -19,7 +19,7 @@ use crate::platform::{AppDirs, Os, Vars};
 use crate::recipe::{hub_for, output, serves, Hub, Stage, STAGES};
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -299,11 +299,13 @@ fn app_commit() -> Option<&'static str> {
 /// only recovers interrupted message reflow. A failed stage is `Error::Build` naming it,
 /// with the last 20 lines of its log, run
 /// through `redact`. Missing required tools are `Error::Build` before the first stage. A
-/// target this hub does not serve (`recipe::serves`), or one upstream's script does not build
-/// (Android), is `Error::Unsupported`. For the `ios` target (Mac hub, `Request::delivery`
-/// set) it runs `preflight`, the shared stages, the iPhone build and the packaging, and
-/// returns the `.ipa`'s path in the delivery folder instead of `Request::out`. The `mac` target
-/// (`Request::install` too) does the same with the contained app and returns the `.zip`'s path.
+/// target this hub does not serve (`recipe::serves`) is `Error::Unsupported`. For the `ios`
+/// target (Mac hub, `Request::delivery` set) it runs `preflight`, the shared stages, the
+/// iPhone build and the packaging, and returns the `.ipa`'s path in the delivery folder
+/// instead of `Request::out`. The `mac` target (`Request::install` too) does the same with the
+/// contained app and returns the `.zip`'s path. The `android` target (`Request::delivery`
+/// set) builds the game library and the APK, stages them with the prepared game files, and
+/// returns the delivery folder (`android_deliver`).
 pub fn prepare(req: &Request, progress: &mut dyn FnMut(Stage)) -> Result<PathBuf> {
     prepare_with_warnings(req, progress).map(|(out, _)| out)
 }
@@ -716,6 +718,7 @@ mod tests {
 
     /// A second Prepare with the same sources keeps the player; a changed source builds it.
     #[test]
+    #[cfg_attr(not(feature = "recomp"), ignore = "needs the recompiler")]
     fn a_changed_player_stamp_rebuilds_and_the_same_one_does_not() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");

@@ -298,12 +298,12 @@ pub(crate) static FRAME_SVC_TOP_IMM: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn svc_profile_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("NX_SVC_PROFILE").is_some())
+    *ON.get_or_init(|| acnh_envflag::flag("NX_SVC_PROFILE"))
 }
 
 pub(crate) fn frame_profile_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("NX_FRAME_PROFILE").is_some())
+    *ON.get_or_init(|| acnh_envflag::flag("NX_FRAME_PROFILE"))
 }
 
 // ---- C-ABI Exports -----------------------------------------------------------------------------

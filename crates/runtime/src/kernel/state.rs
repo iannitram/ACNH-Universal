@@ -220,6 +220,11 @@ pub(crate) fn set_current_thread(t: Option<Arc<KThread>>) {
 
 // ---- Pure helpers (also unit-tested) -----------------------------------------------------------
 
+// Yield back-off (yield_backoff_sleep_ns, yield_backoff_progress): adapted from fedebuonco/nxrt
+// runtime/yield_backoff.{c,h} (c41d913), Unlicense, https://github.com/fedebuonco/nxrt (NOTICE, PEERS.md).
+// Progress-aware back-off for svcSleepThread(0) yield loops: a thread that yields over and over without touching its
+// callee-saved registers (x19..x28) is polling a flag, so it may sleep; one whose registers change is making progress
+// (a job join) and never sleeps. Sleep is 0 until the run reaches start_ns, then run_ns / 8 clamped to 10 us..cap_ns.
 pub const fn yield_backoff_sleep_ns(run_ns: u64, start_ns: u64, cap_ns: u64) -> u64 {
     if run_ns < start_ns {
         return 0;
@@ -283,7 +288,7 @@ pub(crate) fn yb_config() -> (bool, u64, u64) {
 
 pub(crate) fn deferred_wakes_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NX_DEFER_WAKES").ok().as_deref() != Some("0"))
+    *ON.get_or_init(|| acnh_envflag::flag_or("NX_DEFER_WAKES", true))
 }
 
 pub(crate) fn trace_addr() -> u64 {

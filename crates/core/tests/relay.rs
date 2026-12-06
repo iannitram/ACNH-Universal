@@ -2,7 +2,7 @@
 
 use acnh_core::launch::{Keep, Relay, Sync};
 use acnh_core::relay::{
-    finish_sign_in, forget, map_sync, open, setup_nextcloud, start_sign_in, SaveRelay,
+    finish_sign_in, forget, map_sync, open, setup_nextcloud, start_sign_in_with_mode, SaveRelay,
 };
 use save_relay::api::{Action, Held, Side, SyncData, SyncReport};
 use save_relay::clients::DROPBOX_REDIRECT;
@@ -591,9 +591,9 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
     let (root, dirs) = temp_dirs("sign-in");
     let creds = MemoryStore::new();
 
-    std::env::set_var("XDG_CURRENT_DESKTOP", "gamescope");
     let drive = Arc::new(FakeDrive::new());
-    let prompt = start_sign_in(Service::Gdrive, &dirs, &creds, drive.clone()).unwrap();
+    let prompt =
+        start_sign_in_with_mode(Service::Gdrive, &dirs, &creds, drive.clone(), true).unwrap();
     assert!(prompt.code.is_some());
     assert!(prompt.url.contains("google.com/device"), "{}", prompt.url);
     finish_sign_in(Service::Gdrive, &dirs, &creds, drive, "").unwrap();
@@ -604,10 +604,9 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
         .unwrap()
         .is_some());
 
-    std::env::remove_var("XDG_CURRENT_DESKTOP");
-    std::env::remove_var("SteamGamepadUI");
     let dropbox = Arc::new(FakeDropbox::new());
-    let prompt = start_sign_in(Service::Dropbox, &dirs, &creds, dropbox.clone()).unwrap();
+    let prompt =
+        start_sign_in_with_mode(Service::Dropbox, &dirs, &creds, dropbox.clone(), false).unwrap();
     assert!(prompt.code.is_none());
     assert!(prompt.url.contains("redirect_uri"), "{}", prompt.url);
     let state = query_param(&prompt.url, "state").unwrap();
@@ -620,6 +619,32 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
     );
 
     let _ = fs::remove_dir_all(&root);
+}
+
+/// #678: the waiting desktop sign-in is held in the process. `forget` for another save-relay
+/// folder (another machine in a test, another test on another thread) must leave it alone.
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn forget_for_another_folder_keeps_a_waiting_desktop_sign_in() {
+    let (root, dirs) = temp_dirs("sign-in-kept");
+    let (other_root, other) = temp_dirs("sign-in-other");
+    let creds = MemoryStore::new();
+    let dropbox = Arc::new(FakeDropbox::new());
+    let prompt =
+        start_sign_in_with_mode(Service::Dropbox, &dirs, &creds, dropbox.clone(), false).unwrap();
+    forget(&other, &MemoryStore::new()).unwrap();
+    let state = query_param(&prompt.url, "state").unwrap();
+    let redirect = format!("{DROPBOX_REDIRECT}?code={SIGN_IN_CODE}&state={state}");
+    // Another folder cannot finish this sign-in either.
+    assert!(finish_sign_in(Service::Dropbox, &other, &creds, dropbox.clone(), &redirect).is_err());
+    finish_sign_in(Service::Dropbox, &dirs, &creds, dropbox, &redirect).unwrap();
+    let account = service::token_account(Service::Dropbox, "fake@example.com").unwrap();
+    assert_eq!(
+        creds.get(&account).unwrap().unwrap().expose(),
+        REFRESH_TOKEN
+    );
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&other_root);
 }
 
 #[test]
@@ -927,4 +952,75 @@ fn a_set_up_device_whose_sign_in_is_gone_says_so_instead_of_sync_off() {
     }
 
     let _ = fs::remove_dir_all(&root);
+}
+
+struct FailingStart;
+impl acnh_core::launch::Game for FailingStart {
+    fn run(&self, _env: &[(String, String)]) -> acnh_core::Result<i32> {
+        Err(acnh_core::Error::Io("cannot start acnh: not found".into()))
+    }
+}
+
+/// Records what each push answered, so the release after a failed start can be checked.
+struct Recording<'a> {
+    inner: &'a SaveRelay,
+    pushes: std::cell::RefCell<Vec<Sync>>,
+}
+
+impl Relay for Recording<'_> {
+    fn pull(&self, save_dir: &Path, resolve: Option<Keep>) -> acnh_core::Result<Sync> {
+        self.inner.pull(save_dir, resolve)
+    }
+    fn push(&self, save_dir: &Path, resolve: Option<Keep>) -> acnh_core::Result<Sync> {
+        let pushed = self.inner.push(save_dir, resolve)?;
+        self.pushes.borrow_mut().push(pushed.clone());
+        Ok(pushed)
+    }
+}
+
+// #773: device A's player fails to start after its pull wrote A's "playing here" mark. The
+// release clears the mark without uploading anything, so device B is not held.
+#[test]
+fn a_player_that_fails_to_start_leaves_the_island_free_for_the_other_device() {
+    let root = temp_fixture_dir("failed-start");
+    let remote = Arc::new(MemoryRemote::new());
+    let a = root.join("a");
+    let b = root.join("b");
+    let a_saves = a.join("saves");
+    let b_saves = b.join("saves");
+    populate_island(&a_saves, "initial");
+    let ra = SaveRelay::new(remote.clone(), create_store(&a), "a").with_clock(|| 1000);
+    let rb = SaveRelay::new(remote, create_store(&b), "b").with_clock(|| 1010);
+    ra.push(&a_saves, None).unwrap();
+    rb.pull(&b_saves, None).unwrap();
+    rb.push(&b_saves, None).unwrap();
+
+    let recording = Recording {
+        inner: &ra,
+        pushes: Default::default(),
+    };
+    let err = acnh_core::launch::play(&recording, &FailingStart, &a_saves, &[], &|_| {
+        panic!("a release never asks the player")
+    })
+    .unwrap_err();
+    assert_eq!(
+        err,
+        acnh_core::Error::Io("cannot start acnh: not found".into())
+    );
+
+    // One release push, and it uploaded nothing: the saves were the ones just pulled.
+    let pushes = recording.pushes.borrow();
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    match &pushes[0] {
+        Sync::Done(message) => assert!(!message.contains("revision 2"), "{message}"),
+        other => panic!("expected the release to be a plain no-op push, got {other:?}"),
+    }
+
+    // Device B is not held and still sees revision 1 as current.
+    assert_eq!(
+        rb.status(&b_saves).unwrap(),
+        acnh_core::launch::RelayStatus::Ready
+    );
+    assert!(matches!(rb.pull(&b_saves, None).unwrap(), Sync::Done(_)));
+    let _ = fs::remove_dir_all(root);
 }

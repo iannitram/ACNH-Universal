@@ -51,7 +51,9 @@ bool decode_tag_dump(const uint8_t* tag, size_t tag_size, DecodedTag& out, std::
     parse_model_info(raw.model_info, decoded);
     if (decoded.model.character_id == 0) return refuse("An Amiibo dump without its figure's id.");
 
-    memcpy(decoded.uid, raw.uid, 7);
+    // NTAG215 page 0-1: UID0-2, BCC0 (a check byte), UID3-6. The 7-byte tag id skips BCC0 (#749).
+    memcpy(decoded.uid, raw.uid, 3);
+    memcpy(decoded.uid + 3, raw.uid + 4, 4);
     decoded.uid_length = 7;
     decoded.application_area_id = 0;
     decoded.app_area_initialized = false;

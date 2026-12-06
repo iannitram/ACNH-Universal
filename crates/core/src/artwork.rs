@@ -1,6 +1,7 @@
 //! The Steam library images for our shortcut (SPEC.md M2): their file names under
 //! `userdata/<user>/config/grid/` and their sizes. The images are made at build time from the
-//! game folder's own icon when it has one, else from the project's `assets/acnhrecomp.png`;
+//! game folder's own icon when it has one, else from the project's `acnhrecomp.png`
+//! (`steam::launcher_picture`: the launcher's assets, else the copy in the install folder);
 //! nothing is downloaded and no game image is kept in this repo (M14). Copied from
 //! iannitram/totk-universal's `artwork` (MIT) by its issue.
 
@@ -64,11 +65,11 @@ pub fn paths(user_dir: &Path, app_id: u32) -> Vec<(Art, PathBuf)> {
 }
 
 /// Every image at its size (`size`), made from `folder/icon.png` when that is a file of at most
-/// 8 MiB that decodes, else from `assets/acnhrecomp.png` (`steam::assets_dir`). The icon is
+/// 8 MiB that decodes, else from `picture` (`steam::launcher_picture`). The icon is
 /// fitted inside the canvas and centred on a transparent background. The app and the CLI both
 /// call this, so they write the same files. Errors are `Error::Steam` ("Could not load shortcut
 /// artwork", "Could not encode shortcut artwork").
-pub fn build(folder: Option<&Path>) -> crate::Result<Vec<(Art, Vec<u8>)>> {
+pub fn build(folder: Option<&Path>, picture: &Path) -> crate::Result<Vec<(Art, Vec<u8>)>> {
     use image::{imageops, ImageFormat, RgbaImage};
     use std::io::Cursor;
 
@@ -82,12 +83,8 @@ pub fn build(folder: Option<&Path>) -> crate::Result<Vec<(Art, Vec<u8>)>> {
         });
     let source = match own {
         Some(image) => image,
-        None => image::open(
-            crate::steam::assets_dir()
-                .unwrap_or_default()
-                .join("acnhrecomp.png"),
-        )
-        .map_err(|_| crate::Error::Steam("Could not load shortcut artwork".into()))?,
+        None => image::open(picture)
+            .map_err(|_| crate::Error::Steam("Could not load shortcut artwork".into()))?,
     };
     ALL.into_iter()
         .map(|art| {

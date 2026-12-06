@@ -48,6 +48,54 @@ fn run(home: &Path, args: &[&str], input: Option<&str>) -> std::process::Output 
 }
 
 #[test]
+fn publish_refuses_a_build_without_the_bundled_mods_unless_speedfix_is_off() {
+    let root = std::env::temp_dir().join(format!("acnh-hub-nomods-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let install = root.join("install");
+    fs::create_dir_all(&install).unwrap();
+    fs::write(install.join("player"), b"synthetic player").unwrap();
+    let builds = root.join("builds");
+    let home = root.join("server");
+    let args = [
+        "hub",
+        "publish",
+        "--out",
+        builds.to_str().unwrap(),
+        "--install",
+        install.to_str().unwrap(),
+        "--target",
+        "linux",
+        "--version",
+        "3.0.2",
+    ];
+    let refused = run(&home, &args, None);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && stderr.contains("not published"),
+        "{stderr}"
+    );
+    assert!(!builds.exists() || fs::read_dir(&builds).unwrap().next().is_none());
+
+    let data_root = dirs(&home).data_root();
+    fs::create_dir_all(&data_root).unwrap();
+    fs::write(
+        data_root.join("config.ini"),
+        "mods.speedfix = off
+",
+    )
+    .unwrap();
+    let warned = run(&home, &args, None);
+    let stderr = String::from_utf8_lossy(&warned.stderr);
+    assert!(warned.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("Warning: published without SpeedFix"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_dir(&builds).unwrap().count(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn publish_then_serve_shows_a_generated_code_that_pairs_a_device() {
     let root = std::env::temp_dir().join(format!("acnh-hub-serve-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -55,6 +103,14 @@ fn publish_then_serve_shows_a_generated_code_that_pairs_a_device() {
     fs::create_dir_all(install.join("root")).unwrap();
     fs::write(install.join("player"), b"synthetic player").unwrap();
     fs::write(install.join("root/save.sav"), b"a save").unwrap();
+    fs::create_dir_all(install.join("mods/speedfix60/romfs")).unwrap();
+    fs::write(
+        install.join("mods/bundle.txt"),
+        b"speedfix60
+",
+    )
+    .unwrap();
+    fs::write(install.join("mods/speedfix60/romfs/x.bin"), b"synthetic").unwrap();
     let builds = root.join("builds");
     let server_home = root.join("server");
     let out = run(

@@ -289,7 +289,7 @@ fn out_sync() -> &'static OutSync {
 }
 
 fn out_stats_enabled() -> bool {
-    *OUT_STATS_ON.get_or_init(|| std::env::var_os("NX_AUDIO_OUT_STATS").is_some())
+    *OUT_STATS_ON.get_or_init(|| acnh_envflag::flag("NX_AUDIO_OUT_STATS"))
 }
 
 fn out_stats(st: &OutState) {
@@ -1425,7 +1425,7 @@ static REVERB_PROF_SEEN: AtomicU64 = AtomicU64::new(0);
 #[no_mangle]
 pub extern "C" fn acnh_audio_reverb_should_bypass() -> bool {
     let env_off = *REVERB_ENV_OFF.get_or_init(|| {
-        let off = std::env::var("NX_AUDIO_REVERB").is_ok_and(|v| v.starts_with('0'));
+        let off = !acnh_envflag::flag_or("NX_AUDIO_REVERB", true);
         if off {
             host_log("audio: I3DL2 reverb bypassed (NX_AUDIO_REVERB=0)");
         }
@@ -1444,7 +1444,7 @@ pub extern "C" fn acnh_audio_reverb_should_bypass() -> bool {
 
 #[no_mangle]
 pub extern "C" fn acnh_audio_reverb_should_benchmark(off: bool, enabled_arg: u64) -> bool {
-    let prof = *REVERB_PROF_ON.get_or_init(|| std::env::var_os("NX_PROFILE_REVERB").is_some());
+    let prof = *REVERB_PROF_ON.get_or_init(|| acnh_envflag::flag("NX_PROFILE_REVERB"));
     if !prof || off || enabled_arg == 0 {
         return false;
     }

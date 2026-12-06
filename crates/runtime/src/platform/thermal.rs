@@ -996,11 +996,14 @@ pub unsafe extern "C" fn acnh_platform_governor_decide(
     if g.is_null() {
         return;
     }
-    let dyn_res = std::env::var("NX_DYNAMIC_RES")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| config_get("video.dynamic_resolution", "on"));
-    let dyn_on = dyn_res == "on" || dyn_res == "1";
+    // An empty NX_DYNAMIC_RES leaves it to config.ini, as before #752.
+    let dyn_on = match std::env::var_os("NX_DYNAMIC_RES").filter(|v| !v.is_empty()) {
+        Some(v) => acnh_envflag::parse_os(&v),
+        None => {
+            let c = config_get("video.dynamic_resolution", "on");
+            c == "on" || c == "1"
+        }
+    };
     // SAFETY: Valid pointer per caller contract.
     unsafe { (&mut *g).decide(mode_idx, host_monotonic_ns(), headroom, dyn_on) };
 }

@@ -1,7 +1,8 @@
 //! Island backups before an update (SPEC.md M7), in upstream's place and shape:
 //! `<data root>/user/backups/<YYYYmmdd-HHMMSS>/` holding the synced files of the save folder
-//! (`saves::is_synced`) at their relative paths, the 10 newest kept, so a person can restore
-//! one by hand. Copied from iannitram/totk-universal's `backup` (MIT) by its issue.
+//! (`saves::is_synced`) at their relative paths, the 10 newest kept, so one can be restored
+//! (`restore`: the Saves page's Restore) or copied back by hand. Copied from
+//! iannitram/totk-universal's `backup` (MIT) by its issue.
 
 use crate::error::{Error, Result};
 use std::fs;
@@ -197,6 +198,109 @@ pub fn backup_before_replacing(
     backup_saves_pruned(save_dir, backups, stamp).map(Some)
 }
 
+/// The prefix of the hidden folder, beside the save folder, that a restore builds the island in
+/// before it touches the save folder.
+const RESTORE_STAGING_PREFIX: &str = ".restore-staging-";
+
+/// Put the backup `name` back as the island in `save_dir` (the Saves page's Restore,
+/// `docs/design/continue-screen.md`). Never loses an island:
+///
+/// 1. `name` must be a stamp in `backups` that holds a whole island (`saves::check_island`),
+///    else `Error::Saves` and nothing is written.
+/// 2. The island now in `save_dir` is backed up first as `<backups>/<stamp>` (no backup when
+///    there is no save folder: nothing to lose).
+/// 3. The backup's synced files are copied beside the save folder and checked against their
+///    source (size and SHA-256) before anything in `save_dir` changes.
+/// 4. Only then are the synced files in `save_dir` removed and the checked copies moved in.
+///    Files that do not sync (`saves::is_synced`) are left where they are.
+///
+/// The backups are then pruned to the newest `KEEP`. Returns the backup made of the island that
+/// was replaced, if there was one.
+pub fn restore(
+    save_dir: &Path,
+    backups: &Path,
+    name: &str,
+    stamp: &str,
+) -> Result<Option<PathBuf>> {
+    let source = backups.join(name);
+    if !is_stamp(name) || !source.is_dir() {
+        return Err(Error::Saves(format!("no backup {name}")));
+    }
+    match crate::saves::check_island(&source) {
+        Ok(()) => {}
+        Err(Error::Saves(reason)) => {
+            return Err(Error::Saves(format!(
+                "backup {name} is not a whole island ({reason})"
+            )))
+        }
+        Err(error) => return Err(error),
+    }
+    let kept = if save_dir.exists() {
+        Some(backup_saves(save_dir, backups, stamp)?)
+    } else {
+        None
+    };
+
+    let staging = restore_staging(save_dir, stamp)?;
+    if staging.exists() {
+        fs::remove_dir_all(&staging)?;
+    }
+    fs::create_dir_all(&staging)?;
+    let staged = stage_copy(&source, &staging, &mut |from, to| {
+        fs::copy(from, to).map(|_| ())
+    });
+    if let Err(error) = staged {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(error);
+    }
+
+    let moved = replace_synced(save_dir, &staging);
+    let _ = fs::remove_dir_all(&staging);
+    moved?;
+    prune(backups, KEEP)?;
+    Ok(kept)
+}
+
+/// `<save_dir's parent>/.restore-staging-<stamp>`: on the same disk as the save folder, so the
+/// checked copies move in by rename.
+fn restore_staging(save_dir: &Path, stamp: &str) -> Result<PathBuf> {
+    let parent = save_dir
+        .parent()
+        .ok_or_else(|| Error::Saves("the save folder has no parent folder".into()))?;
+    Ok(parent.join(format!("{RESTORE_STAGING_PREFIX}{stamp}")))
+}
+
+/// Remove the synced files in `save_dir`, then move every file in `staging` to the same place
+/// under `save_dir`.
+fn replace_synced(save_dir: &Path, staging: &Path) -> Result<()> {
+    fs::create_dir_all(save_dir)?;
+    let mut present = Vec::new();
+    collect_files(save_dir, &mut present)?;
+    for file in present {
+        let synced = file
+            .strip_prefix(save_dir)
+            .ok()
+            .and_then(path_to_forward_slash)
+            .is_some_and(|rel| crate::saves::is_synced(&rel));
+        if synced {
+            fs::remove_file(&file)?;
+        }
+    }
+    let mut staged = Vec::new();
+    collect_files(staging, &mut staged)?;
+    for file in staged {
+        let Ok(rel) = file.strip_prefix(staging) else {
+            continue;
+        };
+        let target = save_dir.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&file, &target)?;
+    }
+    Ok(())
+}
+
 /// The backups in `backups`, by folder name, oldest first (names are stamps, which sort by
 /// time). A missing `backups` folder is an empty list. Files and folders whose names are not
 /// stamps (the runtime's island folders) are not listed.
@@ -290,6 +394,108 @@ mod tests {
         }
         assert_eq!(list(&backups).unwrap(), Vec::<String>::new());
         assert!(!backups.join(".backup-staging-20260102-000000").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn island(root: &Path, body: &str) {
+        for file in crate::saves::REQUIRED {
+            put(root, file, &format!("{body} {file}"));
+        }
+    }
+
+    #[test]
+    fn restore_backs_the_island_up_first_then_puts_the_backup_back() {
+        let d = scratch("restore");
+        let (saves, backups) = (d.join("device_save"), d.join("backups"));
+        island(&saves, "now");
+        put(&saves, "landname.dat", "only now");
+        put(&saves, "main.dat.tmp", "not synced");
+        island(&backups.join("20260101-000000"), "old");
+
+        let kept = restore(&saves, &backups, "20260101-000000", "20260102-000000").unwrap();
+
+        let kept = kept.unwrap();
+        assert_eq!(kept, backups.join("20260102-000000"));
+        assert_eq!(
+            fs::read_to_string(kept.join("main.dat")).unwrap(),
+            "now main.dat"
+        );
+        assert_eq!(
+            fs::read_to_string(kept.join("landname.dat")).unwrap(),
+            "only now"
+        );
+        for file in crate::saves::REQUIRED {
+            assert_eq!(
+                fs::read_to_string(saves.join(file)).unwrap(),
+                format!("old {file}")
+            );
+        }
+        // A synced file the backup does not have is gone; a file that does not sync stays.
+        assert!(!saves.join("landname.dat").exists());
+        assert_eq!(
+            fs::read_to_string(saves.join("main.dat.tmp")).unwrap(),
+            "not synced"
+        );
+        // The backup that was restored is still there, and no staging folder is left.
+        assert_eq!(
+            list(&backups).unwrap(),
+            ["20260101-000000", "20260102-000000"]
+        );
+        assert!(!d.join(".restore-staging-20260102-000000").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn restore_onto_a_device_with_no_save_folder_makes_no_backup() {
+        let d = scratch("restore-empty");
+        let (saves, backups) = (d.join("device_save"), d.join("backups"));
+        island(&backups.join("20260101-000000"), "old");
+        assert_eq!(
+            restore(&saves, &backups, "20260101-000000", "20260102-000000").unwrap(),
+            None
+        );
+        assert_eq!(
+            fs::read_to_string(saves.join("main.dat")).unwrap(),
+            "old main.dat"
+        );
+        assert_eq!(list(&backups).unwrap(), ["20260101-000000"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn restore_refuses_a_missing_or_partial_backup_and_writes_nothing() {
+        let d = scratch("restore-refused");
+        let (saves, backups) = (d.join("device_save"), d.join("backups"));
+        island(&saves, "now");
+        put(&backups, "20260101-000000/main.dat", "half");
+
+        for name in ["20251231-000000", "../device_save", "20260101-000000"] {
+            match restore(&saves, &backups, name, "20260102-000000") {
+                Err(Error::Saves(message)) => assert!(message.contains(name), "{message}"),
+                other => panic!("{name}: {other:?}"),
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(saves.join("main.dat")).unwrap(),
+            "now main.dat"
+        );
+        assert_eq!(list(&backups).unwrap(), ["20260101-000000"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn restore_keeps_the_newest_backups_after_its_own() {
+        let d = scratch("restore-prune");
+        let (saves, backups) = (d.join("device_save"), d.join("backups"));
+        island(&saves, "now");
+        for day in 1..=KEEP {
+            island(&backups.join(format!("202601{day:02}-000000")), "old");
+        }
+        restore(&saves, &backups, "20260105-000000", "20260201-000000").unwrap();
+        let names = list(&backups).unwrap();
+        assert_eq!(names.len(), KEEP);
+        assert_eq!(names.last().map(String::as_str), Some("20260201-000000"));
+        assert!(!names.contains(&"20260101-000000".to_owned()));
         fs::remove_dir_all(&d).unwrap();
     }
 

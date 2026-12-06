@@ -1,0 +1,33 @@
+# Hot-plug run for the Mac player's scripted test pad (#124; docs/MAC.md, "Testing input without a controller" and
+# "Controllers"). Run it with NX_TEST_VIRTUAL_PAD=<this file>. Times are milliseconds since the player started the
+# script; the in-game part assumes the island is on screen by 150 s. On a slower boot, add the same amount to every
+# time from the "mid-game" block on.
+#
+# Only B and the left stick reach the game: B cancels or runs, and the stick walks a few steps, so the run opens no
+# menu and changes nothing on the island.
+
+# At boot: the pad is there before the game opens its button-icon archive (the icons follow it).
+0 attach
+# Its first press joins it as player 1. The joining press is held from the game until it is released.
+2000 down b
+2100 up b
+
+# Mid-game: the pad drives the game (walk right for one second, then B).
+150000 axis leftx 24000
+151000 axis leftx 0
+151500 down b
+151600 up b
+
+# Unplugged mid-game: player 1 is free again.
+160000 detach
+
+# Plugged in again, with no restart: it waits, then its first press takes player 1 back.
+170000 attach
+172000 down b
+172100 up b
+
+# The pad plugged in again drives the game (walk left for one second, then B).
+175000 axis leftx -24000
+176000 axis leftx 0
+176500 down b
+176600 up b

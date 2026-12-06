@@ -3,6 +3,7 @@
 // whose step lives in one place gets half of it per frame, through instruction hooks (games/acnh/hooks.txt). What is
 // covered and what is not: docs/NATIVE60.md. NX_NATIVE60_TRACE=1 logs what the hooks see (a few lines per site).
 #include <atomic>
+#include "nx/env_flag.h"
 #include <cstdlib>
 
 #include <nx/runtime.h>
@@ -11,8 +12,7 @@ namespace nx {
 
 bool native60() {
     static const bool on = [] {
-        const char* e = std::getenv("NX_NATIVE60");
-        bool v = e && e[0] == '1';
+        bool v = nx::env_flag("NX_NATIVE60");
         if (v) log("acnh: native 60 Hz logic (NX_NATIVE60): the systems in docs/NATIVE60.md step half per frame");
         return v;
     }();
@@ -22,7 +22,7 @@ bool native60() {
 namespace {
 
 bool tracing() {
-    static const bool on = std::getenv("NX_NATIVE60_TRACE") != nullptr;
+    static const bool on = nx::env_flag("NX_NATIVE60_TRACE");
     return on;
 }
 

@@ -1,6 +1,7 @@
 // The replay's state commands (split from nvn_draw.cpp): binds, viewports, uniform updates, counters; draws and
 // dispatches go back to nvn_draw.cpp.
 #include <algorithm>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -140,7 +141,7 @@ void draw_command(VkCommandBuffer cb, const Cmd& c, const CmdList& list, const T
             if (uint8_t* p = const_cast<uint8_t*>(guest_bytes(c.a[0]))) {
                 // NX_FAKE_GPU_TIME=1: every report of a submit carries the submit's start (a GPU with no cost):
                 // the game picks its present interval from the timings it measures (bisecting its 30 fps mode).
-                static const bool fake = std::getenv("NX_FAKE_GPU_TIME") != nullptr;
+                static const bool fake = nx::env_flag("NX_FAKE_GPU_TIME");
                 uint64_t v[2] = {++reports, fake ? submit_start_ns() : plat::monotonic_ns()};
                 std::memcpy(p, v, sizeof v);
                 dedup_invalidate(p, sizeof v);

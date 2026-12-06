@@ -5,6 +5,7 @@
 // thread replays in order; the game only waits where NVN makes it wait: nvnSyncWait on a fenced sync, nvnQueueFinish,
 // memory pool invalidation and finalization, and a present queue at most two presents deep.
 #include <condition_variable>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -32,8 +33,7 @@ bool enabled() {
     static const bool on = [] {
         // Off unless NX_REPLAY_THREAD=1: with the replay a frame behind, the course's render passes multiplied
         // (1.3 M ended by target changes against 125 k) and it ran slower (docs/nvn/DEBUG.md #40).
-        const char* e = std::getenv("NX_REPLAY_THREAD");
-        return e && e[0] == '1';
+        return nx::env_flag("NX_REPLAY_THREAD");
     }();
     return on;
 }

@@ -105,7 +105,7 @@ pub(crate) fn poll_live(state: &mut ScriptState) {
         return;
     }
     state.next_check = frame + 15;
-    if std::env::var_os("NX_LIVE_FRAME").is_some() {
+    if acnh_envflag::flag("NX_LIVE_FRAME") {
         let root = host_data_root();
         let out = PathBuf::from(&root).join("live_frame");
         let tmp = PathBuf::from(&root).join("live_frame.tmp");
@@ -179,7 +179,7 @@ pub(crate) fn read_pad_with_script() -> AcnhPadState {
             p.buttons |= s.buttons;
         }
     }
-    if std::env::var_os("NX_INPUT_TRACE").is_some() && p.buttons != st.last_trace_buttons {
+    if acnh_envflag::flag("NX_INPUT_TRACE") && p.buttons != st.last_trace_buttons {
         let sample = G_SAMPLING.load(Ordering::Relaxed) + 1;
         host_log(&format!(
             "hid: script buttons {:x} at frame {}, sample {}",
@@ -508,7 +508,7 @@ pub(crate) fn touch_sample() -> TouchSample {
         st.cur.listed = false;
         st.cur.attributes = 0;
     }
-    if std::env::var_os("NX_TRACE_TOUCH").is_some() && st.cur.listed {
+    if acnh_envflag::flag("NX_TRACE_TOUCH") && st.cur.listed {
         let suffix = match st.cur.attributes {
             1 => " (start)",
             2 => " (end)",

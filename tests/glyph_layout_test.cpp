@@ -63,6 +63,25 @@ int main() {
     // Two Xbox-family pads share one pick: swapping between them is not a change.
     if (nx::glyph_pick_stale(xbox, nx::glyph_pick("auto", "auto", "generic")))
         std::printf("FAIL: generic after xbox stale\n"), failures++;
+
+    // The notice across a hot-plug session (#124): booted with an Xbox pad, unplugged (nothing to say), a DualSense
+    // plugged in (told once), the Xbox pad back (re-armed), the DualSense again (told again).
+    {
+        bool notified = false;
+        auto due = [&](const char* kind) {
+            return nx::glyph_notice_due(xbox, nx::glyph_pick("auto", "auto", kind), kind, notified);
+        };
+        if (due("xbox")) std::printf("FAIL: notice for the boot pad\n"), failures++;
+        if (due("")) std::printf("FAIL: notice for an unplugged pad\n"), failures++;
+        if (!due("playstation")) std::printf("FAIL: no notice for another kind\n"), failures++;
+        if (due("playstation")) std::printf("FAIL: notice told twice\n"), failures++;
+        if (due("")) std::printf("FAIL: notice for an unplugged pad after a change\n"), failures++;
+        if (due("xbox")) std::printf("FAIL: notice for the served kind\n"), failures++;
+        if (!due("playstation")) std::printf("FAIL: notice not re-armed\n"), failures++;
+        // Nothing served yet (the game has not opened the archive): never a notice.
+        bool fresh = false;
+        if (nx::glyph_notice_due(none, ps, "playstation", fresh)) std::printf("FAIL: notice before open\n"), failures++;
+    }
     if (failures == 0) std::printf("glyph_layout: ok\n");
     return failures ? 1 : 0;
 }

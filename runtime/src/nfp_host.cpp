@@ -1,4 +1,5 @@
 #include "nfp_host.h"
+#include "nx/env_flag.h"
 
 #include <array>
 #include <cstdlib>
@@ -48,7 +49,7 @@ void signal_state(const std::shared_ptr<EventState>& state) {
 
 bool nfp_trace_enabled() {
     static int on = -1;
-    if (on < 0) on = std::getenv("NX_NFP_TRACE") && std::getenv("NX_NFP_TRACE")[0] == '1' ? 1 : 0;
+    if (on < 0) on = nx::env_flag("NX_NFP_TRACE") ? 1 : 0;
     return on != 0;
 }
 

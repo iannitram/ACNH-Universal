@@ -15,7 +15,7 @@ use std::{
 pub enum SettingsFocus {
     Ptbr,
     Speedfix,
-    /// "Sign in again", or "Set up save sync" when save sync is off.
+    /// "Change account" while save sync is on, or "Set up save sync" when it is off.
     RelaySignIn,
     /// "Turn off save sync", only while save sync is set up.
     RelayOff,
@@ -29,7 +29,7 @@ pub enum RelayRows {
     Hidden,
     /// Save sync is off: only the setup row.
     SignIn,
-    /// Save sync is set up: sign in again and turn off.
+    /// Save sync is set up: change account and turn off.
     SignInAndOff,
 }
 
@@ -57,7 +57,7 @@ pub fn move_in(rows: &[SettingsFocus], focus: SettingsFocus, nav: crate::vm::Nav
 }
 
 /// The save sync rows of Settings: what is set up, and the actions on it. The account comes
-/// from `RelaySetup::account`; Sign in again opens the same pages as the first run's step 5.
+/// from `RelaySetup::account`; Change account opens the same pages as the first run's step 5.
 #[derive(Debug, Clone)]
 pub struct SettingsRelay {
     pub available: bool,
@@ -88,17 +88,19 @@ impl SettingsRelay {
         }
     }
 
-    /// The row's text: the service and account, or that save sync is off.
+    /// The one status line of save sync: on with the service and account, or off.
     pub fn summary(&self) -> String {
         match &self.account {
-            Some(account) => format!("Save sync: {}", account.summary()),
-            None => "Save sync is off. This device plays without syncing.".into(),
+            Some(account) => format!("Save sync: on ({})", account.summary()),
+            None => "Save sync: off. This device plays without syncing.".into(),
         }
     }
 
+    /// The sign-in row. While save sync is on it is the secondary action that says why
+    /// someone would press it, not a sign-in that looks pending (#706).
     pub fn sign_in_label(&self) -> &'static str {
         if self.account.is_some() {
-            "Sign in again"
+            "Change account"
         } else {
             "Set up save sync"
         }
@@ -124,8 +126,9 @@ impl SettingsRelay {
         use crate::vm::relay_setup::Outcome;
         match outcome {
             Outcome::Open => {}
+            // The status line shows the new account; no second line repeats it.
             Outcome::Done(account) => {
-                self.message = format!("Save sync is on: {}.", account.summary());
+                self.message.clear();
                 self.account = Some(account);
                 self.flow = None;
             }
@@ -224,7 +227,7 @@ fn write_config(path: &Path, config: &Config) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SettingsVm, CONFIG_FILE};
+    use super::{RelayRows, SettingsRelay, SettingsVm, CONFIG_FILE};
     use crate::vm::scratch;
     use acnh_core::profile;
     use std::fs;
@@ -286,5 +289,64 @@ mod tests {
         let vm = SettingsVm::new(&root, &profile::builtin()[2]);
         assert!(vm.set_value("video.frame_cap", "30\nx = 1").is_err());
         assert!(!root.join(CONFIG_FILE).exists());
+    }
+
+    fn dropbox() -> crate::vm::relay_setup::Account {
+        crate::vm::relay_setup::Account {
+            service: crate::vm::relay_setup::Service::Dropbox,
+            name: "name@example.test".into(),
+            address: None,
+        }
+    }
+
+    #[test]
+    fn save_sync_off_offers_set_up_only() {
+        let relay = SettingsRelay::new(true, None);
+        assert_eq!(relay.rows(), RelayRows::SignIn);
+        assert_eq!(
+            relay.summary(),
+            "Save sync: off. This device plays without syncing."
+        );
+        assert_eq!(relay.sign_in_label(), "Set up save sync");
+    }
+
+    #[test]
+    fn save_sync_on_shows_one_status_line_and_no_pending_sign_in() {
+        let mut relay = SettingsRelay::new(true, Some(dropbox()));
+        assert_eq!(relay.rows(), RelayRows::SignInAndOff);
+        assert_eq!(
+            relay.summary(),
+            "Save sync: on (Dropbox, name@example.test)"
+        );
+        assert_eq!(relay.sign_in_label(), "Change account");
+        assert_eq!(relay.turn_off_label(), "Turn off save sync");
+        for label in [relay.summary().as_str(), relay.sign_in_label()] {
+            assert!(!label.contains("Sign in"), "{label}");
+        }
+
+        // Finishing the sign-in pages leaves the status line as the only line.
+        relay.open_sign_in();
+        relay.flow_outcome(crate::vm::relay_setup::Outcome::Done(dropbox()));
+        assert!(relay.flow.is_none());
+        assert_eq!(relay.message, "");
+        assert_eq!(
+            relay.summary(),
+            "Save sync: on (Dropbox, name@example.test)"
+        );
+    }
+
+    #[test]
+    fn turn_off_asks_before_it_turns_off() {
+        let mut relay = SettingsRelay::new(true, Some(dropbox()));
+        relay.confirming_off = true;
+        assert_eq!(relay.turn_off_label(), "Press again to turn off save sync");
+        assert_eq!(relay.sign_in_label(), "Change account");
+        assert_eq!(
+            relay.summary(),
+            "Save sync: on (Dropbox, name@example.test)"
+        );
+        relay.open_sign_in();
+        assert!(!relay.confirming_off);
+        assert_eq!(relay.turn_off_label(), "Turn off save sync");
     }
 }

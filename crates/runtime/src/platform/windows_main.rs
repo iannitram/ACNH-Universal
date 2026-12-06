@@ -347,10 +347,7 @@ fn player_main() -> c_int {
     }
     // SAFETY: the handler matches the top-level filter's signature and lives for the process.
     unsafe { SetUnhandledExceptionFilter(Some(crash_handler)) };
-    if std::env::var("NX_THROW_TRACE")
-        .map(|v| v.starts_with('1'))
-        .unwrap_or(false)
-    {
+    if acnh_envflag::flag("NX_THROW_TRACE") {
         // SAFETY: the tracer matches the vectored handler's signature and lives for the process.
         unsafe { AddVectoredExceptionHandler(1, Some(throw_tracer)) };
     }
