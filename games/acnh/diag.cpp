@@ -1,6 +1,7 @@
 // Diagnostics for ACNH bring-up (NX_ALLOC_TRACE=1): the sizes the game's StandardAllocators are set up with, and
 // every allocation that fails, with the guest backtrace. Off by default: the wrappers then pass straight through.
 #include <atomic>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -13,7 +14,7 @@ namespace nx {
 void backtrace(CPU& c);
 
 bool alloc_tracing() {
-    static const bool on = std::getenv("NX_ALLOC_TRACE") != nullptr;
+    static const bool on = nx::env_flag("NX_ALLOC_TRACE");
     return on;
 }
 

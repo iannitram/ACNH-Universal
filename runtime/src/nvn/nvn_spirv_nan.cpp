@@ -4,6 +4,7 @@
 // (black), on the Mac its last (white) - the tent's dark surroundings came out white. Before each sample a float
 // coordinate is replaced by select(isnan(c), 0, c). NX_NAN_COORDS=0: off.
 #include <cstdlib>
+#include "nx/env_flag.h"
 #include <map>
 
 #include "nvn_pipeline.h"
@@ -119,7 +120,7 @@ bool patch_nan_coords(const std::vector<uint32_t>& in, std::vector<uint32_t>& ou
 }
 
 void nan_coords_module(std::vector<uint32_t>& code) {
-    static const bool off = std::getenv("NX_NAN_COORDS") && std::getenv("NX_NAN_COORDS")[0] == '0';
+    static const bool off = !nx::env_flag("NX_NAN_COORDS", true);
     if (off) return;
     std::vector<uint32_t> patched;
     if (patch_nan_coords(code, patched)) code.swap(patched);

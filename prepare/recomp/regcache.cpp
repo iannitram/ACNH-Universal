@@ -14,6 +14,8 @@
 //   VWRITE      \bvr(\d+)(?:\.\w+\[[^\]]*\])?\s*(?:[-+*/|&^]?=(?!=)|\+\+|--)|memcpy\(&vr(\d+)\b
 #include "regcache.h"
 
+#include "nx/env_flag.h"
+
 #include <algorithm>
 #include <bitset>
 #include <cctype>
@@ -50,7 +52,7 @@ struct Settings {
             const char* v = std::getenv(n);
             return std::string(v ? v : d);
         };
-        enabled = env("NX_REGCACHE", "1") != "0";
+        enabled = nx::env_flag("NX_REGCACHE", true);
         std::string regs = env("NX_REGCACHE_REGS", "all");
         if (regs == "all") {
             for (int k = 0; k < 32; k++) cached.insert(k);
@@ -64,8 +66,8 @@ struct Settings {
                 p = q + 1;
             }
         }
-        flags = env("NX_REGCACHE_FLAGS", "1") != "0";
-        vectors = env("NX_REGCACHE_V", "1") != "0";
+        flags = nx::env_flag("NX_REGCACHE_FLAGS", true);
+        vectors = nx::env_flag("NX_REGCACHE_V", true);
     }
 };
 const Settings& settings() {

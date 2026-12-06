@@ -100,10 +100,8 @@ pub(crate) fn first_line(s: &str) -> String {
 /// Copies bundled SpeedFix parameters into `<data_root>/mods` when opted in.
 #[no_mangle]
 pub extern "C" fn acnh_files_mods_fetch() {
-    if let Ok(e) = std::env::var("NX_MOD_FETCH") {
-        if e.starts_with('0') {
-            return;
-        }
+    if !acnh_envflag::flag_or("NX_MOD_FETCH", true) {
+        return;
     }
     if config::config_get("game.mod_fetch", "on") == "off" {
         return;

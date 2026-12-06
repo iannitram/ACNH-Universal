@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include "nx/env_flag.h"
 // Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
@@ -1038,7 +1039,7 @@ void* load_vulkan() {
         // FE's Adreno 650 (the intro 27 -> ~18 ms a frame) and it ran without a fault through every test on 2026-10-26.
         // It once faulted the GPU on this game (a write at 0x40 from VSC/VPC); NX_TURNIP_NOBIN=1 turns it off again,
         // and config.txt can set TU_DEBUG itself.
-        if (const char* e = getenv("NX_TURNIP_NOBIN"); e && e[0] == '1') setenv("TU_DEBUG", "nobin", 0);
+        if (nx::env_flag("NX_TURNIP_NOBIN")) setenv("TU_DEBUG", "nobin", 0);
         std::string tmp = g_cache_dir + "/adrenotools/";
         mkdir(tmp.c_str(), 0700);
         std::string libs = g_native_lib_dir + "/";
@@ -1928,20 +1929,19 @@ extern "C" void android_main(android_app* app) {
                 setenv(line.substr(0, eq).c_str(), line.substr(eq + 1).c_str(), 0);
         }
         // NX_HANDHELD=0 in config.txt (the launcher's TV mode): docked, 1080p. services/am_set.rs tests only whether the variable
-        // exists, so "0" must remove it.
+        // exists, so an off value (0, false, off, no: nx/env_flag.h) must remove it.
         // Without either, the device class's target (#670): a tablet docked (1080p), a phone or foldable handheld
         // (720p). config.ini's video.mode, applied next, still wins either way. Found here in every case, on this
         // thread: the settings screen asks again later from a game thread, which must not attach to Java.
         const nx::plat::ClassTarget target = device_target();
-        if (const char* h = getenv("NX_HANDHELD"); h && h[0] == '0')
+        if (!nx::env_flag("NX_HANDHELD", true))
             unsetenv("NX_HANDHELD");
         else if (!target.docked)
             setenv("NX_HANDHELD", "1", 0);
         // Handheld as config_is_handheld (crates/runtime/src/config.rs) reads the variable: a value of "", "false" or
         // "off" is docked, though the variable exists. Not just whether it exists, or the settings default would
         // disagree with the mode the game runs in.
-        const char* hv = getenv("NX_HANDHELD");
-        g_started_handheld = hv && hv[0] && hv[0] != '0' && std::strcmp(hv, "false") != 0 && std::strcmp(hv, "off") != 0;
+        g_started_handheld = nx::env_flag("NX_HANDHELD");
     }
     // config.ini (the settings screen's file, as on the other platforms): NX_* defaults for what config.txt left unset.
     // Without it the game language, frame generation and the frame rate chosen there were ignored on Android.
@@ -1952,7 +1952,7 @@ extern "C" void android_main(android_app* app) {
     // The heap (scudo) zero-fills every allocation and gives freed pages back at once by default: in the replay, a
     // memset under each allocation and madvise churn (docs/nvn/android-perf/PLAN.md, phase 2). NX_MALLOC_TUNE=0: as
     // the system set it.
-    if (const char* e = getenv("NX_MALLOC_TUNE"); !(e && e[0] == '0')) {
+    if (nx::env_flag("NX_MALLOC_TUNE", true)) {
         int zero = mallopt(M_BIONIC_ZERO_INIT, 0), decay = mallopt(M_DECAY_TIME, 1);
         nx::log("heap: zero-fill off (%d), page release delayed (%d)", zero, decay);
     }
@@ -1964,7 +1964,7 @@ extern "C" void android_main(android_app* app) {
     // NX_SHOW_WHEN_LOCKED=1 (unattended test runs): shown over the lock screen and turning
     // the screen on, as an alarm app; the phone itself stays locked.
     uint32_t flags = AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN;
-    if (const char* e = getenv("NX_SHOW_WHEN_LOCKED"); e && e[0] == '1')
+    if (nx::env_flag("NX_SHOW_WHEN_LOCKED"))
         flags |= AWINDOW_FLAG_SHOW_WHEN_LOCKED | AWINDOW_FLAG_TURN_SCREEN_ON;
     ANativeActivity_setWindowFlags(app->activity, flags, 0);
 

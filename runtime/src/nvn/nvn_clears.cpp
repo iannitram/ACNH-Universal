@@ -10,6 +10,7 @@
 // rectangle, or, masked, a fullscreen draw with that write mask (nvn_mask_clear.cpp). NX_CLEARS_SCISSOR=1 (off: it broke the course) and
 // NX_CLEARS_NO_MASK=1: whole-target and all-channel clears, the old way (bisecting).
 #include <unordered_set>
+#include "nx/env_flag.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -85,7 +86,7 @@ bool pending_slots(const Targets& t, int slot[9]) {
     if (targets_same(t, p)) return true;
     // NX_CLEARS_SUBSET=1: also a pass on more targets with the same area. It measured no faster (GPU 13.7 against
     // 13.0 ms) and one run showed a black band across the course, so it is off.
-    static const bool subset = std::getenv("NX_CLEARS_SUBSET") != nullptr;
+    static const bool subset = nx::env_flag("NX_CLEARS_SUBSET");
     if (!subset) return false;
     VkExtent2D a = targets_extent(t), b = targets_extent(p);
     return a.width == b.width && a.height == b.height;
@@ -129,9 +130,9 @@ uint32_t clears_apply(const Targets& t, VkRenderingAttachmentInfo* colors, VkRen
 bool transfer_clears() {
     static const bool on = [] {
 #if defined(__ANDROID__)
-        return std::getenv("NX_CLEARS_PASS") == nullptr;
+        return !nx::env_flag("NX_CLEARS_PASS");
 #else
-        return std::getenv("NX_CLEARS_TRANSFER") != nullptr;
+        return nx::env_flag("NX_CLEARS_TRANSFER");
 #endif
     }();
     return on;
@@ -251,12 +252,12 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
     }
     uint32_t level = color ? t.views.level[c.n] : t.views.level[8];
     VkExtent2D full{std::max(1u, img->width >> level), std::max(1u, img->height >> level)};
-    static const bool transfer = std::getenv("NX_TRANSFER_CLEARS") != nullptr;  // bisecting: whole-image clears
-    static const bool eager = std::getenv("NX_EAGER_CLEARS") != nullptr;
+    static const bool transfer = nx::env_flag("NX_TRANSFER_CLEARS");  // bisecting: whole-image clears
+    static const bool eager = nx::env_flag("NX_EAGER_CLEARS");
     // Off unless NX_CLEARS_SCISSOR=1: clipping clears to the bound scissor broke the course (whole regions left
     // uncleared: huge black/white shapes, DEBUG.md #52), so NVN's clears are not scissored the way this reads it.
-    static const bool no_scissor = std::getenv("NX_CLEARS_SCISSOR") == nullptr;
-    static const bool no_mask = std::getenv("NX_CLEARS_NO_MASK") != nullptr;
+    static const bool no_scissor = !nx::env_flag("NX_CLEARS_SCISSOR");
+    static const bool no_mask = nx::env_flag("NX_CLEARS_NO_MASK");
     // The part of the target the clear covers: the scissor (pass coordinates, as the draws') within the target.
     VkRect2D rect{{0, 0}, full};
     if (!no_scissor && (*replay::g_state).has_scissor) {

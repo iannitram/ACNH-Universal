@@ -2,6 +2,7 @@
 // descriptor and pipeline extensions (R3, P1), dynamic state, present timing (P2), and the memory types (R5: is there
 // a host-cached one for reading compute results back). Logged once, when the device is made.
 #include <atomic>
+#include "nx/env_flag.h"
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -64,7 +65,7 @@ bool native_r11g11b10() {
                                       VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     VkFormatProperties fp{};
     p_vkGetPhysicalDeviceFormatProperties(vk_physical(), VK_FORMAT_B10G11R11_UFLOAT_PACK32, &fp);
-    bool on = (fp.optimalTilingFeatures & need) == need && !std::getenv("NX_R11G11B10_EMULATE");
+    bool on = (fp.optimalTilingFeatures & need) == need && !nx::env_flag("NX_R11G11B10_EMULATE");
     log("nvn/vk: R11G11B10F %s (format features %#x)", on ? "native (B10G11R11_UFLOAT)" : "as RGBA16F",
         unsigned(fp.optimalTilingFeatures));
 #else
@@ -80,9 +81,9 @@ bool ubwc_flags() {
     static const bool on = [] {
         const char* e = std::getenv("NX_UBWC_FLAGS");
 #if defined(__ANDROID__)
-        return !(e && e[0] == '0');
+        return (!e || nx::env_flag_value(e));
 #else
-        return e && e[0] == '1';
+        return nx::env_flag_value(e);
 #endif
     }();
     return on;
@@ -93,8 +94,7 @@ bool ubwc_flags() {
 // snoops the CPU's caches (PLAN.md R5).
 uint32_t upload_memory_type(uint32_t bits) {
     const VkMemoryPropertyFlags plain = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    const char* e = std::getenv("NX_RING_CACHED");
-    if (e && e[0] == '1') {
+    if (nx::env_flag("NX_RING_CACHED")) {
         VkPhysicalDeviceMemoryProperties mp{};
         p_vkGetPhysicalDeviceMemoryProperties(vk_physical(), &mp);
         for (uint32_t k = 0; k < mp.memoryTypeCount; k++)

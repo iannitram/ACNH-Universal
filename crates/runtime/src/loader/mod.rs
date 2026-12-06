@@ -684,7 +684,7 @@ extern "C-unwind" fn hle_strlen(c: *mut AcnhCpu) {
 
 fn libc_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("NX_HLE_LIBC").as_deref() != Ok("0"))
+    *ON.get_or_init(|| acnh_envflag::flag_or("NX_HLE_LIBC", true))
 }
 
 fn libc_lookup(name: &str) -> Option<(HleFn, bool)> {
@@ -1080,7 +1080,7 @@ pub extern "C-unwind" fn acnh_loader_boot(dynamic: bool, expected_abi: u32) {
     if let Some(msg) = abi_mismatch(expected_abi) {
         fatal_msg(&msg);
     }
-    let mut trace = std::env::var("NX_TRACE").is_ok_and(|v| v.starts_with('1'));
+    let mut trace = acnh_envflag::flag("NX_TRACE");
     if host_setting("trace") == "1" {
         trace = true;
     }

@@ -1,0 +1,12 @@
+[package]
+name = "acnh-envflag"
+description = "The one rule for boolean NX_* environment switches, shared by the Rust crates (the C++ copy is runtime/include/nx/env_flag.h)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "acnh_envflag"
+path = "src/lib.rs"
