@@ -72,3 +72,27 @@ Steps are `attach`, `detach`, `down <button>`, `up <button>` and `axis <axis> <v
 `leftx lefty rightx righty lefttrigger righttrigger`, and axis values are -32768..32767. This drives SDL's gamepad
 path (SDL gamepad events into the player); it does not reach Apple's GameController framework, which still needs a
 real controller (#124).
+
+### Follow mode: an agent appends steps while the player runs
+
+For agent-driven play, set `NX_TEST_VIRTUAL_PAD_FOLLOW=1` as well. The player then keeps watching the same file and
+plays steps appended after it started. The file may be empty or not exist yet at start (the player creates nothing and
+waits for it). With either variable unset nothing changes, not even a log line.
+
+Appended lines can use a relative time, `+<ms> <step>`: that many milliseconds after the moment the player reads the
+line, so the agent does not need to know the player's clock. Absolute `<ms>` lines still work; one that is earlier than
+a step already scheduled runs right after it (logged once). Only complete lines (ending in a newline) are read, so a
+half-written last line waits for the rest. About every 100 ms the player checks the file's size and reads only the new
+bytes; each batch logs `test pad: follow: N new steps`. A bad line skips that batch and logs the error. If the file
+shrinks, the player reads it again from the top.
+
+```
+NX_TEST_VIRTUAL_PAD=/tmp/pad.txt NX_TEST_VIRTUAL_PAD_FOLLOW=1 <start the player>
+
+# later, from the agent's shell:
+echo "+0 attach" >> /tmp/pad.txt
+printf '+0 down a\n+150 up a\n' >> /tmp/pad.txt     # a 150 ms press of A
+printf '+0 axis leftx 20000\n+1000 axis leftx 0\n' >> /tmp/pad.txt
+```
+
+Like the script mode, follow mode drives SDL's gamepad path, not Apple's GameController framework (#124).

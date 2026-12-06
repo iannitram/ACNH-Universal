@@ -132,18 +132,24 @@ bool parse_pad_script(std::string_view text, std::vector<PadStep>& out, std::str
             };
 
             uint32_t ms = 0;
-            if (!parse_u32(tokens[0], ms)) return fail("bad time '" + std::string(tokens[0]) + "'");
-            if (have_prev && ms < prev_ms) {
-                return fail("time " + std::to_string(ms) + " is before " + std::to_string(prev_ms));
+            const bool relative = tokens[0].size() > 1 && tokens[0][0] == '+';
+            if (!parse_u32(relative ? tokens[0].substr(1) : tokens[0], ms)) {
+                return fail("bad time '" + std::string(tokens[0]) + "'");
             }
-            have_prev = true;
-            prev_ms = ms;
+            if (!relative) {
+                if (have_prev && ms < prev_ms) {
+                    return fail("time " + std::to_string(ms) + " is before " + std::to_string(prev_ms));
+                }
+                have_prev = true;
+                prev_ms = ms;
+            }
 
             if (tokens.size() < 2) return fail("missing step");
             const std::string_view verb = tokens[1];
 
             PadStep step{};
             step.at_ms = ms;
+            step.relative = relative;
             step.button = 0;
             step.axis = 0;
             step.value = 0;
@@ -190,6 +196,26 @@ bool parse_pad_script(std::string_view text, std::vector<PadStep>& out, std::str
     return true;
 }
 
+size_t pad_complete_prefix(std::string_view text) {
+    const size_t last = text.rfind('\n');
+    return last == std::string_view::npos ? 0 : last + 1;
+}
+
+uint32_t pad_schedule(std::vector<PadStep>& batch, uint32_t now_ms, uint32_t floor_ms, bool& clamped) {
+    for (PadStep& step : batch) {
+        uint64_t at = step.relative ? uint64_t(now_ms) + step.at_ms : uint64_t(step.at_ms);
+        if (at > 0xffffffffull) at = 0xffffffffull;
+        if (at < floor_ms) {
+            if (!step.relative) clamped = true;
+            at = floor_ms;
+        }
+        step.at_ms = uint32_t(at);
+        step.relative = false;
+        floor_ms = step.at_ms;
+    }
+    return floor_ms;
+}
+
 #ifndef NX_TEST_VIRTUAL_PAD_STANDALONE  // the parser-only test target (tests/test_virtual_pad_test.cpp)
 #if defined(__APPLE__)
 #include <TargetConditionals.h>  // first: TARGET_OS_IPHONE is undefined until this is included
@@ -202,6 +228,8 @@ bool parse_pad_script(std::string_view text, std::vector<PadStep>& out, std::str
 #include <fstream>
 #include <sstream>
 
+#include <sys/stat.h>
+
 namespace {
 
 std::vector<PadStep> g_steps;
@@ -210,6 +238,59 @@ bool g_active = false;
 Uint64 g_start_ticks = 0;
 SDL_Joystick* g_joystick = nullptr;
 SDL_JoystickID g_instance = 0;
+
+// Follow mode (NX_TEST_VIRTUAL_PAD_FOLLOW=1).
+bool g_follow = false;
+std::string g_path;
+std::string g_pending;      // bytes read but not yet ended by '\n'
+uint64_t g_read_offset = 0;  // bytes of the file already read
+uint32_t g_floor_ms = 0;     // time of the latest scheduled step
+Uint64 g_next_check = 0;
+bool g_clamp_logged = false;
+
+void follow_check(Uint64 elapsed) {
+    if (elapsed < g_next_check) return;
+    g_next_check = elapsed + 100;
+
+    struct stat st;
+    if (stat(g_path.c_str(), &st) != 0) return;  // not there yet: wait, create nothing
+    const uint64_t size = uint64_t(st.st_size);
+    if (size < g_read_offset) {  // truncated or replaced: read from the top again
+        g_read_offset = 0;
+        g_pending.clear();
+    }
+    if (size == g_read_offset) return;
+
+    std::ifstream in(g_path, std::ios::binary);
+    if (!in) return;
+    in.seekg(std::streamoff(g_read_offset));
+    std::string chunk(size_t(size - g_read_offset), '\0');
+    in.read(chunk.data(), std::streamsize(chunk.size()));
+    chunk.resize(size_t(in.gcount()));
+    g_read_offset += chunk.size();
+    g_pending += chunk;
+
+    const size_t complete = pad_complete_prefix(g_pending);
+    if (complete == 0) return;
+    const std::string text = g_pending.substr(0, complete);
+    g_pending.erase(0, complete);
+
+    std::vector<PadStep> batch;
+    std::string error;
+    if (!parse_pad_script(text, batch, error)) {
+        nx::log("test pad: follow: %s (appended lines skipped)", error.c_str());
+        return;
+    }
+    if (batch.empty()) return;
+    bool clamped = false;
+    g_floor_ms = pad_schedule(batch, uint32_t(elapsed), g_floor_ms, clamped);
+    if (clamped && !g_clamp_logged) {
+        g_clamp_logged = true;
+        nx::log("test pad: follow: an absolute time was before already-scheduled steps, ran it right after them");
+    }
+    g_steps.insert(g_steps.end(), batch.begin(), batch.end());
+    nx::log("test pad: follow: %zu new steps", batch.size());
+}
 
 const char* button_name(int button) {
     for (const NamedInt& b : kButtons) {
@@ -247,6 +328,21 @@ void test_virtual_pad_start() {
     const char* path = std::getenv("NX_TEST_VIRTUAL_PAD");
     if (!path || !*path) return;
 
+    const char* follow = std::getenv("NX_TEST_VIRTUAL_PAD_FOLLOW");
+    if (follow && std::string(follow) == "1") {
+        g_follow = true;
+        g_path = path;
+        g_steps.clear();
+        g_next = 0;
+        g_read_offset = 0;
+        g_floor_ms = 0;
+        g_next_check = 0;
+        g_start_ticks = SDL_GetTicks();
+        g_active = true;
+        nx::log("test pad: follow: watching %s", path);
+        return;
+    }
+
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         nx::log("test pad: cannot read %s", path);
@@ -273,6 +369,7 @@ void test_virtual_pad_poll() {
     if (!g_active) return;
 
     const Uint64 elapsed = SDL_GetTicks() - g_start_ticks;
+    if (g_follow) follow_check(elapsed);
     while (g_next < g_steps.size() && g_steps[g_next].at_ms <= elapsed) {
         const PadStep& step = g_steps[g_next];
         switch (step.kind) {

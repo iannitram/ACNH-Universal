@@ -172,6 +172,80 @@ void test_empty_script() {
     CHECK(steps.empty());
 }
 
+void test_relative_time() {
+    std::vector<PadStep> steps;
+    std::string error;
+    CHECK(parse_pad_script("+0 down a\n+150 up a\n+20 axis lefty -5\n", steps, error));
+    CHECK(error.empty());
+    CHECK(steps.size() == 3);
+    if (steps.size() == 3) {
+        CHECK(steps[0].relative && steps[0].at_ms == 0 && steps[0].kind == PadStep::Kind::Down);
+        CHECK(steps[1].relative && steps[1].at_ms == 150 && steps[1].kind == PadStep::Kind::Up);
+        CHECK(steps[2].relative && steps[2].at_ms == 20 && steps[2].axis == 1 && steps[2].value == -5);
+    }
+
+    // Absolute lines are not relative, and relative lines do not disturb their ordering check.
+    CHECK(parse_pad_script("100 down a\n+0 up a\n200 up b\n", steps, error));
+    CHECK(steps.size() == 3);
+    if (steps.size() == 3) {
+        CHECK(!steps[0].relative && steps[0].at_ms == 100);
+        CHECK(steps[1].relative);
+        CHECK(!steps[2].relative && steps[2].at_ms == 200);
+    }
+    CHECK(!parse_pad_script("200 down a\n+0 up a\n100 up b\n", steps, error));
+    CHECK(begins_with(error, "line 3:"));
+
+    CHECK(!parse_pad_script("+ attach\n", steps, error));
+    CHECK(begins_with(error, "line 1:"));
+    CHECK(!parse_pad_script("+-5 attach\n", steps, error));
+    CHECK(!parse_pad_script("++5 attach\n", steps, error));
+}
+
+void test_partial_lines() {
+    CHECK(pad_complete_prefix("") == 0);
+    CHECK(pad_complete_prefix("+0 down") == 0);
+    CHECK(pad_complete_prefix("+0 down a\n") == 10);
+    CHECK(pad_complete_prefix("+0 down a\n+150 u") == 10);
+    CHECK(pad_complete_prefix("+0 down a\n+150 up a\n") == 20);
+
+    // A read that ends mid-line: only the complete part parses; the rest joins the next read.
+    std::string pending = "+0 down a\n+150 u";
+    const size_t n = pad_complete_prefix(pending);
+    std::vector<PadStep> steps;
+    std::string error;
+    CHECK(parse_pad_script(pending.substr(0, n), steps, error));
+    CHECK(steps.size() == 1);
+    pending.erase(0, n);
+    pending += "p a\n";
+    CHECK(pad_complete_prefix(pending) == pending.size());
+    CHECK(parse_pad_script(pending, steps, error));
+    CHECK(steps.size() == 1 && steps[0].kind == PadStep::Kind::Up && steps[0].relative && steps[0].at_ms == 150);
+}
+
+void test_schedule() {
+    std::vector<PadStep> steps;
+    std::string error;
+    CHECK(parse_pad_script("+0 down a\n+150 up a\n", steps, error));
+    bool clamped = false;
+    uint32_t floor_ms = pad_schedule(steps, 5000, 0, clamped);
+    CHECK(!clamped);
+    CHECK(floor_ms == 5150);
+    CHECK(steps.size() == 2 && steps[0].at_ms == 5000 && steps[1].at_ms == 5150 && !steps[0].relative);
+
+    // An absolute time before what is already scheduled runs right after it, and is reported.
+    CHECK(parse_pad_script("100 down b\n9000 up b\n", steps, error));
+    floor_ms = pad_schedule(steps, 6000, floor_ms, clamped);
+    CHECK(clamped);
+    CHECK(steps.size() == 2 && steps[0].at_ms == 5150 && steps[1].at_ms == 9000);
+    CHECK(floor_ms == 9000);
+
+    // A later batch starts from the moment it was read, but never before the queue's end.
+    CHECK(parse_pad_script("+0 down x\n", steps, error));
+    clamped = false;
+    floor_ms = pad_schedule(steps, 9500, floor_ms, clamped);
+    CHECK(!clamped && steps[0].at_ms == 9500 && floor_ms == 9500);
+}
+
 }  // namespace
 
 int main() {
@@ -181,6 +255,9 @@ int main() {
     test_axis_value_bounds();
     test_errors();
     test_empty_script();
+    test_relative_time();
+    test_partial_lines();
+    test_schedule();
     if (g_failures) {
         std::fprintf(stderr, "%d test_virtual_pad test(s) failed\n", g_failures);
         return 1;
