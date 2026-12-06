@@ -102,7 +102,7 @@ Connect enters `Validating`: parse the IP and port (1–65535), then check `hub:
 Each is one button from Continue, opens as a page with Back returning to Continue, Prev/Next moving between them.
 
 - **Saves:** the backups list (`backup::list`, newest first, with stamp, size), **Restore** (always backs the current island up first), the relay's service and account, the last sync, **Sync now**, and a push that is still waiting (shown with the last sync and retried on the next Sync now or Play; a push still waiting is sent when the launcher opens, before anything else syncs, and Play is refused until that push and the pull succeed, 2.06a). Empty list shows "No backups yet".
-- **Settings:** device profile (resolution, frame cap, native 60 where the version has it), the save relay (service and account, on or off, the server address when there is one, **Sign in again**, **Turn off save sync**), "Add to Steam", data folder, hub choices. Changes are written to `config.ini` / `launcher.ini` on leaving a row, with the file's own comments kept (`config::Config`).
+- **Settings:** device profile (resolution, frame cap, native 60 where the version has it), the save relay (one status line, "Save sync: on (service, account, the server address when there is one)" or "Save sync: off", then **Change account** while it is on or **Set up save sync** while it is off, and **Turn off save sync**; a signed-in page has no control that reads like a pending sign-in, #706), "Add to Steam", data folder, hub choices. Changes are written to `config.ini` / `launcher.ini` on leaving a row, with the file's own comments kept (`config::Config`).
 - **Fleet:** one row per paired device (`fleet::DeviceRecord`: device, OS, version, build, last sync, free space), a warning mark on any device with drift, "Pair a device", and for a hub "Share this build". Empty shows "Only this device so far".
 - **About:** project and upstream credit, licence and Slint attribution (ADR 0003), the list of fixes offered upstream with links (M8), version and build id of the launcher, a link to the repository.
 
@@ -165,7 +165,7 @@ Also held: the `SaveCard` (local), the optional relay `SaveCard`, `Option<PlayAc
 
 ### `settings`
 
-`SettingsState { profile: DeviceProfile, profile_is_detected: bool, native60: Unavailable | Off | On, relay: { enabled, service: None | Nextcloud | GoogleDrive | Dropbox, account, address, sign_in: Idle | SigningIn | Failed(reason) }, steam: NotApplicable | NotAdded | Added | NeedsSteamClosed | Failed, data_dir, rows (focus), dirty, save_error }`. The relay row shows the service and account, not only the address; its actions are **Sign in again** (`sign_in` re-enters `SigningIn`) and **Turn off save sync** (a confirm that sets `enabled` false and keeps the account, so Sign in again is one press).
+`SettingsState { profile: DeviceProfile, profile_is_detected: bool, native60: Unavailable | Off | On, relay: { enabled, service: None | Nextcloud | GoogleDrive | Dropbox, account, address, sign_in: Idle | SigningIn | Failed(reason) }, steam: NotApplicable | NotAdded | Added | NeedsSteamClosed | Failed, data_dir, rows (focus), dirty, save_error }`. The relay row shows the service and account, not only the address; its actions are **Change account** (`sign_in` re-enters `SigningIn`; **Set up save sync** while save sync is off) and **Turn off save sync** (pressed twice: the first press asks, the second turns save sync off).
 
 ### `fleet`
 

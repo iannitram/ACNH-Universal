@@ -338,18 +338,18 @@ fn dropbox_in_game_mode_takes_the_typed_code() {
 }
 
 #[test]
-fn settings_shows_the_account_signs_in_again_and_turns_off() {
+fn settings_shows_the_account_changes_it_and_turns_off() {
     let fake = FakeSetup::new(PASSWORD, google_prompt());
     fake.setup_nextcloud("https://cloud.test", "alex", PASSWORD)
         .unwrap();
     let mut settings = RelaySettings::new(fake.clone());
     assert_eq!(
         settings.vm.summary(),
-        "Save sync: Nextcloud, alex at https://cloud.test"
+        "Save sync: on (Nextcloud, alex at https://cloud.test)"
     );
-    assert_eq!(settings.vm.sign_in_label(), "Sign in again");
+    assert_eq!(settings.vm.sign_in_label(), "Change account");
 
-    // Sign in again: Google Drive in Game Mode, back to Settings with the new account.
+    // Change account: Google Drive in Game Mode, back to Settings with the new account.
     settings.press_sign_in();
     assert!(settings.flow_open());
     assert_eq!(settings.vm.flow.as_ref().unwrap().options()[3], "Cancel");
@@ -373,7 +373,7 @@ fn settings_shows_the_account_signs_in_again_and_turns_off() {
     }
     assert_eq!(
         settings.vm.summary(),
-        "Save sync: Google Drive, name@example.test"
+        "Save sync: on (Google Drive, name@example.test)"
     );
 
     // Turn off asks first, then forgets.
@@ -387,7 +387,7 @@ fn settings_shows_the_account_signs_in_again_and_turns_off() {
     assert!(fake.account().is_none());
     assert_eq!(
         settings.vm.summary(),
-        "Save sync is off. This device plays without syncing."
+        "Save sync: off. This device plays without syncing."
     );
     assert_eq!(settings.vm.sign_in_label(), "Set up save sync");
 }
@@ -553,7 +553,7 @@ fn turn_off_brings_open_back_to_none_and_the_next_play_starts_the_game_without_s
     let mut settings = RelaySettings::new(setup);
     assert_eq!(
         settings.vm.summary(),
-        "Save sync: Nextcloud, alex at https://cloud.test"
+        "Save sync: on (Nextcloud, alex at https://cloud.test)"
     );
     settings.press_turn_off();
     settings.press_turn_off();
