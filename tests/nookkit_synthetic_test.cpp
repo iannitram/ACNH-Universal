@@ -8,6 +8,7 @@
 //   - nookkit_install() end to end: two mods' NookKit folders, the first listed winning, served as virtual files.
 #include <zstd.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
