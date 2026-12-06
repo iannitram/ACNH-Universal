@@ -180,7 +180,7 @@ If the default scratch address is unavailable on macOS, pass `--buffer-addr 0x60
 
 `crates/runtime` is a static library linked into the player; each Rust group exports `extern "C"` symbols (header from `cbindgen`, not checked in) that a C++ file in `runtime/src` calls. `build.rs` can drive the CMake build of `runtime/`; `tests/fake_game/` is the synthetic game of the boot smoke test. A player cannot link without the Rust archive.
 
-**What is Rust and what is not.** Rust: 42,780 lines in `crates/runtime/src`. C++ outside the renderer and the overlay in `runtime/src`: 45 top-level `.cpp`/`.mm` files, 18,964 lines (at `4002cd1a`). All of it stays for 1.0 under the owner's ruling of 2026-12-04 on #352 (SPEC M13), with a port after 1.0, saves first (#795); [C++ that stays](#c-that-stays-spec-m13) lists each file with its category. The host for Linux, macOS, the iPad and Windows (window, event loop, input, audio, OS calls, crash handler, `main`) moved to Rust in 4.17b (#517–#522, #629, #630, #633, #638, #639, #656, #657).
+**What is Rust and what is not.** Rust: 43,017 lines in `crates/runtime/src` (at `4002cd1a`). C++ outside the renderer and the overlay in `runtime/src`: 45 top-level `.cpp`/`.mm` files, 18,964 lines (at `4002cd1a`). All of it stays for 1.0 under the owner's ruling of 2026-12-04 on #352 (SPEC M13), with a port after 1.0, saves first (#795); [C++ that stays](#c-that-stays-spec-m13) lists each file with its category. The host for Linux, macOS, the iPad and Windows (window, event loop, input, audio, OS calls, crash handler, `main`) moved to Rust in 4.17b (#517–#522, #629, #630, #633, #638, #639, #656, #657).
 
 | Group | Rust (`crates/runtime/src`) | C++ beside it (`runtime/src`, all staying for 1.0) |
 |---|---|---|
@@ -189,7 +189,7 @@ If the default scratch address is unavailable on macOS, pass `--buffer-addr 0x60
 | `Audio` | `audio.rs` 1,596 | `audio_wrapper.cpp` 325 |
 | `Memory` | `memory.rs` 1,152 (compact layout on an iOS device, desktop layout elsewhere) | `memory_wrapper.cpp` 293, `compact_layout.cpp` 58 |
 | `Input` | `input/` (5 files, 3,775) | `input_wrapper.cpp` 367, `touch_layout_wrapper.cpp` 106, `touch_input.cpp` 201 |
-| `Loader` | `loader/` (3 files, 2,320; `acnh_loader_boot(dynamic, expected_abi)` stops the boot when the player's `nx::kRuntimeAbi` is not `RUNTIME_ABI_VERSION`, and `tests/abi.rs` checks the two agree) | `loader_wrapper.cpp` 382 |
+| `Loader` | `loader/` (3 files, 2,427; `acnh_loader_boot(dynamic, expected_abi)` stops the boot when the player's `nx::kRuntimeAbi` is not `RUNTIME_ABI_VERSION`, and `tests/abi.rs` checks the two agree) | `loader_wrapper.cpp` 382 |
 | `Kernel` | `kernel/` (6 files, 3,856: state, svc, ipc, ipc_trace, diag; the one handle table, the yield back-off; IPC replies are clamped to the 0x100-byte message area, #353, and an oversize reply returns `RC_MESSAGE_TOO_LARGE` 0x20801, Horizon's MessageTooLarge, #750) | `kernel_wrapper.cpp` 548: the C++ objects behind host handles, event state, the `sm:` registry |
 | `Saves` | `saves/` (6 files, 3,228: save folder, users, zip, the game's own backups, the JKSV scan, storage) | `saves_wrapper.cpp` 442 (the `acc:u0` services), `save_storage.cpp` 583, `save_profiles.cpp` 455, `save_unlink.cpp` 359, `save_lock.cpp` 89, `hle_olsc.cpp` 445 |
 | `Files` | `files/` (3 files, 2,705: romfs, packs, fonts, glyphs, shaders, aoc, mods, the library level) | `files_wrapper.cpp` 545 (also loads a from-folder game library) |
