@@ -62,6 +62,11 @@ pub extern "C" fn acnh_platform_sdl_start() -> bool {
     if !ok {
         eprintln!("SDL_Init: {}", sdl_error());
     }
+    // A Mac that sleeps mid-game: audio paused before, resumed after (issue #477).
+    #[cfg(target_os = "macos")]
+    if ok {
+        super::sleep::install();
+    }
     ok
 }
 
