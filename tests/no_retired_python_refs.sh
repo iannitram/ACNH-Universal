@@ -40,16 +40,15 @@ recomp_imports() {
 # The scan itself, on made-up files: each import form is found, and look-alikes are not.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-for line in "from recomp import analysis, nso" "    from recomp.emit import i_br" "import recomp" "import recomp.analysis as a"             "import recomp, os"; do
-    printf 'x = 1
-%s
-' "$line" > "$scratch/bad.py"
+for line in "from recomp import analysis, nso" "    from recomp.emit import i_br" "import recomp" "import recomp.analysis as a" \
+    "import recomp, os"; do
+    printf 'x = 1\n%s\n' "$line" > "$scratch/bad.py"
     rc=0
     recomp_imports "$scratch" > /dev/null || rc=$?
     [ "$rc" -eq 0 ] || die "the scan missed: $line (grep exit $rc)"
 done
-printf '%s
-' "from recompiler import x" "import recomp_tools" "# see from recomp import in #781" "use acnh_recomp::clobbers;"     > "$scratch/bad.py"
+printf '%s\n' "from recompiler import x" "import recomp_tools" "# see from recomp import in #781" "use acnh_recomp::clobbers;" \
+    > "$scratch/bad.py"
 rc=0
 recomp_imports "$scratch" > /dev/null || rc=$?
 [ "$rc" -eq 1 ] || die "the scan matched a look-alike or failed (grep exit $rc)"
@@ -61,8 +60,7 @@ rc=0
 hits=$(cd "$root" && recomp_imports tests tools) || rc=$?
 [ "$rc" -le 1 ] || die "grep failed on tests/ and tools/ (exit $rc)"
 if [ "$rc" -eq 0 ]; then
-    printf '%s
-' "$hits" >&2
+    printf '%s\n' "$hits" >&2
     die "tests/ or tools/ imports the deleted Python recompiler (#49, #781)"
 fi
 
