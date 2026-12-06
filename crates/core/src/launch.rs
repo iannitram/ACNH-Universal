@@ -208,9 +208,9 @@ impl Drop for Release<'_> {
             Ok(Err(error)) => log::warn!(
                 "the game did not finish; could not release the island on the relay: {error}"
             ),
-            Err(_) => log::warn!(
-                "the game did not finish; releasing the island on the relay panicked"
-            ),
+            Err(_) => {
+                log::warn!("the game did not finish; releasing the island on the relay panicked")
+            }
         }
     }
 }

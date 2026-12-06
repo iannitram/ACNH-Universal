@@ -432,7 +432,10 @@ fn a_failed_release_does_not_hide_the_start_error() {
     .unwrap_err();
     assert_eq!(err, Error::Unsupported("binary missing".into()));
     assert_eq!(history.borrow().len(), 3);
-    assert!(matches!(history.borrow()[2], Action::Push { resolve: None, .. }));
+    assert!(matches!(
+        history.borrow()[2],
+        Action::Push { resolve: None, .. }
+    ));
 }
 
 #[test]
