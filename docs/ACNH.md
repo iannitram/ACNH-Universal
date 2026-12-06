@@ -55,8 +55,8 @@ what happens at main+62140c when K.K. plays ([#107](https://github.com/Nycolazs/
 been confirmed against the game's binary. `recomp/jumptables.py` follows
 the table's address over the function's branches (through a loop's calls, past an epilogue in the middle of the
 function) and takes every target it can have; what it cannot know is in the recompiler's output and in `report.txt`
-("br with a jump table not fully known"), and so in a player's `prepare.log`. `python -m tests.jump_tables` and
-`recomp_test` check it on made-up modules, and `python -m tests.switch_fuzz` on random C++ that clang compiles.
+("br with a jump table not fully known"), and so in a player's `prepare.log`. The `jump_tables` test of
+`crates/recomp` and `recomp_test` check it on made-up modules.
 
 ## RomFS (3.0.2 applied)
 
