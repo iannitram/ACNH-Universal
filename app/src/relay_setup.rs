@@ -500,7 +500,7 @@ impl RecheckWhenClosed {
     }
 }
 
-/// The save sync rows of Settings with the work they start: Sign in again opens the setup
+/// The save sync rows of Settings with the work they start: Change account opens the setup
 /// pages, Turn off save sync forgets the account (on a thread of its own, since the credential
 /// store may be slow).
 pub struct RelaySettings {
@@ -625,7 +625,8 @@ impl RelaySettings {
                 Ok(()) => {
                     self.vm.account = None;
                     self.changed = true;
-                    self.vm.message = "Save sync is off. This device plays without syncing.".into();
+                    // The status line says save sync is off; no second line repeats it.
+                    self.vm.message.clear();
                 }
                 Err(reason) => self.vm.message = reason,
             }
