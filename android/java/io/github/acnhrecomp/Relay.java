@@ -373,8 +373,8 @@ final class Relay {
                 break;
             case "signing_in":
                 b.setTitle(t("Dropbox sign-in", "Login no Dropbox"))
-                        .setMessage(t("Sign in to Dropbox in the browser, allow ACNH Recomp's access, then come back here.",
-                                "Entre no Dropbox no navegador, permita o acesso do ACNH Recomp e volte aqui."))
+                        .setMessage(t("Sign in to Dropbox in the browser, allow ACNH Universal's access, then come back here.",
+                                "Entre no Dropbox no navegador, permita o acesso do ACNH Universal e volte aqui."))
                         .setNegativeButton(t("Cancel", "Cancelar"), (d, w) -> answer("cancel"));
                 break;
             case "conflict":
