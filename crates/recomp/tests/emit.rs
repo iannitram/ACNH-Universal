@@ -1,3 +1,5 @@
+//! The emitter on hand-written instruction words (synthetic, no game code: M14).
+
 use acnh_recomp::{
     analyse::{Analysis, Function},
     emit::{Emitter, Error},
