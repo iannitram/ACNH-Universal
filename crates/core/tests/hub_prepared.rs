@@ -1186,3 +1186,51 @@ fn prepared_refusal_reason_reaches_the_client() {
         "Build hub: the hub refused the prepared set: prepared data is incomplete"
     );
 }
+
+// On Windows, `build` links `aoc/<n>` with a directory junction (platform::link_dir).
+#[cfg(windows)]
+#[test]
+fn windows_prepared_serves_valid_aoc_junction_and_refuses_one_outside_the_game() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = dirs(temp.path(), "server");
+    let client = dirs(temp.path(), "client");
+    pair(&server, &client);
+    fs::create_dir_all(client.install()).unwrap();
+
+    let source = temp.path().join("source");
+    desktop_fixture(&source);
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("aoc/1000/Sub")).unwrap();
+    fs::write(game.join("aoc/1000/data"), b"dlc data").unwrap();
+    fs::write(game.join("aoc/1000/Sub/extra"), b"dlc extra").unwrap();
+    fs::write(
+        source.join("game_source.txt"),
+        format!("{}\n", game.display()),
+    )
+    .unwrap();
+    fs::create_dir_all(source.join("aoc")).unwrap();
+    acnh_core::platform::link_dir(&game.join("aoc/1000"), &source.join("aoc/1000")).unwrap();
+
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    server_res.unwrap();
+    let dest = client_res.unwrap();
+    assert!(!acnh_core::platform::is_dir_link(&dest.join("aoc/1000")));
+    assert_eq!(fs::read(dest.join("aoc/1000/data")).unwrap(), b"dlc data");
+    assert_eq!(
+        fs::read(dest.join("aoc/1000/Sub/extra")).unwrap(),
+        b"dlc extra"
+    );
+
+    // A junction to a folder outside <game>/aoc is refused, and the client says why.
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(outside.join("1000")).unwrap();
+    fs::write(outside.join("1000/data"), b"nope").unwrap();
+    acnh_core::platform::link_dir(&outside.join("1000"), &source.join("aoc/1000")).unwrap();
+    let (server_res, client_res) = pull_pair(&server, &client, &source);
+    assert!(server_res.is_err());
+    let err = client_res.unwrap_err().to_string();
+    assert!(
+        err.contains("the hub refused the prepared set: prepared path is a symlink"),
+        "unexpected error: {err}"
+    );
+}
