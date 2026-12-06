@@ -232,7 +232,7 @@ All mine, in this order. None is closed; the Mac run of 2026-11-26 is partial ev
 |---|---|---|---|
 | Nycolazs/ACNHRecomp | MIT | the whole repo | upstream: synced by hand (R21), credited in About |
 | iannitram/totk-universal | MIT | `platform`, `vdf`, `steam`, `artwork`, `backup`, `bundle`, `fleet`, `launch`, `update`, `hub`, `savecard`, `profile`, `recipe`, the Continue screen brief | copy with credit in each file header |
-| iannitram/save-relay | MIT | `relay`, the iOS player (its Rust API), Android (its C interface and JNI), its Dropbox app for the in-app download | git dependency, pinned by `rev = 132b9e5` in the manifests and by `Cargo.lock` (#328 / PR #413) |
+| iannitram/save-relay | MIT | `relay`, the iOS player (its Rust API), Android (its C interface and JNI), its Dropbox app for the in-app download | git dependency, pinned by `rev = 1bb84b8` in the manifests and by `Cargo.lock` (#339, #466) |
 | iannitram/Uncharted-Universal | GPL-2.0 | the strangler order and stage layout | learn only (this repo is MIT) |
 | peiikai/LASRecomp | MIT | `recomp`, `runtime` | learn |
 | BluetufieBugado/SuperMarioWonderRecomp | MIT | `runtime/src/nvn`, Android, Windows | learn |
@@ -258,7 +258,7 @@ All mine, in this order. None is closed; the Mac run of 2026-11-26 is partial ev
 
 I'm adopting [Save Relay](https://github.com/iannitram/save-relay) for this port's saves. It shares game saves between machines through my own Nextcloud, Google Drive or Dropbox, pulling at launch and pushing at exit, as one small Rust core reused by every game port. It is in the code on every platform, but not with one provider everywhere: the desktop launcher and CLI offer all three; the iPad's player offers Nextcloud and Dropbox (PR #376; not tried on a device); the Android app offers Dropbox only (verified live on my Pixel Fold: sign-in and first pull). With Dropbox on the iPad (#361) one provider reaches every device in code; of the round trip (#83) only Android to Mac has run (2026-11-26: the Mac pulled the phone's island, played and pushed it back). The Android and iPhone/iPad game download shares save-relay's Dropbox app ("Reuse Save Relay's app").
 
-This repo links save-relay by git at `rev = 132b9e5` (2026-11-17) in every manifest (PR #413) and in `Cargo.lock`, 15 commits before the pre-release `v1.0.0-rc.2` (the lock still reports 1.0.0-rc.1). The copies in `third_party/save-relay/` and `android/java/org/saverelay/` carry that revision by hand. 8.08 (#121) asks for a release tag; save-relay has no final release yet, and `v1.0.0-rc.1` points at a different commit from the pinned one.
+This repo links save-relay by git at `rev = 1bb84b8` in every manifest and in `Cargo.lock` (#339, #466; the lock reports 1.0.0-rc.3). The copies in `third_party/save-relay/` and `android/java/org/saverelay/` carry that revision by hand. 8.08 (#121) asks for a release tag; save-relay has no final release yet.
 
 ## After 1.0
 
