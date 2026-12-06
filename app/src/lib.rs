@@ -1,6 +1,5 @@
-//! The desktop and Android launcher shell and its plain Rust view models.
+//! The desktop launcher shell and its plain Rust view models.
 
-pub mod android_launcher;
 pub mod build_actions;
 pub mod first_run;
 pub mod fleet_report;

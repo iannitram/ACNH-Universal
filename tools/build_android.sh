@@ -14,15 +14,14 @@
 # The APK carries no on-phone preparation (#721): the game folder is prepared on a computer (or a hub) and gets to
 # the phone from a paired hub, the in-app Dropbox download (#230), or a copy on the device.
 #
-# usage: tools/build_android.sh [--install] [--jobs N] [--no-game] [--launcher] [--gen DIR] [--build DIR] [--out DIR]
+# usage: tools/build_android.sh [--install] [--jobs N] [--no-game] [--gen DIR] [--build DIR] [--out DIR]
 #   --gen DIR: the game's recompiled code (default private/<game>/gen). Prepare passes the folder it just recompiled.
 #   --build DIR: the CMake build folder (default private/<game>/build-android).
 #   --out DIR: where the APK and lib<game>_game.so are made (default private/<game>/apk). The script removes it first:
 #   give it a folder of its own, never one that holds anything else. Prepare passes folders under its work folder.
-#   --launcher: also build and pack the Slint launcher (libacnh_app.so, LauncherActivity). Off by default: the icon
-#   opens Home, and the Slint app cannot yet download, prepare or start the game on Android (#363).
 #   --no-game: the app only, without the game set up here (what a release carries)
-#   --no-phone-prepare: accepted and ignored, for old callers: the on-phone Prepare left the app (#721).
+#   --no-phone-prepare, --launcher: accepted and ignored, for old callers: the on-phone Prepare left the app (#721),
+#   and so did the Slint launcher on Android, which nothing could open once Home became the icon (#363, #784).
 #   the Vulkan headers: private/third_party/Vulkan-Headers-1.4.357 (tools/setup_acnh.sh; the NDK's are older than
 #   what the runtime calls)
 #   libvpx (the movies, #253): private/third_party/libvpx-android (NX_VPX_DIR= another folder), built by
@@ -61,7 +60,6 @@ if [ -z "${JOBS:-}" ]; then
   [ "$JOBS" -lt 1 ] && JOBS=1
 fi
 GAMELIB=1
-LAUNCHER=0
 GEN_ARG=""
 absolute() { case "$1" in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
 while [ $# -gt 0 ]; do
@@ -69,8 +67,8 @@ while [ $# -gt 0 ]; do
     --install) INSTALL=1 ;;
     --jobs) JOBS=$2; shift ;;
     --no-game) GAMELIB=0 ;;
-    --launcher) LAUNCHER=1 ;;
     --no-phone-prepare) ;;  # accepted and ignored: the on-phone Prepare left the app (#721)
+    --launcher) ;;  # accepted and ignored: the Slint launcher left the Android app (#784)
     --gen) [ $# -ge 2 ] || { echo "--gen needs a folder"; exit 1; }; GEN_ARG=$(absolute "$2"); shift ;;
     --build) [ $# -ge 2 ] || { echo "--build needs a folder"; exit 1; }; BUILD=$(absolute "$2"); shift ;;
     --out) [ $# -ge 2 ] || { echo "--out needs a folder"; exit 1; }; OUT=$(absolute "$2"); shift ;;
@@ -158,14 +156,6 @@ case "$CARGO_OUT" in /*) ;; *) CARGO_OUT=$PWD/$CARGO_OUT ;; esac
 RUNTIME_LIB=$CARGO_OUT/aarch64-linux-android/release/libacnh_runtime.a
 [ -f "$RUNTIME_LIB" ] || { echo "$RUNTIME_LIB was not built"; exit 1; }
 
-if [ $LAUNCHER = 1 ]; then
-echo "== the Slint launcher library (cargo, aarch64-linux-android, android-launcher)"
-CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_BIN/aarch64-linux-android29-clang \
-CC_aarch64_linux_android=$NDK_BIN/aarch64-linux-android29-clang AR_aarch64_linux_android=$NDK_BIN/llvm-ar \
-  cargo build --locked -p acnh-app --release --target aarch64-linux-android --features android-launcher --lib -j "$JOBS"
-LAUNCHER_LIB=$CARGO_OUT/aarch64-linux-android/release/libacnh_app.so
-[ -f "$LAUNCHER_LIB" ] || { echo "$LAUNCHER_LIB was not built"; exit 1; }
-fi
 . tools/build_common.sh
 RUNTIME_HEADER=$(newest_runtime_header "$CARGO_OUT/aarch64-linux-android/release/build")
 [ -n "$RUNTIME_HEADER" ] || { echo "acnh_runtime.h was not generated"; exit 1; }
@@ -207,7 +197,6 @@ echo "== package"
 STRIP=$NDK/toolchains/llvm/prebuilt/$HOST/bin/llvm-strip
 rm -rf "$OUT"; mkdir -p "$OUT/lib/arm64-v8a"
 "$STRIP" --strip-unneeded -o "$OUT/lib/arm64-v8a/lib$GAME.so" "$BUILD/lib$GAME.so"
-[ $LAUNCHER = 1 ] && "$STRIP" --strip-unneeded -o "$OUT/lib/arm64-v8a/libacnh_app.so" "$LAUNCHER_LIB"
 cp "$NDK/toolchains/llvm/prebuilt/$HOST/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$OUT/lib/arm64-v8a/"
 # The game's code, for the game folder on the phone: beside the APK, not in it.
 [[ " $TARGETS " == *" ${GAME}_game "* ]] && "$STRIP" --strip-unneeded -o "$OUT/lib${GAME}_game.so" "$BUILD/lib${GAME}_game.so"
