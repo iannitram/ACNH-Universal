@@ -217,19 +217,19 @@ pub fn upsert(doc: &mut Vec<(String, Value)>, s: &Shortcut) -> Result<u32> {
 }
 
 /// Whether `exe` (as stored, quotes allowed) is a path the launcher itself has been added
-/// under: an AppImage, or the packed `ACNH-Universal/acnh-app`.
+/// under, wherever its folder is: the launcher program `acnh-app` (`acnh-app.exe` on Windows)
+/// or an AppImage. The folder is not part of the rule: the launcher has been added from an
+/// install folder, the packed `ACNH-Universal` folder, a macOS `.app` and a build folder, and a
+/// move between them must not leave the old entry behind. Both `/` and `\` separate folders,
+/// and case is ignored, so a Windows path reads the same on every OS.
 fn is_launcher_exe(exe: &str) -> bool {
-    let path = Path::new(exe.trim_matches('"'));
+    let path = exe.trim().trim_matches('"');
     let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let packed = matches!(name, "acnh-app" | "acnh-app.exe")
-        && path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|dir| dir == "ACNH-Universal");
-    packed || name.to_ascii_lowercase().ends_with(".appimage")
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(name.as_str(), "acnh-app" | "acnh-app.exe") || name.ends_with(".appimage")
 }
 
 fn text_field<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a str> {
@@ -248,9 +248,10 @@ fn entry_app_id(fields: &[(String, Value)]) -> Option<u32> {
 
 /// Add `s` to a shortcuts.vdf document and return its app id and the app ids of the older
 /// launcher entries it replaced. An entry is replaced when it has the same "appid", or the same
-/// "AppName" and an "Exe" the launcher itself uses (an AppImage or the packed
-/// `ACNH-Universal/acnh-app`): the launcher moves from the AppImage to the packed folder, which
-/// changes the app id, and the old entry must not stay beside the new one. The new entry takes
+/// "AppName" and an "Exe" the launcher itself uses (`acnh-app` in any folder, or an AppImage;
+/// see [`is_launcher_exe`]): moving the launcher (AppImage to the packed folder, an install
+/// folder to `~/Applications`) changes the app id, and the old entry must not stay beside the
+/// new one. Every such entry goes, so exactly one is left. The new entry takes
 /// the place of the first one it replaces; else it goes last. Other entries keep their order. An
 /// empty document gets the "shortcuts" map first. Entries are renumbered "0", "1", ... A document
 /// whose first item is not the map "shortcuts" is
@@ -531,12 +532,22 @@ mod launcher_tests {
     }
 
     #[test]
-    fn launcher_exes_are_the_appimage_and_the_packed_app() {
+    fn launcher_exes_are_the_appimage_and_acnh_app_in_any_folder() {
         assert!(is_launcher_exe("\"/home/u/ACNH Universal.AppImage\""));
         assert!(is_launcher_exe("/home/u/ACNH-Universal/acnh-app"));
         assert!(is_launcher_exe("C:\\x/ACNH-Universal/acnh-app.exe"));
-        assert!(!is_launcher_exe("/home/u/other/acnh-app"));
+        // Any folder: an install folder, a macOS bundle, a Windows path read on any OS.
+        assert!(is_launcher_exe(
+            "\"/home/u/.local/share/acnh-universal/install/acnh-app\""
+        ));
+        assert!(is_launcher_exe(
+            "/Applications/ACNH.app/Contents/MacOS/acnh-app"
+        ));
+        assert!(is_launcher_exe("\"C:\\Games\\ACNH\\ACNH-APP.EXE\""));
+        assert!(is_launcher_exe("/home/u/other/acnh-app"));
         assert!(!is_launcher_exe("/usr/bin/some-game"));
+        assert!(!is_launcher_exe("/home/u/acnh-app-old/yuzu"));
+        assert!(!is_launcher_exe("/home/u/bin/acnh-universal"));
     }
 
     #[test]
