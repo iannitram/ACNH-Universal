@@ -5,6 +5,7 @@ pub mod continue_page;
 pub mod first_run;
 pub mod fleet;
 pub mod hints;
+pub mod layout;
 pub mod relay_setup;
 pub mod saves;
 pub mod settings;

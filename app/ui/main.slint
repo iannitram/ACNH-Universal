@@ -1,3 +1,7 @@
+// The launcher's one font, Noto Sans (SIL OFL 1.1, NOTICE): English only for 1.0.
+import "fonts/NotoSans-Regular.ttf";
+import "fonts/NotoSans-Bold.ttf";
+import { Theme, LayoutForm } from "theme.slint";
 import { SavesPage } from "saves.slint";
 import { FirstRunPage } from "first_run.slint";
 import { FleetPage, FleetEntry } from "fleet.slint";
@@ -5,7 +9,7 @@ import { AboutPage, CreditEntry, FixEntry } from "about.slint";
 import { ContinuePage, ContinueView, CardView, PadTarget } from "continue.slint";
 import { SettingsPage, SettingsControl } from "settings.slint";
 
-export { ContinueView, CardView, PadTarget, CreditEntry, FixEntry, FleetEntry, SettingsControl }
+export { ContinueView, CardView, PadTarget, CreditEntry, FixEntry, FleetEntry, SettingsControl, Theme, LayoutForm }
 
 // The launcher window. It shows the Continue page and hands every key and click to Rust:
 // `view` is `ContinuePageVm::view()`, `clicked` is a click or tap on a button, and `key` is
@@ -85,8 +89,14 @@ export component MainWindow inherits Window {
     callback set-speedfix(bool);
     callback clicked(PadTarget);
     callback key(string) -> bool;
+    // The window changed size: Rust chooses the layout again (app/src/shell/layout.rs).
+    callback resized();
+    changed width => { root.resized(); }
+    changed height => { root.resized(); }
 
     title: "ACNH Universal";
+    default-font-family: "Noto Sans";
+    default-font-size: Theme.body;
     preferred-width: 960px;
     preferred-height: 600px;
     min-width: 720px;

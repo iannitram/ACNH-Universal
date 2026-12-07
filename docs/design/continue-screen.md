@@ -12,9 +12,14 @@ Status: approved as written by the owner on 2026-11-18 ("Approve as written (Rec
 
 ## Window and layout
 
-- **Game Mode (SteamOS) and Android:** full screen, 16:10 (1280x800) design size scaled to the display; safe margins 5%. Text at least 22 px at 1280x800 (readable at arm's length on a handheld). No window chrome.
-- **Desktop (Linux, Windows, macOS):** a normal resizable window, default 960x600, minimum 720x480. Same layout, scaled.
-- **Layout (wide):** left, the island card (about 60% width); right or below, the one Play button; along the top or a bottom bar, the four page buttons. **Narrow (portrait Android):** card, Play, then the four buttons stacked.
+- **English only for 1.0**, in one bundled font: Noto Sans Regular and Bold (SIL OFL 1.1, `app/ui/fonts/`, NOTICE), the window's default font, so every platform draws the same letters.
+- **Text size:** Small, Normal, Large or Larger (about 0.85, 1, 1.2 and 1.4 times Normal), saved in `launcher.ini` as `text_size = normal`; a missing or unknown value is Normal (`vm::layout::TextSize`). Settings' row for it is part 11 (#348).
+- **`WindowMode`:** `FullScreen` for Game Mode (SteamOS: gamescope or Steam's gamepad UI) and the `--fullscreen` Steam shortcut, with no window chrome; `Window` on the desktop (Linux, Windows, macOS): a resizable window, 960x600 to start, 720x480 at the least. Android opens `Home`, not this launcher (#363).
+- **Scaling:** every size follows the 1280x800 (16:10) design scaled to the window: the scale is the smaller of the long side over 1280 and the short side over 800, in logical pixels. Body text is at least 22 px at 1280x800 with Normal text (readable at arm's length on a handheld). Both modes keep a safe margin of 5% of the width and of the height on each side; nothing is drawn outside it. `ui/theme.slint`'s `Theme` holds the sizes (body, title, small, spacing, the focus ring, the margin), and `app/src/shell/layout.rs` sets it on start and on every resize.
+- **`Layout`:** a pure function, `vm::layout::choose(width_px, height_px, scale_factor, text_size)`, picks it. A screen narrower than 1.4:1 is **Narrow** (6:5, 4:3, portrait); 3:2, 16:10 and 16:9 are **Wide**. When the layout does not fit at a text size, the other one is tried, then both a little smaller, so Play and the page buttons are always on screen.
+  - **Wide:** left, the island card (about 60% of the width); right of it, the one Play button with any other buttons (Play anyway, Update, Back) under it; along the bottom, the four page buttons in a row. The conflict chooser's two cards take the whole width.
+  - **Narrow:** the card, then Play across the width, then the other buttons in a row, then the four page buttons in a 2x2 grid.
+- **Tested at** 2208x1840 (6:5, Pixel Fold), 2266x1488 (3:2, iPad mini), 1920x1080 (16:9), 2560x1600 (16:10), 1280x800 (the SteamOS handheld) and 720x480 (the desktop minimum), each with all four text sizes: the unit tests of `choose` and the headless window test `app/tests/launcher_layout.rs` (Slint's testing backend with the software renderer).
 - **Focus** starts on Play. The focus ring is a 3 px high-contrast outline, never colour alone. Focus order: Play, then the page buttons left to right (Saves, Settings, Fleet, About). D-pad Up/Down moves between Play and the page row; Left/Right moves inside a row.
 
 ## Controller map (`Nav`)
