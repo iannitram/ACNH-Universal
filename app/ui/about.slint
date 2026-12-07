@@ -16,6 +16,8 @@ export struct FixEntry {
 export component AboutPage inherits Rectangle {
     in property <int> input-device;
     in property<string> upstream-credit;
+    // "Version 0.12.0, build 1a2b3c4d5e6f" (`AboutVm::version_line`).
+    in property<string> version;
     in property<string> slint-notice;
     in property<[CreditEntry]> credits;
     in property<[FixEntry]> offered-fixes;
@@ -33,6 +35,12 @@ export component AboutPage inherits Rectangle {
             font-size: 28px;
             color: #f4f0e8;
             font-weight: 700;
+        }
+
+        Text {
+            text: root.version;
+            font-size: 16px;
+            color: #d2dfd5;
         }
 
         Text {

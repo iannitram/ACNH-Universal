@@ -1,34 +1,11 @@
 import { SavesPage } from "saves.slint";
-import { InputHints } from "hints.slint";
 import { FirstRunPage } from "first_run.slint";
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
 import { FleetPage, FleetEntry } from "fleet.slint";
 import { AboutPage, CreditEntry, FixEntry } from "about.slint";
 import { ContinuePage, ContinueView, CardView, PadTarget } from "continue.slint";
+import { SettingsPage, SettingsControl } from "settings.slint";
 
-export { ContinueView, CardView, PadTarget, CreditEntry, FixEntry, FleetEntry }
-export enum SettingsControl { ptbr, speedfix, relay-sign-in, relay-off, back }
-
-component SettingsRow inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    in property <bool> selected;
-    callback activate();
-
-    min-height: 48px;
-    border-width: 2px;
-    border-color: root.selected ? #f7d681 : transparent;
-    border-radius: 6px;
-    background: touch.has-hover ? #29453a : #22382e;
-
-    HorizontalBox {
-        padding: 10px;
-        Text { text: root.label; color: white; vertical-alignment: center; horizontal-stretch: 1; }
-        Text { text: root.value; color: #f7d681; vertical-alignment: center; }
-    }
-
-    touch := TouchArea { clicked => { root.activate(); } }
-}
+export { ContinueView, CardView, PadTarget, CreditEntry, FixEntry, FleetEntry, SettingsControl }
 
 // The launcher window. It shows the Continue page and hands every key and click to Rust:
 // `view` is `ContinuePageVm::view()`, `clicked` is a click or tap on a button, and `key` is
@@ -60,6 +37,7 @@ export component MainWindow inherits Window {
     callback first-run-choose(int);
     // What About shows (`AboutVm`), set once at start.
     in property <string> about-upstream;
+    in property <string> about-version;
     in property <string> about-slint-notice;
     in property <[CreditEntry]> about-credits;
     in property <[FixEntry]> about-fixes;
@@ -133,45 +111,22 @@ export component MainWindow inherits Window {
             }
         }
 
-        if root.view.settings-open: Rectangle {
-            background: #172821;
-            VerticalBox {
-                padding: 16px;
-                spacing: 8px;
-                Text { text: "Settings"; color: white; font-size: 28px; }
-                Text { text: "Prepare again to apply these changes to your build."; color: white; }
-                SettingsRow {
-                    label: "Brazilian Portuguese fan translation";
-                    value: root.ptbr ? "On" : "Off";
-                    selected: root.settings-focus == SettingsControl.ptbr;
-                    activate => { root.pointer-used(); root.set-ptbr(!root.ptbr); }
-                }
-                SettingsRow {
-                    label: "60 FPS SpeedFix (3.0.2 and 3.0.3)";
-                    value: root.speedfix ? "On" : "Off";
-                    selected: root.settings-focus == SettingsControl.speedfix;
-                    activate => { root.pointer-used(); root.set-speedfix(!root.speedfix); }
-                }
-                if root.settings-error != "": Text { text: root.settings-error; color: #f7d681; }
-                if root.settings-relay-available: Text { text: root.settings-relay-summary; color: white; wrap: word-wrap; }
-                if root.settings-relay-available: SettingsRow {
-                    label: root.settings-relay-sign-in;
-                    selected: root.settings-focus == SettingsControl.relay-sign-in;
-                    activate => { root.pointer-used(); root.settings-relay-activate(SettingsControl.relay-sign-in); }
-                }
-                if root.settings-relay-available && root.settings-relay-has-off: SettingsRow {
-                    label: root.settings-relay-off;
-                    selected: root.settings-focus == SettingsControl.relay-off;
-                    activate => { root.pointer-used(); root.settings-relay-activate(SettingsControl.relay-off); }
-                }
-                if root.settings-relay-message != "": Text { text: root.settings-relay-message; color: #f7d681; wrap: word-wrap; }
-                SettingsRow {
-                    label: "Back";
-                    selected: root.settings-focus == SettingsControl.back;
-                    activate => { root.pointer-used(); root.clicked(PadTarget.back); }
-                }
-                InputHints { device: root.input-device; }
-            }
+        if root.view.settings-open: SettingsPage {
+            input-device: root.input-device;
+            ptbr: root.ptbr;
+            speedfix: root.speedfix;
+            focused: root.settings-focus;
+            error: root.settings-error;
+            relay-available: root.settings-relay-available;
+            relay-summary: root.settings-relay-summary;
+            relay-sign-in: root.settings-relay-sign-in;
+            relay-has-off: root.settings-relay-has-off;
+            relay-off: root.settings-relay-off;
+            relay-message: root.settings-relay-message;
+            set-ptbr(value) => { root.pointer-used(); root.set-ptbr(value); }
+            set-speedfix(value) => { root.pointer-used(); root.set-speedfix(value); }
+            relay-activate(control) => { root.pointer-used(); root.settings-relay-activate(control); }
+            back => { root.pointer-used(); root.clicked(PadTarget.back); }
         }
 
         if root.first-run-open || root.relay-flow-open: FirstRunPage {
@@ -237,6 +192,7 @@ export component MainWindow inherits Window {
         if root.view.about-open && !root.first-run-open: AboutPage {
             input-device: root.input-device;
             upstream-credit: root.about-upstream;
+            version: root.about-version;
             slint-notice: root.about-slint-notice;
             credits: root.about-credits;
             offered-fixes: root.about-fixes;
