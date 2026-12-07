@@ -774,6 +774,74 @@ mod tests {
         assert!(!load_share(&dirs));
     }
 
+    /// The bug of #834, end to end: a game `acnh-universal build` made in its old folder
+    /// (`<data root>/prepared`) was invisible to Share this build. Moved into the one prepared
+    /// folder (as the launcher does at start), it is shared, and a paired Linux PC pulls it.
+    #[test]
+    fn a_paired_pc_pulls_the_game_build_made_through_share_this_build() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = with_build(root.path(), Os::Linux);
+        let prepared = prepare::prepared_folder(Os::Linux, &dirs);
+        std::fs::write(prepared.join("romfs.pak"), b"synthetic romfs").unwrap();
+        std::fs::write(prepared.join("spirv.pak"), b"synthetic spirv").unwrap();
+        let old = dirs.data_root().join("prepared");
+        std::fs::create_dir_all(dirs.data_root()).unwrap();
+        std::fs::rename(&prepared, &old).unwrap();
+        assert_eq!(shareable_version(&dirs, Os::Linux), None, "the old folder");
+
+        assert!(prepare::adopt_old_build_folder(Os::Linux, &dirs).unwrap());
+        assert_eq!(
+            shareable_version(&dirs, Os::Linux).as_deref(),
+            Some("3.0.2")
+        );
+        let mut hub = loopback(dirs.clone(), Os::Linux);
+        hub.toggle();
+        hub.toggle_share();
+        assert!(hub.state().share.unwrap().on);
+        assert_eq!(hub.prepared_to_serve(), Some(prepared));
+        let addr = hub.address().unwrap();
+
+        let client = dirs_for_client(root.path());
+        std::thread::scope(|s| {
+            let device = s.spawn(|| {
+                hub::pair_hub(addr, &client, "deck", "strix-halo", Os::Linux, &mut |_| {
+                    true
+                })
+            });
+            let start = std::time::Instant::now();
+            while hub.state().waiting_line().is_empty() && start.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(hub.answer(true));
+            device.join().unwrap().unwrap();
+        });
+        let game = hub::pull_hub_prepared_desktop(
+            addr,
+            &client,
+            "deck",
+            "strix-halo",
+            Os::Linux,
+            u64::MAX,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(game.join("analysis/main.bin")).unwrap(),
+            b"synthetic"
+        );
+        assert_eq!(
+            std::fs::read(game.join("romfs.pak")).unwrap(),
+            b"synthetic romfs"
+        );
+    }
+
+    fn dirs_for_client(root: &std::path::Path) -> AppDirs {
+        let client = dirs(&root.join("client"));
+        std::fs::create_dir_all(client.install()).unwrap();
+        std::fs::create_dir_all(&client.config).unwrap();
+        client
+    }
+
     #[test]
     fn nothing_to_share_says_prepare_first_and_a_mac_hub_has_no_share_row() {
         let root = tempfile::tempdir().unwrap();

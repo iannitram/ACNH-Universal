@@ -256,14 +256,52 @@ pub(super) fn zip_path(delivery: &Path, version: &str) -> PathBuf {
     delivery.join(format!("ACNH-Universal-{version}.zip"))
 }
 
-/// The prepared folder of `os`'s own target in `dirs`: on the Mac `<data root>/prepared/`
-/// (one folder for both Apple targets), elsewhere `<data>/prepare/`.
+/// The prepared folder of `os`'s own target in `dirs`, the one name for it: the launcher's
+/// Prepare and its hub's Share this build, `build` without `--out`, `play` and `hub serve`
+/// without `--prepared` all use it (#834). On the Mac `<data root>/prepared/` (one folder for
+/// both Apple targets), elsewhere `<data>/prepare/`.
 pub fn prepared_folder(os: Os, dirs: &AppDirs) -> PathBuf {
     if os == Os::Mac {
         dirs.data_root().join("prepared")
     } else {
         dirs.data.join("prepare")
     }
+}
+
+/// Where `build` made its game without `--out` before #834 on Linux and Windows:
+/// `<data root>/prepared/`, which the launcher never looked in.
+fn old_build_folder(os: Os, dirs: &AppDirs) -> Option<PathBuf> {
+    let old = dirs.data_root().join("prepared");
+    (old != prepared_folder(os, dirs)).then_some(old)
+}
+
+/// Moves a game `build` made in its old folder into [`prepared_folder`], once, so a launcher
+/// sees it. Nothing moves when there is no game there (`analysis/main.bin`), or when the
+/// prepared folder already holds anything (a game or an unfinished Prepare stays as it is).
+/// Both folders are under `<data>`, so this is a rename. `true` when it moved.
+pub fn adopt_old_build_folder(os: Os, dirs: &AppDirs) -> Result<bool> {
+    let Some(old) = old_build_folder(os, dirs) else {
+        return Ok(false);
+    };
+    if !old.join("analysis/main.bin").is_file() {
+        return Ok(false);
+    }
+    let new = prepared_folder(os, dirs);
+    match std::fs::read_dir(&new) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return Ok(false);
+            }
+            std::fs::remove_dir(&new)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if let Some(parent) = new.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(&old, &new)?;
+    Ok(true)
 }
 
 /// The `.ipa` an iOS prepare makes in `delivery` (`package_ios.sh` names it).
@@ -800,5 +838,93 @@ mod sha1_tests {
         assert_eq!(sha1_hex_12(b"abc"), "a9993e364706");
         assert_eq!(sha1_hex_12(b""), "da39a3ee5e6b");
         assert_eq!(sha1_hex_12(&[b'a'; 200]), "e61cfffe0d91");
+    }
+}
+
+#[cfg(test)]
+mod prepared_folder_tests {
+    use super::*;
+
+    fn dirs_for(os: Os) -> AppDirs {
+        let vars = Vars::from_lookup(os, |name| match name {
+            "HOME" => Some("/home/player".to_owned()),
+            "USERPROFILE" => Some("C:/Users/player".to_owned()),
+            "LOCALAPPDATA" => Some("C:/Users/player/AppData/Local".to_owned()),
+            "APPDATA" => Some("C:/Users/player/AppData/Roaming".to_owned()),
+            _ => None,
+        })
+        .unwrap();
+        AppDirs::for_os(os, &vars)
+    }
+
+    /// The one prepared folder of a contained install, pinned on each OS (#834).
+    #[test]
+    fn the_prepared_folder_of_a_contained_install_on_each_os() {
+        let linux = dirs_for(Os::Linux);
+        assert_eq!(
+            prepared_folder(Os::Linux, &linux),
+            Path::new("/home/player/.local/share/acnh-universal/prepare")
+        );
+        let windows = dirs_for(Os::Windows);
+        assert_eq!(
+            prepared_folder(Os::Windows, &windows),
+            Path::new("C:/Users/player/AppData/Local/acnh-universal/prepare")
+        );
+        let mac = dirs_for(Os::Mac);
+        assert_eq!(
+            prepared_folder(Os::Mac, &mac),
+            Path::new("/home/player/Library/Application Support/ACNH-Universal/prepared")
+        );
+        // The Mac's is its data root's, where `build` always made it.
+        assert_eq!(old_build_folder(Os::Mac, &mac), None);
+        assert_eq!(
+            old_build_folder(Os::Linux, &linux),
+            Some(linux.install().join("root/prepared"))
+        );
+    }
+
+    fn temp_dirs(root: &Path) -> AppDirs {
+        AppDirs {
+            config: root.join("config/acnh-universal"),
+            data: root.join("data/acnh-universal"),
+        }
+    }
+
+    fn game_in(folder: &Path) {
+        std::fs::create_dir_all(folder.join("analysis")).unwrap();
+        std::fs::write(folder.join("analysis/main.bin"), b"synthetic").unwrap();
+    }
+
+    #[test]
+    fn a_game_build_made_in_the_old_folder_moves_into_the_prepared_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = temp_dirs(root.path());
+        let old = dirs.data_root().join("prepared");
+        game_in(&old);
+        // An empty prepared folder (a Prepare that never started) does not stop it.
+        std::fs::create_dir_all(prepared_folder(Os::Linux, &dirs)).unwrap();
+        assert!(adopt_old_build_folder(Os::Linux, &dirs).unwrap());
+        assert!(prepared_folder(Os::Linux, &dirs)
+            .join("analysis/main.bin")
+            .is_file());
+        assert!(!old.exists());
+        assert!(!adopt_old_build_folder(Os::Linux, &dirs).unwrap());
+    }
+
+    #[test]
+    fn a_prepared_folder_with_anything_in_it_is_left_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = temp_dirs(root.path());
+        let old = dirs.data_root().join("prepared");
+        game_in(&old);
+        let new = prepared_folder(Os::Windows, &dirs);
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("cpu.txt"), "x86-64-v3\n").unwrap();
+        assert!(!adopt_old_build_folder(Os::Windows, &dirs).unwrap());
+        assert!(old.join("analysis/main.bin").is_file());
+        assert!(!new.join("analysis").exists());
+        // No old game: nothing to do.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(!adopt_old_build_folder(Os::Linux, &temp_dirs(empty.path())).unwrap());
     }
 }

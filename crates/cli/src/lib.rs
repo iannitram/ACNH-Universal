@@ -79,7 +79,7 @@ cloud-upload --os linux --install <folder> --prepared <folder> --build-id <id> -
 manifest --out <game folder> --build-id <id> --abi <abi> (writes manifest.json: every file's path, size and SHA-256)\n\
 exit codes: play 3 conflict, 4 held, 5 relay unreachable, 6 push conflict after the game ran; the game's own failure is 1\n\
 hub publish --out <builds> --version <game version> [--target <os>] [--install <folder>] [--commit <id>]\n\
-hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] [--prepared <data>; Linux and Windows data in <data>/linux and <data>/windows] (--pair shows each device that asks to pair with its six digits and asks y/n)\n\
+hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] [--prepared <data>; Linux and Windows data in <data>/linux and <data>/windows; without it, a Strix Halo or desktop hub shares the game build made here] (--pair shows each device that asks to pair with its six digits and asks y/n)\n\
 hub pair --address <ip:port> --name <device> --peer <hub> [--target <os>] (shows six digits and asks y/n: do they match the hub's?)\n\
 hub pull --address <ip:port> --name <device> --peer <hub> [--target <os>] [--prepared <private-data-root> | --with-prepared (Linux, Windows: also install the prepared game)]\n\
 hub report --address <ip:port> --name <device> --peer <hub> --target <os> --version <version> --build-id <id> --last-sync <seconds> --free <bytes>";
@@ -215,10 +215,12 @@ pub(crate) fn required_text<'a>(value: &'a Option<String>, label: &str) -> Resul
         .ok_or_else(|| Error::Config(format!("{label} is required")))
 }
 
-/// The environment `play` starts the player with (`acnh_core::player_env`'s builder).
+/// The environment `play` starts the player with (`acnh_core::player_env`'s builder). A game
+/// an older `build` left in its old folder moves into the prepared folder first (#834).
 pub fn play_env(os: Os, vars: &Vars, launcher: &Path) -> Result<Vec<(String, String)>> {
     let dirs = AppDirs::for_os(os, vars);
-    let game_root = self::play::play_game_root(os, vars, &dirs, launcher);
+    acnh_core::prepare::adopt_old_build_folder(os, &dirs)?;
+    let game_root = self::play::play_game_root(os, &dirs, launcher);
     acnh_core::player_env::player_env(os, &dirs, launcher, game_root)
 }
 
