@@ -57,6 +57,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
+      - name: Release zips pack files dated 1970 (#846)
+        run: bash tests/release_zip_times_test.sh
       - run: cargo build --locked --release -p acnh-app -p acnh-cli
       - name: AppImage
         run: |
@@ -91,6 +93,9 @@ jobs:
           curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_TAG}/appimagetool-x86_64.AppImage"
           echo "${APPIMAGETOOL_SHA256}  appimagetool" | sha256sum -c -
           chmod +x appimagetool
+          # Every file dated at the source commit (#846): crate licence texts carry 1970 dates, and one date makes
+          # the image the same from run to run.
+          bash tools/normalise_times.sh "$D"
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool "$D" "ACNH-Universal-$VERSION-linux-x86_64.AppImage"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -115,6 +120,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
+      - name: Release zips pack files dated 1970 (#846)
+        run: bash tests/release_zip_times_test.sh
       - run: cargo build --locked --release -p acnh-app -p acnh-cli
       - name: Zip
         run: |
@@ -130,7 +137,9 @@ jobs:
           NX_RELEASE_VERSION="$VERSION" bash tools/package_source.sh "$SRC"
           find "$N" -type f | tee files.txt
           bash tools/check_release_files.sh < files.txt
-          powershell -NoProfile -Command "Compress-Archive -Path '$N' -DestinationPath '$N.zip'"
+          # Dated at the source commit, then zipped; fails on any archiver error (#846: Compress-Archive refused the
+          # crate licence texts' 1970 dates and still exited 0).
+          bash tools/release_zip.sh "$N" "$N.zip"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
@@ -151,6 +160,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
+      - name: Release zips pack files dated 1970 (#846)
+        run: bash tests/release_zip_times_test.sh
       - run: cargo build --locked --release -p acnh-app -p acnh-cli
       - name: Save relay is linked
         run: |
@@ -206,7 +217,8 @@ jobs:
           codesign --verify --deep --strict "$A"
           find "$A" -type f | tee files.txt
           bash tools/check_release_files.sh < files.txt
-          ditto -c -k --keepParent "$A" "ACNH-Universal-$VERSION-mac.zip"
+          # Dated at the source commit, then zipped with ditto (#846). File times are not part of the signature.
+          bash tools/release_zip.sh "$A" "ACNH-Universal-$VERSION-mac.zip"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac

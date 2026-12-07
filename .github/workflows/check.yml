@@ -124,6 +124,8 @@ jobs:
         with:
           cache-bin: false
       - run: cargo fmt --all --check
+      - name: Release zips pack files dated 1970 (#846)
+        run: bash tests/release_zip_times_test.sh
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
@@ -521,6 +523,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-bin: false
+      - name: Release zips pack files dated 1970 (#846)
+        run: bash tests/release_zip_times_test.sh
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Homebrew MoltenVK and Vulkan loader (the contained app's, crates/core/tests/assemble.rs)
         run: brew install molten-vk vulkan-loader
