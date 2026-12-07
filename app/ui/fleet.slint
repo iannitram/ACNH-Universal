@@ -1,11 +1,59 @@
+// The Fleet page (docs/design/continue-screen.md, *Saves, Settings, Fleet, About*): the paired
+// devices, the hub row, Pair a device and, on a Strix Halo tablet or desktop hub, Share this
+// build. `FleetState` in app/src/vm/fleet.rs owns focus; this file only draws it. Wide puts
+// the list on the left and the buttons in a column beside it; Narrow stacks the buttons in a
+// row above the list. Sizes come from `Theme`.
+import { Theme } from "theme.slint";
 import { InputHints } from "hints.slint";
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { PadButton } from "continue.slint";
 
 export struct FleetEntry {
     device: string,
     details: string,
     status: string,
     drifting: bool,
+}
+
+// `Control::index` in app/src/vm/fleet.rs.
+// 0 Pair a device, 1 Codes match, 2 Not mine, 3 hub on/off, 4 Share this build,
+// 5 Previous devices, 6 Next devices, 7 Back.
+
+component DeviceList inherits Rectangle {
+    in property <[FleetEntry]> rows;
+    in property <string> message;
+    clip: true;
+    VerticalLayout {
+        spacing: Theme.spacing * 0.6;
+        alignment: start;
+        if root.message != "": Text {
+            text: root.message;
+            color: white;
+            font-size: Theme.body;
+            wrap: word-wrap;
+        }
+        for row in root.rows: Rectangle {
+            border-radius: Theme.radius * 0.6;
+            background: #253c32;
+            VerticalLayout {
+                padding: Theme.spacing * 0.6;
+                spacing: Theme.spacing * 0.2;
+                Text {
+                    // A drifting device is marked in words ("Version differs"), not only in colour.
+                    text: row.device + " · " + row.status;
+                    color: row.drifting ? #f7d681 : white;
+                    font-size: Theme.body;
+                    font-weight: row.drifting ? 700 : 500;
+                    overflow: elide;
+                }
+                Text {
+                    text: row.details;
+                    color: #d2dfd5;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
 }
 
 export component FleetPage inherits Rectangle {
@@ -16,98 +64,87 @@ export component FleetPage inherits Rectangle {
     in property <string> position;
     in property <bool> has-previous;
     in property <bool> has-next;
+    // The focused control (`Control::index`).
+    in property <int> focused-control;
     in property <bool> hub-available;
+    in property <bool> hub-on;
     in property <string> hub-line;
     // "<device> wants to pair: <digits>" while a device waits for Codes match or Not mine.
-    in property <string> hub-pairing;
-    in property <string> hub-button;
-    callback hub-toggle();
-    callback hub-answer(bool);
-    callback back();
-    callback previous();
-    callback next();
+    in property <string> waiting;
+    // Where Pair a device is ("On the other device, choose Pull from a hub", "Paired with ...").
+    in property <string> pairing;
+    in property <bool> share-available;
+    in property <bool> share-enabled;
+    in property <string> share-line;
+    in property <string> share-button;
+    callback press(int);
+
     background: #172821;
-    VerticalBox {
-        padding: 20px;
-        spacing: 6px;
-        Text { text: "Fleet"; color: white; font-size: 28px; }
-        Text { text: root.comparison; color: #b8cfc1; font-size: 14px; }
-        if root.message != "": Text { text: root.message; color: white; font-size: 18px; }
-        if root.hub-available: Rectangle {
-            min-height: 56px;
-            border-radius: 6px;
-            background: #253c32;
-            HorizontalBox {
-                padding: 8px;
-                spacing: 8px;
-                VerticalBox {
-                    spacing: 2px;
-                    Text { text: root.hub-line; color: white; font-size: 14px; overflow: elide; }
-                    Text { text: root.hub-pairing; color: #f7d681; font-size: 20px; }
+    clip: true;
+
+    VerticalLayout {
+        padding-left: Theme.margin-x;
+        padding-right: Theme.margin-x;
+        padding-top: Theme.margin-y;
+        padding-bottom: Theme.margin-y;
+        spacing: Theme.spacing * 0.6;
+
+        Text { text: "Fleet"; color: white; font-size: Theme.title; font-weight: 700; }
+        if root.hub-available: Text { text: root.hub-line; color: #d2dfd5; font-size: Theme.small; wrap: word-wrap; }
+        if root.waiting != "": Text { text: root.waiting; color: #f7d681; font-size: Theme.body * 1.15; font-weight: 700; wrap: word-wrap; }
+        if root.waiting == "" && root.pairing != "": Text { text: root.pairing; color: #f7d681; font-size: Theme.body; wrap: word-wrap; }
+        if root.share-available: Text { text: root.share-line; color: #d2dfd5; font-size: Theme.small; wrap: word-wrap; }
+
+        // Narrow: the buttons in a row above the list.
+        if Theme.narrow: HorizontalLayout {
+            spacing: Theme.spacing;
+            if root.waiting == "": PadButton { text: "Pair a device"; focused: root.focused-control == 0; clicked => { root.press(0); } }
+            if root.waiting != "": PadButton { text: "Codes match"; focused: root.focused-control == 1; clicked => { root.press(1); } }
+            if root.waiting != "": PadButton { text: "Not mine"; focused: root.focused-control == 2; clicked => { root.press(2); } }
+            if root.waiting == "" && root.hub-available: PadButton { text: root.hub-on ? "Turn hub off" : "Turn hub on"; focused: root.focused-control == 3; clicked => { root.press(3); } }
+            if root.waiting == "" && root.share-available: PadButton { text: root.share-button; enabled: root.share-enabled; focused: root.focused-control == 4; clicked => { root.press(4); } }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            min-height: 0px;
+            spacing: Theme.spacing;
+            VerticalLayout {
+                horizontal-stretch: 3;
+                spacing: Theme.spacing * 0.5;
+                Text { text: root.comparison; color: #b8cfc1; font-size: Theme.small; wrap: word-wrap; }
+                DeviceList {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    rows: root.rows;
+                    message: root.message;
                 }
-                if root.hub-pairing != "": Rectangle {
-                    width: 150px;
-                    background: #315143;
-                    border-width: 2px;
-                    border-color: #f7d681;
-                    border-radius: 6px;
-                    Text { text: "Codes match"; color: white; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { clicked => { root.hub-answer(true); } }
-                }
-                if root.hub-pairing != "": Rectangle {
-                    width: 150px;
-                    background: #315143;
-                    border-radius: 6px;
-                    Text { text: "Not mine"; color: white; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { clicked => { root.hub-answer(false); } }
-                }
-                if root.hub-pairing == "": Rectangle {
-                    width: 150px;
-                    background: #315143;
-                    border-radius: 6px;
-                    Text { text: root.hub-button; color: white; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea { clicked => { root.hub-toggle(); } }
-                }
+                if root.position != "": Text { text: root.position; color: #b8cfc1; font-size: Theme.small; }
+            }
+            // Wide: the buttons in a column beside the list.
+            if !Theme.narrow: VerticalLayout {
+                horizontal-stretch: 2;
+                spacing: Theme.spacing * 0.7;
+                alignment: start;
+                if root.waiting == "": PadButton { text: "Pair a device"; focused: root.focused-control == 0; clicked => { root.press(0); } }
+                if root.waiting != "": PadButton { text: "Codes match"; focused: root.focused-control == 1; clicked => { root.press(1); } }
+                if root.waiting != "": PadButton { text: "Not mine"; focused: root.focused-control == 2; clicked => { root.press(2); } }
+                if root.waiting == "" && root.hub-available: PadButton { text: root.hub-on ? "Turn hub off" : "Turn hub on"; focused: root.focused-control == 3; clicked => { root.press(3); } }
+                if root.waiting == "" && root.share-available: PadButton { text: root.share-button; enabled: root.share-enabled; focused: root.focused-control == 4; clicked => { root.press(4); } }
             }
         }
-        for row in root.rows: Rectangle {
-            min-height: 58px;
-            border-radius: 6px;
-            background: #253c32;
-            VerticalBox {
-                padding: 8px;
-                Text { text: row.device + " · " + row.status; color: row.drifting ? #f7d681 : white; font-size: 16px; overflow: elide; }
-                Text { text: row.details; color: white; font-size: 13px; overflow: elide; }
-            }
-        }
-        Text { text: root.position; color: #b8cfc1; font-size: 14px; }
-        HorizontalBox {
-            spacing: 8px;
-            Rectangle {
-                height: 36px; background: root.has-previous ? #315143 : #26342d; border-radius: 6px;
-                Text { text: "Previous devices"; color: root.has-previous ? white : #839087; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { enabled: root.has-previous; clicked => { root.previous(); } }
-            }
-            Rectangle {
-                height: 36px; background: root.has-next ? #315143 : #26342d; border-radius: 6px;
-                Text { text: "Next devices"; color: root.has-next ? white : #839087; horizontal-alignment: center; vertical-alignment: center; }
-                TouchArea { enabled: root.has-next; clicked => { root.next(); } }
-            }
-        }
-        Rectangle {
-            height: 42px;
-            background: #315143;
-            border-width: 2px;
-            border-color: #f7d681;
-            border-radius: 6px;
-            Text { text: "Back"; color: white; horizontal-alignment: center; vertical-alignment: center; }
-            TouchArea { clicked => { root.back(); } }
+
+        HorizontalLayout {
+            spacing: Theme.spacing;
+            if root.has-previous || root.has-next: PadButton { text: "Previous devices"; enabled: root.has-previous; focused: root.focused-control == 5; clicked => { root.press(5); } }
+            if root.has-previous || root.has-next: PadButton { text: "Next devices"; enabled: root.has-next; focused: root.focused-control == 6; clicked => { root.press(6); } }
+            PadButton { text: "Back"; focused: root.focused-control == 7; clicked => { root.press(7); } }
         }
         InputHints {
             device: root.input-device;
-            move-label: root.has-previous || root.has-next ? "More devices" : "";
-            select-label: root.hub-pairing != "" ? "Codes match" : root.hub-available ? "Hub on/off" : "";
-            back-label: root.hub-pairing != "" ? "Not mine" : "Back";
+            select-label: root.waiting != "" ? "Codes match" : "Select";
+            back-label: root.waiting != "" ? "Not mine" : "Back";
+            pages-label: "Pages";
         }
     }
 }

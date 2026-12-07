@@ -29,7 +29,7 @@ mod saves;
 mod settings;
 
 use first_run::render_first_run;
-use fleet::show_hub;
+use fleet::{close_pairing, show_hub};
 use settings::show_relay_settings;
 
 /// Platform-resolved configuration needed to start the Slint launcher shell.
@@ -136,6 +136,7 @@ fn navigate(
     session: &mut Session,
     relay: &mut RelaySettings,
     hub: &mut HubController,
+    first: &RefCell<FirstRun>,
     dirs: &AppDirs,
     nav: Nav,
 ) {
@@ -144,7 +145,7 @@ fn navigate(
         window.upgrade(),
     ) {
         (Route::Saves, _) => saves::navigate(session, dirs, nav),
-        (Route::Fleet, Some(window)) => fleet::navigate(&window, session, hub, nav),
+        (Route::Fleet, Some(window)) => fleet::navigate(&window, session, hub, first, nav),
         (Route::Settings, Some(window)) => settings::navigate(&window, session, relay, nav),
         _ => {
             session.nav(nav);
@@ -185,7 +186,6 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
         config.dirs.clone(),
         config.os,
     )));
-    fleet::wire_hub(&window, &hub);
     show_hub(&window, &hub.borrow());
     let first = Rc::new(RefCell::new(FirstRun::new(config.vars.clone())));
     window.set_first_run_open(first.borrow().needed());
@@ -205,7 +205,7 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     render(&window.as_weak(), &session.borrow(), &dirs);
 
     saves::wire(&window, &session, &dirs);
-    fleet::wire_scroll(&window, &session, &dirs);
+    fleet::wire(&window, &session, &hub, &first, &dirs);
 
     window.on_clicked({
         let weak = window.as_weak();
@@ -275,6 +275,7 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
                 &mut session,
                 &mut relay,
                 &mut hub.borrow_mut(),
+                &first,
                 &dirs,
                 nav,
             );
@@ -323,9 +324,12 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
                 render_first_run(&weak, &mut first);
             }
         }
+        // Pairing opened from a page (Fleet's Pair a device) ended: the page shows again. It is
+        // not the end of the first run, so nothing is refreshed for it.
+        let pairing_closed = close_pairing(&weak, &mut first.borrow_mut(), &hub.borrow());
         let mut session = session.borrow_mut();
         let now_open = weak.upgrade().is_some_and(|w| w.get_first_run_open());
-        if was_first_open && !now_open {
+        if was_first_open && !now_open && !pairing_closed {
             session.refresh_after_first_run();
         }
         was_first_open = now_open;
@@ -337,6 +341,7 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
                     &mut session,
                     &mut relay,
                     &mut hub.borrow_mut(),
+                    &first,
                     &dirs,
                     *nav,
                 );

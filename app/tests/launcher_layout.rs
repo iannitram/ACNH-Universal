@@ -4,13 +4,17 @@
 //! button and the four page buttons lie inside the window's safe margin, and `Theme` in
 //! `ui/theme.slint` holds the numbers `vm::layout` chose.
 //!
+//! The Fleet page is checked the same way, open over Continue: its buttons (Pair a device, the
+//! hub, Share this build, Codes match and Not mine, the list's and Back) lie inside the margin.
+//!
 //! One test per process: the testing backend is set once. With `ACNH_LAYOUT_CAPTURES=<folder>`
-//! the test also writes a PNG of the window at each screen with Normal text.
+//! the test also writes a PNG of the window at each screen with Normal text, and of the Fleet
+//! page with a device waiting at Larger text.
 
 use acnh_app::shell::layout::set_text_size;
 use acnh_app::vm::layout::{Layout, Rect, TextSize};
 use acnh_app::vm::ContinuePageVm;
-use acnh_app::{LayoutForm, MainWindow, Theme};
+use acnh_app::{FleetEntry, LayoutForm, MainWindow, Theme};
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, TestingBackend, TestingBackendOptions,
 };
@@ -43,6 +47,72 @@ fn button(window: &MainWindow, label: &str) -> Rect {
         width: size.width,
         height: size.height,
     }
+}
+
+/// The Fleet page open over Continue, on a hub with a build to share and more devices than
+/// fit: every control lies inside the safe area, then again while a device waits to pair.
+/// With `shot`, a PNG of the page is written there.
+fn fleet_fits(window: &MainWindow, safe: &Rect, what: &str, shot: Option<std::path::PathBuf>) {
+    let mut view = window.get_view();
+    view.fleet_open = true;
+    window.set_view(view);
+    let rows: Vec<FleetEntry> = (1..=3)
+        .map(|n| FleetEntry {
+            device: format!("device-{n}").into(),
+            details: "Linux · Version 3.0.2 · Build 0123456789abcdef
+Last sync: 2 h ago · Free space: 52000000000 bytes"
+                .into(),
+            status: "Version differs".into(),
+            drifting: n == 2,
+        })
+        .collect();
+    window.set_fleet_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+    window.set_fleet_comparison("Comparing with this device: desktop".into());
+    window.set_fleet_position("Showing 1–3 of 5".into());
+    window.set_fleet_has_next(true);
+    window.set_hub_available(true);
+    window.set_hub_on(true);
+    window.set_hub_line("Hub on at 192.168.1.20:47865; paired: deck, phone".into());
+    window.set_share_available(true);
+    window.set_share_enabled(true);
+    window.set_share_line("Sharing 3.0.2 with paired devices".into());
+    window.set_share_button("Stop sharing".into());
+    window.set_fleet_pairing("On the other device, choose Pull from a hub".into());
+    let check = |labels: &[&str]| {
+        for label in labels {
+            let rect = button(window, label);
+            assert!(
+                rect.inside(safe),
+                "{what}: Fleet {label} {rect:?} outside {safe:?}"
+            );
+        }
+    };
+    window.set_hub_waiting("".into());
+    check(&[
+        "Pair a device",
+        "Turn hub off",
+        "Stop sharing",
+        "Previous devices",
+        "Next devices",
+        "Back",
+    ]);
+    window.set_hub_waiting("deck-1a2b3c4d wants to pair: 042042".into());
+    check(&["Codes match", "Not mine", "Next devices", "Back"]);
+    if let Some(shot) = shot {
+        save_snapshot(window, &shot);
+    }
+    window.set_hub_waiting("".into());
+    let mut view = window.get_view();
+    view.fleet_open = false;
+    window.set_view(view);
+}
+
+fn save_snapshot(window: &MainWindow, path: &std::path::Path) {
+    let shot = window.window().take_snapshot().unwrap();
+    let image =
+        image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec()).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image.save(path).unwrap();
 }
 
 fn close(a: f32, b: f32) -> bool {
@@ -142,6 +212,11 @@ fn the_window_fits_play_and_the_page_buttons_at_every_screen_and_text_size() {
                     assert!(close(pages[0].x, pages[2].x), "{what}");
                 }
             }
+            let shot = captures
+                .as_ref()
+                .filter(|_| size == TextSize::Larger)
+                .map(|folder| folder.join(format!("fleet-{name}-larger.png")));
+            fleet_fits(&window, &safe, &what, shot);
             if size == TextSize::Normal && width == 1280 && height == 800 {
                 assert!(theme.get_body() >= 22.0, "body {}", theme.get_body());
             }

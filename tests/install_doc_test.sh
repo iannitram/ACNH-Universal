@@ -65,7 +65,7 @@ prepare/logs/|crates/core/src/prepare/build.rs|let logs = req.out.join("logs");
 **Use this folder**|app/src/vm/first_run.rs|"Use this folder".into()
 **Add to Steam**|app/src/vm/first_run.rs|"Add to Steam".into(),
 **Enter address**|app/src/vm/first_run.rs|"Enter address".into()
-**Turn hub on**|app/src/hub_host.rs|"Turn hub on".into()
+**Turn hub on**|app/ui/fleet.slint|"Turn hub on"
 Player received.|app/src/vm/first_run.rs|"Player received. Prepare the game on this device to finish setup."
 Pairing stays open 5 minutes|crates/core/src/hub/pair.rs|pub const CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
 allows 3 refused tries|crates/core/src/hub/pair.rs|pub const MAX_FAILED_ATTEMPTS: u32 = 3;
