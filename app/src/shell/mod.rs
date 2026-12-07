@@ -152,6 +152,28 @@ fn navigate(
     }
 }
 
+/// The Settings page's model: the profile saved in `launcher.ini` (the first run's choice or
+/// one picked in Settings), else `detected`, and the saved text size.
+fn settings_vm(
+    config: &ShellConfig,
+    detected: &'static acnh_core::profile::DeviceProfile,
+) -> SettingsVm {
+    SettingsVm::for_device(
+        config.dirs.data_root(),
+        &config.dirs.config,
+        detected,
+        &config.vars.home,
+    )
+}
+
+fn window_mode(config: &ShellConfig) -> crate::vm::layout::WindowMode {
+    if config.fullscreen {
+        crate::vm::layout::WindowMode::FullScreen
+    } else {
+        crate::vm::layout::WindowMode::Window
+    }
+}
+
 /// Create the Slint `MainWindow`, attach all view models and input handlers, and run the event
 /// loop.
 pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
@@ -171,14 +193,16 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    let settings = Rc::new(SettingsVm::new(
-        config.dirs.data_root(),
-        &acnh_core::profile::builtin()[2],
-    ));
-    let (ptbr, speedfix) = settings.fan_mods()?;
+    let settings = Rc::new(RefCell::new(settings_vm(
+        &config,
+        crate::vm::settings::detect_this_device(),
+    )));
+    let (ptbr, speedfix) = settings.borrow().fan_mods()?;
     window.set_ptbr(ptbr);
     window.set_speedfix(speedfix);
+    settings::show_settings(&window, &settings.borrow(), window_mode(&config));
     settings::wire_switches(&window, &settings);
+    settings::wire(&window, &settings, config.os);
     let relay = Rc::new(RefCell::new(RelaySettings::new(system_relay_setup())));
     settings::wire_relay(&window, &relay);
     let hub = Rc::new(RefCell::new(HubController::new(
@@ -407,6 +431,46 @@ fn quit_when_idle(window: &Weak<MainWindow>, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_start_with_the_saved_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let vars = Vars {
+            home: root.path().into(),
+            data: root.path().join("data"),
+            config: root.path().join("config"),
+        };
+        let dirs = AppDirs::new(&vars);
+        let config = ShellConfig {
+            vars,
+            dirs: dirs.clone(),
+            os: Os::current(),
+            launcher: PathBuf::new(),
+            picture: PathBuf::new(),
+            fullscreen: true,
+        };
+        let desktop = acnh_core::profile::by_id("desktop").unwrap();
+        // Nothing saved yet: the detected profile.
+        assert_eq!(settings_vm(&config, desktop).profile().id, "desktop");
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(
+            dirs.config.join("launcher.ini"),
+            "profile = amd-handheld
+text_size = larger
+",
+        )
+        .unwrap();
+        let vm = settings_vm(&config, desktop);
+        assert_eq!(vm.profile().id, "amd-handheld");
+        assert_eq!(vm.text_size(), crate::vm::layout::TextSize::Larger);
+        assert!(!vm
+            .data_folder_text()
+            .contains(&root.path().display().to_string()));
+        assert_eq!(
+            window_mode(&config),
+            crate::vm::layout::WindowMode::FullScreen
+        );
+    }
 
     #[test]
     fn a_session_that_cannot_be_looked_at_keeps_the_window() {

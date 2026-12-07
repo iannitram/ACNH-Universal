@@ -3,7 +3,7 @@ use super::device;
 use super::folder_picker::{drive_roots, pick_folder_native};
 use super::steam::add_steam;
 use crate::vm::first_run::{Event, Request};
-use crate::vm::settings::SettingsVm;
+use crate::vm::settings::{SettingsVm, PROFILE_KEY};
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::{gamefolder, hub, prepare, profile};
 use std::path::{Path, PathBuf};
@@ -231,6 +231,8 @@ pub(super) fn run(
                     .get(profile)
                     .ok_or_else(|| acnh_core::Error::Config("Unknown device profile".into()))?;
                 SettingsVm::new(dirs.data_root(), selected).apply_profile()?;
+                // Settings starts with this profile from now on.
+                save_launcher_values(dirs, &[(PROFILE_KEY, selected.id)])?;
                 if let Some(folder) = steam {
                     add_steam(vars, dirs, &folder)?;
                 }
@@ -394,6 +396,38 @@ mod tests {
         };
         assert!(why.contains("no prepared game"), "{why}");
         assert!(first.needed());
+    }
+
+    #[test]
+    fn finish_saves_the_chosen_profile_for_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let vars = Vars {
+            home: root.path().into(),
+            data: root.path().join("data"),
+            config: root.path().join("config"),
+        };
+        let dirs = AppDirs::new(&vars);
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let event = run(
+            Request::Finish {
+                profile: 1,
+                steam: None,
+            },
+            &dirs,
+            &vars,
+            &sender,
+            0,
+            &AtomicU8::new(0),
+        );
+        assert!(
+            matches!(event, Event::FinishedSetup { result: Ok(()), .. }),
+            "{event:?}"
+        );
+        let desktop = profile::by_id("desktop").unwrap();
+        assert_eq!(
+            crate::vm::settings::saved_profile(&dirs.config, desktop).id,
+            profile::builtin()[1].id
+        );
     }
 
     #[test]
