@@ -18,9 +18,11 @@ export component FleetPage inherits Rectangle {
     in property <bool> has-next;
     in property <bool> hub-available;
     in property <string> hub-line;
-    in property <string> hub-code;
+    // "<device> wants to pair: <digits>" while a device waits for Codes match or Not mine.
+    in property <string> hub-pairing;
     in property <string> hub-button;
     callback hub-toggle();
+    callback hub-answer(bool);
     callback back();
     callback previous();
     callback next();
@@ -41,9 +43,25 @@ export component FleetPage inherits Rectangle {
                 VerticalBox {
                     spacing: 2px;
                     Text { text: root.hub-line; color: white; font-size: 14px; overflow: elide; }
-                    Text { text: root.hub-code != "" ? "Pairing code: " + root.hub-code : ""; color: #f7d681; font-size: 20px; }
+                    Text { text: root.hub-pairing; color: #f7d681; font-size: 20px; }
                 }
-                Rectangle {
+                if root.hub-pairing != "": Rectangle {
+                    width: 150px;
+                    background: #315143;
+                    border-width: 2px;
+                    border-color: #f7d681;
+                    border-radius: 6px;
+                    Text { text: "Codes match"; color: white; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.hub-answer(true); } }
+                }
+                if root.hub-pairing != "": Rectangle {
+                    width: 150px;
+                    background: #315143;
+                    border-radius: 6px;
+                    Text { text: "Not mine"; color: white; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.hub-answer(false); } }
+                }
+                if root.hub-pairing == "": Rectangle {
                     width: 150px;
                     background: #315143;
                     border-radius: 6px;
@@ -88,7 +106,8 @@ export component FleetPage inherits Rectangle {
         InputHints {
             device: root.input-device;
             move-label: root.has-previous || root.has-next ? "More devices" : "";
-            select-label: root.hub-available ? "Hub on/off" : "";
+            select-label: root.hub-pairing != "" ? "Codes match" : root.hub-available ? "Hub on/off" : "";
+            back-label: root.hub-pairing != "" ? "Not mine" : "Back";
         }
     }
 }

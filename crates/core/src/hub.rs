@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 iannitram
 // Adapted from iannitram/totk-universal at 80148e16e60b5ca5d34ca87d3ef3360567490352:
-// crates/core/src/hub.rs (discovery/transport: 27-285, pairing: 287-544,
-// authenticated resumable transfer: 546-1136). See NOTICE for the MIT notice.
+// crates/core/src/hub.rs (discovery/transport: 27-285, authenticated resumable transfer:
+// 546-1136). See NOTICE for the MIT notice. Pairing (287-544 there, six-digit SPAKE2) was
+// replaced by our own numeric comparison in hub/pair.rs (#822).
 //! The build hub on the home network (SPEC.md M11; docs/adr/0004-build-hubs.md): find a hub,
 //! pair with it once, and transfer player bundles or prepared Android data. The `hub` feature
 //! enables both protocols. TCP checks that addresses are on the home network or the owner's tailnet.
 
 use crate::bundle::{self, Bundle, BundleFile};
 use crate::error::{Error, Result};
-use crate::platform::{AppDirs, Os, Vars};
+use crate::platform::{AppDirs, Os};
 use chacha20poly1305::{
     aead::{AeadInOut, Generate},
     ChaCha20Poly1305, Key, KeyInit, Nonce,
 };
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
-use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::fs::{self, File};
@@ -58,7 +58,16 @@ impl fmt::Debug for Peer {
 }
 
 /// A byte stream to a peer: TCP on the home network, or an in-memory pair in tests.
-pub trait Transport: std::io::Read + std::io::Write {}
+pub trait Transport: std::io::Read + std::io::Write {
+    /// Limits how long one read may wait (`None`: no limit); a read that waits longer fails with
+    /// `TimedOut` or `WouldBlock` and loses nothing. Pairing reads in short steps with it so a
+    /// waiting attempt also sees the owner's answer. A stream that cannot time out keeps the
+    /// default, which changes nothing.
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        let _ = timeout;
+        Ok(())
+    }
+}
 
 /// Longest a single read or write may stall before the peer counts as gone. Five minutes,
 /// not less: the receiving side hashes a whole build after its last chunk, and the sending
@@ -134,7 +143,11 @@ impl Write for TcpTransport {
     }
 }
 
-impl Transport for TcpTransport {}
+impl Transport for TcpTransport {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.set_read_timeout(timeout)
+    }
+}
 
 /// One end of a blocking, full-duplex in-memory byte stream for hub protocol tests.
 #[derive(Debug)]
@@ -142,6 +155,7 @@ pub struct MemoryTransport {
     sender: Sender<Vec<u8>>,
     receiver: Receiver<Vec<u8>>,
     pending: VecDeque<u8>,
+    read_timeout: Option<Duration>,
 }
 
 impl MemoryTransport {
@@ -153,11 +167,13 @@ impl MemoryTransport {
                 sender: a_tx,
                 receiver: b_rx,
                 pending: VecDeque::new(),
+                read_timeout: None,
             },
             Self {
                 sender: b_tx,
                 receiver: a_rx,
                 pending: VecDeque::new(),
+                read_timeout: None,
             },
         )
     }
@@ -169,9 +185,20 @@ impl Read for MemoryTransport {
             return Ok(0);
         }
         if self.pending.is_empty() {
-            match self.receiver.recv() {
+            let received = match self.read_timeout {
+                Some(timeout) => self
+                    .receiver
+                    .recv_timeout(timeout)
+                    .map_err(|error| match error {
+                        mpsc::RecvTimeoutError::Timeout => Some(io::ErrorKind::TimedOut),
+                        mpsc::RecvTimeoutError::Disconnected => None,
+                    }),
+                None => self.receiver.recv().map_err(|_| None),
+            };
+            match received {
                 Ok(bytes) => self.pending.extend(bytes),
-                Err(_) => return Ok(0),
+                Err(Some(kind)) => return Err(kind.into()),
+                Err(None) => return Ok(0),
             }
         }
         self.pending.read(buf)
@@ -193,7 +220,12 @@ impl Write for MemoryTransport {
     }
 }
 
-impl Transport for MemoryTransport {}
+impl Transport for MemoryTransport {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.read_timeout = timeout;
+        Ok(())
+    }
+}
 
 /// True for loopback, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 (the CGNAT range every
 /// tailnet address is in), IPv6 loopback, fc00::/7 (a tailnet's IPv6 addresses, fd7a:115c:a1e0::/48,
@@ -379,229 +411,6 @@ fn resolved_hubs(service: &mdns_sd::ResolvedService) -> Vec<Found> {
             targets: targets.clone(),
         })
         .collect()
-}
-
-/// Wrong codes that end a pairing: the code is then spent, and pairing starts again with a new one.
-pub const MAX_FAILED_ATTEMPTS: u32 = 3;
-/// How long a pairing code stays valid after it is made.
-pub const CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
-
-const MISMATCH: &str = "the pairing code did not match";
-const SPENT: &str = "this pairing code is used up: start pairing again with a new code";
-const EXPIRED: &str = "this pairing code has expired: start pairing again with a new code";
-
-/// The time source a pairing session reads. Tests inject their own; production uses `SystemClock`.
-pub trait Clock: Send {
-    fn now(&self) -> Instant;
-}
-
-/// The real clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-}
-
-/// One six-digit code and the attempts made with it. The code is single-session: a correct
-/// pairing or `MAX_FAILED_ATTEMPTS` wrong codes spend it, and it expires `CODE_LIFETIME` after
-/// it is made. Nothing here is saved, because a restart always makes a new code.
-pub struct PairingSession<C: Clock = SystemClock> {
-    code: Vec<u8>,
-    made: Instant,
-    clock: C,
-    failures: u32,
-    spent: bool,
-}
-
-impl PairingSession<SystemClock> {
-    /// A session for `code`, timed by the system clock.
-    pub fn new(code: &str) -> Result<Self> {
-        Self::with_clock(code, SystemClock)
-    }
-}
-
-impl<C: Clock> PairingSession<C> {
-    /// A session for `code`, timed by `clock`. The code's lifetime starts now.
-    pub fn with_clock(code: &str, clock: C) -> Result<Self> {
-        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(pair_mismatch());
-        }
-        let made = clock.now();
-        Ok(Self {
-            code: code.as_bytes().to_vec(),
-            made,
-            clock,
-            failures: 0,
-            spent: false,
-        })
-    }
-
-    /// True while the code can still pair a device: not used up and not expired.
-    pub fn is_open(&self) -> bool {
-        !self.spent && !self.expired()
-    }
-
-    fn expired(&self) -> bool {
-        self.clock.now().saturating_duration_since(self.made) >= CODE_LIFETIME
-    }
-
-    /// Refuses an attempt before any bytes move when the code is spent or expired.
-    fn check_open(&self) -> Result<()> {
-        if self.spent {
-            return Err(Error::Hub(SPENT.into()));
-        }
-        if self.expired() {
-            return Err(Error::Hub(EXPIRED.into()));
-        }
-        Ok(())
-    }
-
-    /// Counts a finished attempt: success spends the code, and every failure adds one. A dropped
-    /// connection, a timeout, a malformed message and a bad confirmation all count, because a
-    /// peer that guessed wrong could otherwise learn it from our confirmation and hang up unseen.
-    fn record<T>(&mut self, result: &Result<T>) {
-        if result.is_ok() {
-            self.spent = true;
-            return;
-        }
-        self.failures += 1;
-        if self.failures >= MAX_FAILED_ATTEMPTS {
-            self.spent = true;
-        }
-    }
-}
-
-/// A fresh random six-digit pairing code (leading zeros kept), for a hub to show its owner.
-pub fn generate_code() -> Result<String> {
-    // 4_294_000_000 is a whole multiple of 1_000_000, so rejecting the top of the u32 range
-    // leaves every code equally likely.
-    for _ in 0..16 {
-        let nonce =
-            Nonce::try_generate().map_err(|_| hub_error("could not make a pairing code"))?;
-        let bytes: [u8; 12] = nonce.into();
-        let value = u32::from_be_bytes(bytes[..4].try_into().expect("four bytes"));
-        if value < 4_294_000_000 {
-            return Ok(format!("{:06}", value % 1_000_000));
-        }
-    }
-    Err(hub_error("could not make a pairing code"))
-}
-
-/// Pairs over `t` with the session's six-digit code shown on both screens; both sides derive the
-/// same key, or it is `Error::Hub("the pairing code did not match")`.
-pub fn pair<C: Clock>(
-    t: &mut dyn Transport,
-    session: &mut PairingSession<C>,
-    device: &str,
-) -> Result<Peer> {
-    let vars = Vars::from_lookup(Os::current(), |name| std::env::var(name).ok())?;
-    pair_in(t, session, device, &AppDirs::new(&vars))
-}
-
-/// Pair and remember a peer in the supplied application folders (also for mobile callers).
-/// `device` is the local label for the remote device. No peer file is touched until confirmation.
-pub fn pair_in<C: Clock>(
-    t: &mut dyn Transport,
-    session: &mut PairingSession<C>,
-    device: &str,
-    dirs: &AppDirs,
-) -> Result<Peer> {
-    pair_with_context(t, session, device, dirs, b"acnh-universal/hub/pair/v1")
-}
-
-fn pair_with_context<C: Clock>(
-    t: &mut dyn Transport,
-    session: &mut PairingSession<C>,
-    device: &str,
-    dirs: &AppDirs,
-    context: &[u8],
-) -> Result<Peer> {
-    session.check_open()?;
-    let result = exchange(t, session, device, dirs, context);
-    session.record(&result);
-    result
-}
-
-fn exchange<C: Clock>(
-    t: &mut dyn Transport,
-    session: &PairingSession<C>,
-    device: &str,
-    dirs: &AppDirs,
-    context: &[u8],
-) -> Result<Peer> {
-    let (state, outbound) = Spake2::<Ed25519Group>::start_symmetric(
-        &Password::new(&session.code[..]),
-        &Identity::new(context),
-    );
-    t.write_all(&outbound)?;
-    t.flush()?;
-    let mut inbound = [0; 33];
-    t.read_exact(&mut inbound)?;
-    // Ordering the ephemeral public messages assigns distinct directions without a client role.
-    let (send_label, receive_label) = match outbound.as_slice().cmp(&inbound) {
-        std::cmp::Ordering::Less => (b"pair/v1/low-to-high", b"pair/v1/high-to-low"),
-        std::cmp::Ordering::Greater => (b"pair/v1/high-to-low", b"pair/v1/low-to-high"),
-        std::cmp::Ordering::Equal => return Err(pair_mismatch()),
-    };
-    let key = state.finish(&inbound).map_err(|_| pair_mismatch())?;
-    if key.len() != 32 {
-        return Err(pair_mismatch());
-    }
-    let confirmation = |label: &[u8]| {
-        let mut mac =
-            <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts any key length");
-        mac.update(label);
-        mac
-    };
-    t.write_all(&confirmation(send_label).finalize().into_bytes())?;
-    t.flush()?;
-    let mut received = [0; 32];
-    t.read_exact(&mut received)?;
-    let confirmed = confirmation(receive_label).verify_slice(&received).is_ok();
-    // Acknowledge verification too: a damaged MAC in one direction must not leave
-    // only one side remembering the peer. Failed confirmation sends no valid acknowledgement.
-    let acknowledgement = |label: &[u8]| {
-        let mut mac = confirmation(label);
-        mac.update(b"/accepted");
-        mac
-    };
-    let accepted: [u8; 32] = if confirmed {
-        acknowledgement(send_label).finalize().into_bytes().into()
-    } else {
-        [0; 32]
-    };
-    t.write_all(&accepted)?;
-    t.flush()?;
-    t.read_exact(&mut received)?;
-    let acknowledged = acknowledgement(receive_label)
-        .verify_slice(&received)
-        .is_ok();
-    if !confirmed || !acknowledged {
-        return Err(pair_mismatch());
-    }
-    // A code that ran out while the exchange was in flight remembers nobody.
-    if session.expired() {
-        return Err(Error::Hub(EXPIRED.into()));
-    }
-    let peer = Peer {
-        device: device.into(),
-        key_hex: key.iter().map(|b| format!("{b:02x}")).collect(),
-    };
-    let _guard = PEERS_LOCK
-        .lock()
-        .map_err(|_| Error::Hub("peers file is busy".into()))?;
-    let mut peers = read_peers(dirs)?;
-    peers.retain(|old| old.device != device);
-    peers.push(peer.clone());
-    write_peers(dirs, &peers)?;
-    Ok(peer)
-}
-
-fn pair_mismatch() -> Error {
-    Error::Hub(MISMATCH.into())
 }
 
 static PEERS_LOCK: Mutex<()> = Mutex::new(());
@@ -831,12 +640,18 @@ fn handshake(t: &mut dyn Transport, key: &[u8], target: Os, server: bool) -> Res
 }
 
 mod host;
+mod pair;
 mod prepared;
 mod publish;
 mod service;
 pub use host::{
     local_home_address, local_tailnet_address, pick_listen_addresses, HostConfig, HostStatus,
     HubHost, RequestHook, RequestRecord,
+};
+pub use pair::{
+    pair_device_in, pair_failure, pair_hub_in, Clock, DeviceAttempt, PairFailure, PairingSession,
+    SystemClock, WaitingDevice, BUSY, CANCELLED, CLOSED, CODE_LIFETIME, MAX_FAILED_ATTEMPTS,
+    MISMATCH, PAIR_CONTEXT, PAIR_VERSION, PAIR_WAIT, TIMED_OUT, UPDATE,
 };
 pub use prepared::{
     lock_install_and_sweep, pull_prepared, pull_prepared_app, pull_prepared_app_with,
@@ -846,7 +661,7 @@ pub use publish::{check_bundled_mods, publish_build, resume_dir};
 pub use service::{
     pair_hub, prepared_root, pull_hub, pull_hub_prepared, pull_hub_prepared_app,
     pull_hub_prepared_app_with, pull_hub_prepared_desktop, read_fleet, report_hub,
-    report_hub_build, serve_request,
+    report_hub_build, serve_request, DevicePairing,
 };
 
 // Reject traversal, Windows aliases, duplicate names, file/directory collisions and our

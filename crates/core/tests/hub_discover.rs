@@ -85,7 +85,7 @@ fn zero_wait_does_not_start_mdns() {
 #[cfg(target_os = "linux")]
 #[test]
 fn discovers_fake_hub_on_loopback() {
-    use acnh_core::hub::{is_home_network, pair_in, PairingSession};
+    use acnh_core::hub::{is_home_network, pair_device_in, pair_hub_in, PairingSession};
     use acnh_core::platform::{AppDirs, Os};
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -119,26 +119,24 @@ fn discovers_fake_hub_on_loopback() {
         config: root.path().join("client"),
         data: root.path().join("client-data"),
     };
+    let pairing = std::sync::Mutex::new(PairingSession::new());
     std::thread::scope(|scope| {
         let server = scope.spawn(|| {
             let (stream, _) = listener.accept().unwrap();
             let mut transport = TcpTransport::from_stream(stream).unwrap();
-            pair_in(
-                &mut transport,
-                &mut PairingSession::new("123456").unwrap(),
-                "client",
-                &server_dirs,
-            )
-            .unwrap()
+            pair_hub_in(&mut transport, &pairing, "client", &server_dirs).unwrap()
+        });
+        scope.spawn(|| loop {
+            // The hub's owner presses Codes match.
+            let waiting = pairing.lock().unwrap().waiting();
+            if let Some(waiting) = waiting {
+                pairing.lock().unwrap().answer(waiting.id, true);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
         });
         let mut transport = TcpTransport::connect((endpoint.addr, endpoint.port).into()).unwrap();
-        let client = pair_in(
-            &mut transport,
-            &mut PairingSession::new("123456").unwrap(),
-            "hub",
-            &client_dirs,
-        )
-        .unwrap();
+        let client = pair_device_in(&mut transport, "hub", &client_dirs, &mut |_| true).unwrap();
         assert!(
             server.join().unwrap().key_hex == client.key_hex,
             "paired keys differ"

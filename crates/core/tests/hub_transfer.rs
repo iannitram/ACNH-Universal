@@ -85,22 +85,20 @@ fn paired(folders: &Folders) -> (Peer, Peer) {
     };
     let (a, b) = (dirs("hub"), dirs("client"));
     let (mut server, mut client) = MemoryTransport::pair();
+    let pairing = std::sync::Mutex::new(hub::PairingSession::new());
+    let pairing = &pairing;
     thread::scope(|scope| {
-        let a = scope.spawn(move || {
-            hub::pair_in(
-                &mut server,
-                &mut hub::PairingSession::new("123456").unwrap(),
-                "client",
-                &a,
-            )
+        let a = scope.spawn(move || hub::pair_hub_in(&mut server, pairing, "client", &a));
+        scope.spawn(move || loop {
+            // The hub's owner presses Codes match.
+            let waiting = pairing.lock().unwrap().waiting();
+            if let Some(waiting) = waiting {
+                pairing.lock().unwrap().answer(waiting.id, true);
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(2));
         });
-        let b = hub::pair_in(
-            &mut client,
-            &mut hub::PairingSession::new("123456").unwrap(),
-            "hub",
-            &b,
-        )
-        .unwrap();
+        let b = hub::pair_device_in(&mut client, "hub", &b, &mut |_| true).unwrap();
         (a.join().unwrap().unwrap(), b)
     })
 }

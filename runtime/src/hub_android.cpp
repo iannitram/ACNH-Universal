@@ -1,5 +1,5 @@
 // Hub pairing and prepared-game pull in the Android app (issue #80): the JNI side of crates/runtime's
-// hub_android.rs. HubPull.java calls these natives to discover hubs, pair with a six-digit code, and pull the
+// hub_android.rs. HubPull.java calls these natives to discover hubs, pair by comparing six digits, and pull the
 // prepared game library and data into <files>/game/ through appgame::install.
 #include <jni.h>
 
@@ -10,7 +10,8 @@
 extern "C" {
 char* acnh_hub_android_discover(uint32_t timeout_ms);
 char* acnh_hub_android_paired(const char* files);
-char* acnh_hub_android_pair(const char* files, const char* addr, const char* hub_name, const char* code);
+char* acnh_hub_android_pair_start(const char* files, const char* addr, const char* hub_name);
+char* acnh_hub_android_pair_finish(bool accept);
 char* acnh_hub_android_pull(const char* files, const char* addr, const char* hub_name, uint64_t free_bytes);
 void acnh_hub_android_free(char* ptr);
 }
@@ -46,12 +47,16 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_HubPull_nativePai
     return take_c_string(env, acnh_hub_android_paired(jstr(env, files).c_str()));
 }
 
-extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_HubPull_nativePair(JNIEnv* env, jclass, jstring files,
-                                                                                jstring addr, jstring hub_name,
-                                                                                jstring code) {
-    return take_c_string(
-        env, acnh_hub_android_pair(jstr(env, files).c_str(), jstr(env, addr).c_str(),
-                                   jstr(env, hub_name).c_str(), jstr(env, code).c_str()));
+extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_HubPull_nativePairStart(JNIEnv* env, jclass,
+                                                                                     jstring files, jstring addr,
+                                                                                     jstring hub_name) {
+    return take_c_string(env, acnh_hub_android_pair_start(jstr(env, files).c_str(), jstr(env, addr).c_str(),
+                                                          jstr(env, hub_name).c_str()));
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_HubPull_nativePairFinish(JNIEnv* env, jclass,
+                                                                                      jboolean accept) {
+    return take_c_string(env, acnh_hub_android_pair_finish(accept == JNI_TRUE));
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_HubPull_nativePull(JNIEnv* env, jclass, jstring files,

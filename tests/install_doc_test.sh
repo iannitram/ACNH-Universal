@@ -65,11 +65,12 @@ prepare/logs/|crates/core/src/prepare/build.rs|let logs = req.out.join("logs");
 **Use this folder**|app/src/vm/first_run.rs|"Use this folder".into()
 **Add to Steam**|app/src/vm/first_run.rs|"Add to Steam".into(),
 **Enter address**|app/src/vm/first_run.rs|"Enter address".into()
-**Pair**|app/src/vm/first_run.rs|"Pair".into()
 **Turn hub on**|app/src/hub_host.rs|"Turn hub on".into()
 Player received.|app/src/vm/first_run.rs|"Player received. Prepare the game on this device to finish setup."
-a code lasts 5 minutes|crates/core/src/hub.rs|pub const CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
-allows 3 wrong tries|crates/core/src/hub.rs|pub const MAX_FAILED_ATTEMPTS: u32 = 3;
+Pairing stays open 5 minutes|crates/core/src/hub/pair.rs|pub const CODE_LIFETIME: Duration = Duration::from_secs(5 * 60);
+allows 3 refused tries|crates/core/src/hub/pair.rs|pub const MAX_FAILED_ATTEMPTS: u32 = 3;
+waits 2 minutes for both|crates/core/src/hub/pair.rs|pub const PAIR_WAIT: Duration = Duration::from_secs(2 * 60);
+**Codes match**|app/src/vm/first_run.rs|vec!["Codes match".into(), "Back".into()]
 (#666)|crates/core/src/hub/prepared.rs|prepared path is a symlink
 **Strix Halo tablet**: full screen, 2560x1600, 60 FPS|crates/core/src/profile.rs|("video.window", "2560x1600"),
 **AMD handheld**: full screen, 1280x800, 30 FPS|crates/core/src/profile.rs|("video.window", "1280x800"),

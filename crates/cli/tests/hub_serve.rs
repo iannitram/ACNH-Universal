@@ -1,5 +1,6 @@
-//! `hub publish` puts a build where `hub serve` finds it, and `hub serve --pair` shows a
-//! generated six-digit code a new device types. Synthetic files only.
+//! `hub publish` puts a build where `hub serve` finds it, and `hub serve --pair` shows a device
+//! that asks to pair with the six digits its own screen shows, and pairs it on y. Synthetic
+//! files only.
 use acnh_core::platform::{AppDirs, Os, Vars};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -96,7 +97,7 @@ fn publish_refuses_a_build_without_the_bundled_mods_unless_speedfix_is_off() {
 }
 
 #[test]
-fn publish_then_serve_shows_a_generated_code_that_pairs_a_device() {
+fn publish_then_serve_shows_the_waiting_devices_digits_and_pairs_it_on_y() {
     let root = std::env::temp_dir().join(format!("acnh-hub-serve-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let install = root.join("install");
@@ -162,23 +163,20 @@ fn publish_then_serve_shows_a_generated_code_that_pairs_a_device() {
             "--pair",
         ],
     )
-    .stdin(Stdio::null())
+    .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::inherit())
     .spawn()
     .unwrap();
+    let mut hub_stdin = hub_process.stdin.take().unwrap();
     let mut lines = BufReader::new(hub_process.stdout.take().unwrap()).lines();
-    let code = loop {
-        let line = lines
+    let mut next_line = || {
+        lines
             .next()
-            .expect("hub exited before showing a code")
-            .unwrap();
-        if let Some(code) = line.strip_prefix("Pairing code: ") {
-            break code.to_owned();
-        }
+            .expect("hub exited before a device asked to pair")
+            .unwrap()
     };
-    assert_eq!(code.len(), 6);
-    assert!(code.bytes().all(|b| b.is_ascii_digit()));
+    while !next_line().contains("pairing armed") {}
 
     let client_home = root.join("client");
     let common = [
@@ -193,7 +191,26 @@ fn publish_then_serve_shows_a_generated_code_that_pairs_a_device() {
     ];
     let mut args = vec!["hub", "pair"];
     args.extend(common);
-    let paired = run(&client_home, &args, Some(&format!("{code}\n")));
+    let (paired, digits) = std::thread::scope(|s| {
+        // The device says its codes match; the hub's owner answers on the hub's own prompt.
+        let device = s.spawn(|| run(&client_home, &args, Some("y\n")));
+        let digits = loop {
+            let line = next_line();
+            if let Some(digits) = line.strip_prefix("client wants to pair: ") {
+                break digits.to_owned();
+            }
+        };
+        hub_stdin.write_all(b"y\n").unwrap();
+        hub_stdin.flush().unwrap();
+        (device.join().unwrap(), digits)
+    });
+    assert_eq!(digits.len(), 6);
+    assert!(digits.bytes().all(|b| b.is_ascii_digit()));
+    let device_out = String::from_utf8_lossy(&paired.stdout);
+    assert!(
+        device_out.contains(&format!("Check that the hub shows {digits}")),
+        "{device_out}"
+    );
     let mut args = vec!["hub", "pull"];
     args.extend(common);
     let pulled = run(&client_home, &args, None);

@@ -1,5 +1,6 @@
-//! The launcher as a build hub: the Fleet page's hub row turns it on and off, and shows what
-//! a new device needs (the generated six-digit pairing code) and who is paired, by name.
+//! The launcher as a build hub: the Fleet page's hub row turns it on and off, shows a device
+//! that asks to pair with the six digits both screens show (Codes match or Not mine, #822),
+//! and who is paired, by name.
 
 use acnh_core::fsutil::append_line_rotating;
 use acnh_core::hub::{self, HostConfig, HubHost};
@@ -18,8 +19,9 @@ pub struct HubView {
     pub available: bool,
     /// One line: whether the hub is on, and the paired devices by name.
     pub line: String,
-    /// The six-digit code a new device types; empty when there is none to show.
-    pub code: String,
+    /// "<device> wants to pair: <digits>" while a device waits for Codes match or Not mine;
+    /// empty otherwise.
+    pub pairing: String,
     /// The label of the button that turns the hub on or off.
     pub button: String,
 }
@@ -109,7 +111,33 @@ impl HubController {
         self.host.is_some()
     }
 
-    /// Turns the hub on (announces, serves, arms pairing with a new code) or off.
+    /// The first address the hub listens on, while it is on.
+    pub fn address(&self) -> Option<SocketAddr> {
+        self.host.as_ref().map(HubHost::address)
+    }
+
+    /// The device waiting for the owner's answer, with its six digits.
+    pub fn waiting(&self) -> Option<hub::WaitingDevice> {
+        self.host.as_ref().and_then(|host| host.status().waiting)
+    }
+
+    /// Codes match (`true`) or Not mine (`false`) for the waiting device: the hub records it
+    /// only after Codes match here and its own Accept. False when no device waits.
+    pub fn answer(&self, accept: bool) -> bool {
+        match (&self.host, self.waiting()) {
+            (Some(host), Some(waiting)) => host.answer_pairing(waiting.id, accept),
+            _ => false,
+        }
+    }
+
+    /// Accept on the Fleet page: Codes match while a device waits, else the hub on or off.
+    pub fn accept(&mut self) {
+        if !self.answer(true) {
+            self.toggle();
+        }
+    }
+
+    /// Turns the hub on (announces, serves, arms pairing) or off.
     pub fn toggle(&mut self) {
         self.message.clear();
         if self.host.take().is_some() {
@@ -188,7 +216,11 @@ impl HubController {
             Some(host) => HubView {
                 available: true,
                 line: format!("Hub on at {}; {paired}", listen_line(&host.addresses())),
-                code: host.status().code.unwrap_or_default(),
+                pairing: host
+                    .status()
+                    .waiting
+                    .map(|waiting| format!("{} wants to pair: {}", waiting.device, waiting.digits))
+                    .unwrap_or_default(),
                 button: "Turn hub off".into(),
             },
             None => HubView {
@@ -198,7 +230,7 @@ impl HubController {
                 } else {
                     self.message.clone()
                 },
-                code: String::new(),
+                pairing: String::new(),
                 button: "Turn hub on".into(),
             },
         }
@@ -244,35 +276,104 @@ mod tests {
         assert_eq!(hub.view(), HubView::default());
     }
 
-    #[test]
-    fn turning_the_hub_on_shows_a_six_digit_code_and_off_removes_it() {
-        let root = tempfile::tempdir().unwrap();
-        let mut hub = HubController::with(
-            dirs(root.path()),
+    fn loopback_hub(root: &std::path::Path) -> HubController {
+        HubController::with(
+            dirs(root),
             Os::Mac,
             Box::new(|| Some("127.0.0.1".parse().unwrap())),
             Box::new(|| None),
             false,
-        );
+        )
+    }
+
+    #[test]
+    fn turning_the_hub_on_and_off_shows_no_pairing_until_a_device_asks() {
+        let root = tempfile::tempdir().unwrap();
+        let mut hub = loopback_hub(root.path());
         assert_eq!(hub.view().button, "Turn hub on");
-        assert_eq!(hub.view().code, "");
         hub.toggle();
         assert!(hub.is_on());
-        let start = std::time::Instant::now();
-        let view = loop {
-            let view = hub.view();
-            if !view.code.is_empty() || start.elapsed().as_secs() > 5 {
-                break view;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        assert_eq!(view.code.len(), 6);
-        assert!(view.code.bytes().all(|b| b.is_ascii_digit()));
+        let view = hub.view();
+        assert_eq!(view.pairing, "");
         assert_eq!(view.button, "Turn hub off");
         assert!(view.line.starts_with("Hub on at 127.0.0.1:"));
-        hub.toggle();
+        // With nobody waiting, Accept still turns the hub off.
+        hub.accept();
         assert!(!hub.is_on());
-        assert_eq!(hub.view().code, "");
+        assert_eq!(hub.view().pairing, "");
+    }
+
+    /// A device asks the hub to pair and presses Codes match; returns its digits and result.
+    fn device_asks(
+        hub: &HubController,
+        root: &std::path::Path,
+        owner: impl FnOnce(&HubView),
+    ) -> (String, acnh_core::Result<hub::Peer>) {
+        let addr = hub.address().unwrap();
+        let client = dirs(&root.join("client"));
+        std::thread::scope(|s| {
+            let device = s.spawn(move || {
+                let mut shown = String::new();
+                let result = hub::pair_hub(addr, &client, "deck", "mac", Os::Linux, &mut |d| {
+                    shown = d.to_owned();
+                    true
+                });
+                (shown, result)
+            });
+            let start = std::time::Instant::now();
+            let view = loop {
+                let view = hub.view();
+                if !view.pairing.is_empty() || start.elapsed().as_secs() > 10 {
+                    break view;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            owner(&view);
+            device.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_waiting_device_and_its_digits_show_and_it_is_recorded_only_after_codes_match() {
+        let root = tempfile::tempdir().unwrap();
+        let mut hub = loopback_hub(root.path());
+        hub.toggle();
+        let peers = dirs(root.path());
+        let shown_on_hub = std::cell::RefCell::new(String::new());
+        let (digits, result) = device_asks(&hub, root.path(), |view| {
+            assert!(
+                view.pairing.starts_with("deck wants to pair: "),
+                "{}",
+                view.pairing
+            );
+            *shown_on_hub.borrow_mut() = view.pairing.clone();
+            // Not recorded while only the device has said yes.
+            assert!(hub::read_peers(&peers).unwrap().is_empty());
+            assert!(hub.answer(true));
+        });
+        result.unwrap();
+        assert_eq!(digits.len(), 6);
+        assert_eq!(
+            *shown_on_hub.borrow(),
+            format!("deck wants to pair: {digits}")
+        );
+        assert_eq!(hub::read_peers(&peers).unwrap()[0].device, "deck");
+        assert_eq!(hub.view().pairing, "");
+        assert!(hub.is_on(), "Codes match does not turn the hub off");
+    }
+
+    #[test]
+    fn not_mine_refuses_the_waiting_device_and_records_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut hub = loopback_hub(root.path());
+        hub.toggle();
+        let (_, result) = device_asks(&hub, root.path(), |_| assert!(hub.answer(false)));
+        assert_eq!(
+            hub::pair_failure(&result.unwrap_err()),
+            hub::PairFailure::Mismatch
+        );
+        assert!(hub::read_peers(&dirs(root.path())).unwrap().is_empty());
+        assert!(!hub.answer(true), "nobody waits any more");
     }
 
     #[test]

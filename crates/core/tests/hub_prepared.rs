@@ -18,25 +18,22 @@ fn dirs(root: &Path, name: &str) -> AppDirs {
     }
 }
 
+// `a` is the hub (it records "client"), `b` the device (it records "hub"); both press
+// Codes match.
 fn pair(a: &AppDirs, b: &AppDirs) {
     let (mut x, mut y) = MemoryTransport::pair();
+    let pairing = std::sync::Mutex::new(PairingSession::new());
     std::thread::scope(|s| {
-        let thread = s.spawn(|| {
-            hub::pair_in(
-                &mut x,
-                &mut PairingSession::new("123456").unwrap(),
-                "client",
-                a,
-            )
-            .unwrap()
+        let thread = s.spawn(|| hub::pair_hub_in(&mut x, &pairing, "client", a).unwrap());
+        s.spawn(|| loop {
+            let waiting = pairing.lock().unwrap().waiting();
+            if let Some(waiting) = waiting {
+                pairing.lock().unwrap().answer(waiting.id, true);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
         });
-        hub::pair_in(
-            &mut y,
-            &mut PairingSession::new("123456").unwrap(),
-            "hub",
-            b,
-        )
-        .unwrap();
+        hub::pair_device_in(&mut y, "hub", b, &mut |_| true).unwrap();
         thread.join().unwrap();
     });
 }

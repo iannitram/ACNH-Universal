@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 iannitram
 // Adapted from iannitram/totk-universal at 80148e16e60b5ca5d34ca87d3ef3360567490352,
-// crates/core/tests/hub_pair.rs. See NOTICE for the MIT notice.
+// crates/core/tests/hub_pair.rs. See NOTICE for the MIT notice. The exchange is now numeric
+// comparison (#822), so the pairing cases are new; the peers-file cases are the adapted ones.
 #![cfg(feature = "hub")]
 
 use acnh_core::error::{Error, Result};
 use acnh_core::hub::{
-    pair_in, read_peers, remove_peer, Clock, MemoryTransport, PairingSession, Peer, CODE_LIFETIME,
-    MAX_FAILED_ATTEMPTS,
+    pair_device_in, pair_hub_in, read_peers, remove_peer, Clock, DeviceAttempt, MemoryTransport,
+    PairingSession, Peer, Transport, BUSY, CANCELLED, CLOSED, CODE_LIFETIME, MAX_FAILED_ATTEMPTS,
+    MISMATCH, PAIR_CONTEXT, PAIR_WAIT, TIMED_OUT, UPDATE,
 };
 use acnh_core::platform::{AppDirs, Vars};
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,80 +50,614 @@ impl Drop for Folders {
     }
 }
 
-fn run_pair(a: &AppDirs, b: &AppDirs, b_code: &'static str) -> (Result<Peer>, Result<Peer>) {
-    let (mut left, mut right) = MemoryTransport::pair();
+fn hub_error(text: &str) -> Error {
+    Error::Hub(text.into())
+}
+
+/// A clock the test moves by hand; the session holds a clone of it.
+#[derive(Clone)]
+struct FakeClock(Arc<Mutex<Instant>>);
+
+impl FakeClock {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+
+    fn advance(&self, by: Duration) {
+        *self.0.lock().unwrap() += by;
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// A transport that changes the bytes it writes: `edit(offset, byte)` sees each byte with its
+/// offset in this side's outgoing stream, and records what went out.
+struct Rewrite<T> {
+    inner: T,
+    written: usize,
+    edit: Box<dyn FnMut(usize, u8) -> u8 + Send>,
+    sent: Arc<Mutex<Vec<u8>>>,
+}
+
+impl<T: Transport> Rewrite<T> {
+    fn new(inner: T, edit: impl FnMut(usize, u8) -> u8 + Send + 'static) -> Self {
+        Self {
+            inner,
+            written: 0,
+            edit: Box::new(edit),
+            sent: Arc::default(),
+        }
+    }
+}
+
+impl<T: Transport> Read for Rewrite<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl<T: Transport> Write for Rewrite<T> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut bytes = buf.to_vec();
+        for byte in &mut bytes {
+            *byte = (self.edit)(self.written, *byte);
+            self.written += 1;
+        }
+        self.sent.lock().unwrap().extend_from_slice(&bytes);
+        self.inner.write_all(&bytes)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<T: Transport> Transport for Rewrite<T> {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+}
+
+fn unchanged(_: usize, byte: u8) -> u8 {
+    byte
+}
+
+// Offsets in the hub's stream: version 0..8, status 8, commitment 9..41, key 41..73, nonce
+// 73..105, answer 105..138. In the device's: version 0..8, key 8..40, nonce 40..72, answer
+// 72..105.
+const HUB_COMMIT: usize = 9;
+const HUB_KEY: usize = 41;
+const HUB_NONCE: usize = 73;
+const DEVICE_KEY: usize = 8;
+const DEVICE_NONCE: usize = 40;
+const DEVICE_ANSWER: usize = 72;
+
+fn flip(at: usize) -> impl FnMut(usize, u8) -> u8 + Send + 'static {
+    move |offset, byte| if offset == at { byte ^ 1 } else { byte }
+}
+
+/// What one attempt ended with on both sides, and the digits each side showed.
+struct Outcome {
+    device: Result<Peer>,
+    hub: Result<Peer>,
+    device_digits: Option<String>,
+    hub_digits: Option<String>,
+}
+
+/// One attempt: the device answers `device_accepts` when shown its digits, the hub's owner
+/// answers `owner_accepts` (or never, with `None`) when the device waits on the hub.
+fn attempt<C: Clock>(
+    session: &Mutex<PairingSession<C>>,
+    device_dirs: &AppDirs,
+    hub_dirs: &AppDirs,
+    device_t: &mut (dyn Transport + Send),
+    hub_t: &mut (dyn Transport + Send),
+    device_accepts: bool,
+    owner_accepts: Option<bool>,
+) -> Outcome {
+    let done = AtomicBool::new(false);
+    let seen = Mutex::new(None);
     thread::scope(|scope| {
-        let first = scope.spawn(|| {
-            pair_in(
-                &mut left,
-                &mut PairingSession::new("012345").unwrap(),
-                "client",
-                a,
-            )
+        let device = scope.spawn(|| {
+            let mut shown = None;
+            let result = pair_device_in(device_t, "hub", device_dirs, &mut |digits| {
+                shown = Some(digits.to_owned());
+                // Like a person, answer once the hub shows its digits too (or gave up).
+                let start = Instant::now();
+                while seen.lock().unwrap().is_none()
+                    && !done.load(Ordering::SeqCst)
+                    && start.elapsed() < Duration::from_secs(5)
+                {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                device_accepts
+            });
+            (result, shown)
         });
-        let second = scope.spawn(|| {
-            pair_in(
-                &mut right,
-                &mut PairingSession::new(b_code).unwrap(),
-                "hub",
-                b,
-            )
+        let owner = scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                let waiting = session.lock().unwrap().waiting();
+                if let Some(waiting) = waiting {
+                    *seen.lock().unwrap() = Some(waiting.digits.clone());
+                    if let Some(answer) = owner_accepts {
+                        session.lock().unwrap().answer(waiting.id, answer);
+                    }
+                    return;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
         });
-        (first.join().unwrap(), second.join().unwrap())
+        let hub = pair_hub_in(hub_t, session, "client", hub_dirs);
+        done.store(true, Ordering::SeqCst);
+        let (device, device_digits) = device.join().unwrap();
+        owner.join().unwrap();
+        Outcome {
+            device,
+            hub,
+            device_digits,
+            hub_digits: seen.lock().unwrap().take(),
+        }
     })
 }
 
-#[test]
-fn matching_code_confirms_both_directions_and_round_trips_peers() {
-    let folders = Folders::new();
-    let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-    let (left, right) = run_pair(&a, &b, "012345");
-    let (left, right) = (left.unwrap(), right.unwrap());
-    assert_eq!(left.key_hex.len(), 64);
-    assert!(left.key_hex.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert!(left.key_hex == right.key_hex, "paired keys differ");
-    assert_eq!(left.device, "client");
-    assert_eq!(right.device, "hub");
-    assert_eq!(read_peers(&a).unwrap(), vec![left]);
-    assert_eq!(read_peers(&b).unwrap(), vec![right]);
-    let json: serde_json::Value =
-        serde_json::from_slice(&fs::read(a.config.join("peers.json")).unwrap()).unwrap();
-    assert_eq!(json[0]["device"], "client");
-    assert!(remove_peer(&a, "client").unwrap());
-    assert!(read_peers(&a).unwrap().is_empty());
-    assert!(!remove_peer(&a, "client").unwrap());
-    assert_eq!(read_peers(&b).unwrap().len(), 1);
-    assert_eq!(fs::read_dir(&a.config).unwrap().count(), 1);
+fn both_accept(session: &Mutex<PairingSession>, device: &AppDirs, hub: &AppDirs) -> Outcome {
+    let (mut left, mut right) = MemoryTransport::pair();
+    attempt(
+        session,
+        device,
+        hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(true),
+    )
+}
+
+fn nothing_written(a: &AppDirs, b: &AppDirs) {
+    assert!(!a.config.join("peers.json").exists());
+    assert!(!b.config.join("peers.json").exists());
 }
 
 #[test]
-fn pairing_again_replaces_the_remembered_key() {
+fn both_screens_show_the_same_six_digits_and_both_record_the_same_key() {
     let folders = Folders::new();
-    let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-    let (first, _) = run_pair(&a, &b, "012345");
-    let (left, right) = run_pair(&a, &b, "012345");
-    let (left, right) = (left.unwrap(), right.unwrap());
-    assert!(
-        left.key_hex != first.unwrap().key_hex,
-        "pairing reused the old key"
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::new());
+    let outcome = both_accept(&session, &device, &hub);
+    let digits = outcome.device_digits.unwrap();
+    assert_eq!(digits.len(), 6, "leading zeros are kept: {digits}");
+    assert!(digits.bytes().all(|b| b.is_ascii_digit()));
+    assert_eq!(Some(digits), outcome.hub_digits);
+    let (on_device, on_hub) = (outcome.device.unwrap(), outcome.hub.unwrap());
+    assert_eq!(on_device.key_hex.len(), 64);
+    assert!(on_device.key_hex == on_hub.key_hex, "paired keys differ");
+    assert_eq!(on_device.device, "hub");
+    assert_eq!(on_hub.device, "client");
+    assert_eq!(read_peers(&device).unwrap(), vec![on_device]);
+    assert_eq!(read_peers(&hub).unwrap(), vec![on_hub]);
+    assert!(remove_peer(&device, "hub").unwrap());
+    assert!(read_peers(&device).unwrap().is_empty());
+    assert!(!remove_peer(&device, "hub").unwrap());
+    assert_eq!(read_peers(&hub).unwrap().len(), 1);
+    // A success spends the window; a hub arms a new one.
+    assert!(!session.lock().unwrap().is_open());
+}
+
+#[test]
+fn pairing_again_replaces_the_remembered_key_with_fresh_digits() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let first = both_accept(&Mutex::new(PairingSession::new()), &device, &hub);
+    let second = both_accept(&Mutex::new(PairingSession::new()), &device, &hub);
+    let (old, new) = (first.device.unwrap(), second.device.unwrap());
+    assert!(old.key_hex != new.key_hex, "pairing reused the old key");
+    assert_eq!(read_peers(&device).unwrap(), vec![new.clone()]);
+    assert!(read_peers(&hub).unwrap()[0].key_hex == new.key_hex);
+}
+
+#[test]
+fn neither_side_records_before_both_accepts() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::new());
+    let (mut left, mut right) = MemoryTransport::pair();
+    thread::scope(|scope| {
+        let device_side = scope.spawn(|| pair_device_in(&mut left, "hub", &device, &mut |_| true));
+        let hub_side = scope.spawn(|| pair_hub_in(&mut right, &session, "client", &hub));
+        let waiting = loop {
+            if let Some(waiting) = session.lock().unwrap().waiting() {
+                break waiting;
+            }
+            thread::sleep(Duration::from_millis(2));
+        };
+        // The device has pressed Codes match; the owner has not answered yet.
+        thread::sleep(Duration::from_millis(300));
+        nothing_written(&device, &hub);
+        assert!(!device_side.is_finished() && !hub_side.is_finished());
+        assert!(session.lock().unwrap().answer(waiting.id, true));
+        device_side.join().unwrap().unwrap();
+        hub_side.join().unwrap().unwrap();
+    });
+    assert_eq!(read_peers(&device).unwrap().len(), 1);
+    assert_eq!(read_peers(&hub).unwrap().len(), 1);
+}
+
+#[test]
+fn the_owner_accepting_first_still_waits_for_the_device() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::new());
+    let (mut left, mut right) = MemoryTransport::pair();
+    thread::scope(|scope| {
+        let hub_side = scope.spawn(|| pair_hub_in(&mut right, &session, "client", &hub));
+        let attempt = DeviceAttempt::begin(&mut left).unwrap();
+        let waiting = loop {
+            if let Some(waiting) = session.lock().unwrap().waiting() {
+                break waiting;
+            }
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(waiting.digits, attempt.digits());
+        assert!(session.lock().unwrap().answer(waiting.id, true));
+        thread::sleep(Duration::from_millis(300));
+        nothing_written(&device, &hub);
+        assert!(!hub_side.is_finished());
+        attempt
+            .finish(&mut left, true, "hub", &device, &|| false)
+            .unwrap();
+        hub_side.join().unwrap().unwrap();
+    });
+}
+
+#[test]
+fn back_on_the_device_ends_the_attempt_on_both_sides_without_writing() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::new());
+    let (mut left, mut right) = MemoryTransport::pair();
+    let outcome = attempt(&session, &device, &hub, &mut left, &mut right, false, None);
+    assert_eq!(outcome.device.unwrap_err(), hub_error(CANCELLED));
+    assert_eq!(outcome.hub.unwrap_err(), hub_error(MISMATCH));
+    nothing_written(&device, &hub);
+    // The slot is free again for the next device.
+    assert!(session.lock().unwrap().waiting().is_none());
+    assert!(both_accept(&session, &device, &hub).hub.is_ok());
+}
+
+#[test]
+fn not_mine_on_the_hub_ends_the_attempt_on_both_sides_without_writing() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::new());
+    let (mut left, mut right) = MemoryTransport::pair();
+    let outcome = attempt(
+        &session,
+        &device,
+        &hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(false),
     );
-    assert!(left.key_hex == right.key_hex, "paired keys differ");
-    assert_eq!(read_peers(&a).unwrap(), vec![left]);
-    assert_eq!(read_peers(&b).unwrap(), vec![right]);
+    assert_eq!(outcome.device.unwrap_err(), hub_error(MISMATCH));
+    assert_eq!(outcome.hub.unwrap_err(), hub_error(MISMATCH));
+    nothing_written(&device, &hub);
 }
 
 #[test]
-fn wrong_code_fails_on_both_sides_without_writing() {
+fn an_attempt_without_both_accepts_times_out_after_two_minutes() {
     let folders = Folders::new();
-    let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-    let (left, right) = run_pair(&a, &b, "012346");
-    let mismatch = Error::Hub("the pairing code did not match".into());
-    assert_eq!(left.unwrap_err(), mismatch);
-    assert_eq!(right.unwrap_err(), mismatch);
-    assert!(!a.config.exists());
-    assert!(!b.config.exists());
-    assert!(read_peers(&a).unwrap().is_empty());
-    assert!(read_peers(&b).unwrap().is_empty());
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let clock = FakeClock::new();
+    let session = Mutex::new(PairingSession::with_clock(clock.clone()));
+    let (mut left, mut right) = MemoryTransport::pair();
+    thread::scope(|scope| {
+        let device_side = scope.spawn(|| pair_device_in(&mut left, "hub", &device, &mut |_| true));
+        let hub_side = scope.spawn(|| pair_hub_in(&mut right, &session, "client", &hub));
+        while session.lock().unwrap().waiting().is_none() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        clock.advance(PAIR_WAIT - Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(200));
+        assert!(!hub_side.is_finished(), "gave up before two minutes");
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(hub_side.join().unwrap().unwrap_err(), hub_error(TIMED_OUT));
+        assert_eq!(
+            device_side.join().unwrap().unwrap_err(),
+            hub_error(MISMATCH)
+        );
+    });
+    nothing_written(&device, &hub);
+}
+
+#[test]
+fn a_device_that_answers_after_two_minutes_is_refused_and_says_so() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::new());
+    let (mut left, mut right) = MemoryTransport::pair();
+    let device_clock = FakeClock::new();
+    thread::scope(|scope| {
+        let hub_side = scope.spawn(|| pair_hub_in(&mut right, &session, "client", &hub));
+        let attempt =
+            DeviceAttempt::begin_with(&mut left, PAIR_CONTEXT, device_clock.clone()).unwrap();
+        device_clock.advance(PAIR_WAIT);
+        let result = attempt.finish(&mut left, true, "hub", &device, &|| false);
+        assert_eq!(result.unwrap_err(), hub_error(TIMED_OUT));
+        assert_eq!(hub_side.join().unwrap().unwrap_err(), hub_error(MISMATCH));
+    });
+    nothing_written(&device, &hub);
+}
+
+#[test]
+fn a_second_device_is_refused_while_one_waits() {
+    let folders = Folders::new();
+    let (device, hub, other) = (
+        folders.dirs("device"),
+        folders.dirs("hub"),
+        folders.dirs("other"),
+    );
+    let session = Mutex::new(PairingSession::new());
+    let (mut left, mut right) = MemoryTransport::pair();
+    let (mut second_left, mut second_right) = MemoryTransport::pair();
+    thread::scope(|scope| {
+        let device_side = scope.spawn(|| pair_device_in(&mut left, "hub", &device, &mut |_| true));
+        let hub_side = scope.spawn(|| pair_hub_in(&mut right, &session, "client", &hub));
+        let waiting = loop {
+            if let Some(waiting) = session.lock().unwrap().waiting() {
+                break waiting;
+            }
+            thread::sleep(Duration::from_millis(2));
+        };
+        let second_hub = scope.spawn(|| pair_hub_in(&mut second_right, &session, "intruder", &hub));
+        let refused = pair_device_in(&mut second_left, "hub", &other, &mut |_| true);
+        assert_eq!(refused.unwrap_err(), hub_error(BUSY));
+        assert_eq!(second_hub.join().unwrap().unwrap_err(), hub_error(BUSY));
+        // The waiting device is untouched by the refusal and still pairs.
+        assert_eq!(session.lock().unwrap().waiting(), Some(waiting.clone()));
+        session.lock().unwrap().answer(waiting.id, true);
+        device_side.join().unwrap().unwrap();
+        hub_side.join().unwrap().unwrap();
+    });
+    assert!(!other.config.join("peers.json").exists());
+    assert_eq!(read_peers(&hub).unwrap()[0].device, "client");
+}
+
+#[test]
+fn a_tampered_key_or_nonce_on_either_leg_changes_the_digits_or_fails_the_opening() {
+    for (hub_edit, device_edit, digits_differ) in [
+        (Some(HUB_COMMIT), None, false),
+        (Some(HUB_KEY), None, false),
+        (Some(HUB_NONCE + 31), None, false),
+        (None, Some(DEVICE_KEY), true),
+        (None, Some(DEVICE_NONCE + 5), true),
+    ] {
+        let folders = Folders::new();
+        let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+        let session = Mutex::new(PairingSession::new());
+        let (left, right) = MemoryTransport::pair();
+        let mut left = Rewrite::new(left, flip(device_edit.unwrap_or(usize::MAX)));
+        let mut right = Rewrite::new(right, flip(hub_edit.unwrap_or(usize::MAX)));
+        // Both people press Codes match: only the protocol can catch the change.
+        let outcome = attempt(
+            &session,
+            &device,
+            &hub,
+            &mut left,
+            &mut right,
+            true,
+            Some(true),
+        );
+        if digits_differ {
+            let (on_device, on_hub) = (outcome.device_digits.unwrap(), outcome.hub_digits.unwrap());
+            assert_ne!(on_device, on_hub, "a changed device key kept the digits");
+        } else {
+            // The device checks the opening against the commitment before showing anything.
+            assert_eq!(outcome.device_digits, None);
+        }
+        assert!(outcome.device.is_err());
+        assert!(outcome.hub.is_err());
+        nothing_written(&device, &hub);
+    }
+}
+
+#[test]
+fn a_replayed_answer_from_an_earlier_attempt_is_refused_both_ways() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    // Record both answers of a good attempt.
+    let (left, right) = MemoryTransport::pair();
+    let mut left = Rewrite::new(left, unchanged);
+    let mut right = Rewrite::new(right, unchanged);
+    let (device_sent, hub_sent) = (Arc::clone(&left.sent), Arc::clone(&right.sent));
+    let first = attempt(
+        &Mutex::new(PairingSession::new()),
+        &device,
+        &hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(true),
+    );
+    let key = first.device.unwrap().key_hex;
+    let device_answer = device_sent.lock().unwrap()[DEVICE_ANSWER..DEVICE_ANSWER + 33].to_vec();
+    let hub_answer = hub_sent.lock().unwrap()[HUB_NONCE + 32..HUB_NONCE + 65].to_vec();
+
+    // The device's old Accept, replayed into a new attempt, is refused by the hub.
+    let (left, mut right) = MemoryTransport::pair();
+    let mut left = Rewrite::new(left, move |offset, byte| {
+        if (DEVICE_ANSWER..DEVICE_ANSWER + 33).contains(&offset) {
+            device_answer[offset - DEVICE_ANSWER]
+        } else {
+            byte
+        }
+    });
+    let replayed = attempt(
+        &Mutex::new(PairingSession::new()),
+        &device,
+        &hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(true),
+    );
+    assert_eq!(replayed.hub.unwrap_err(), hub_error(MISMATCH));
+    assert_eq!(replayed.device.unwrap_err(), hub_error(MISMATCH));
+
+    // The hub's old answer, replayed into a new attempt, is refused by the device.
+    let (mut left, right) = MemoryTransport::pair();
+    let at = HUB_NONCE + 32;
+    let mut right = Rewrite::new(right, move |offset, byte| {
+        if (at..at + 33).contains(&offset) {
+            hub_answer[offset - at]
+        } else {
+            byte
+        }
+    });
+    let replayed = attempt(
+        &Mutex::new(PairingSession::new()),
+        &device,
+        &hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(true),
+    );
+    assert_eq!(replayed.device.unwrap_err(), hub_error(MISMATCH));
+    // Nothing the replays touched replaced the first pairing on the device.
+    assert_eq!(read_peers(&device).unwrap()[0].key_hex, key);
+}
+
+#[test]
+fn an_old_version_on_either_side_gets_the_update_error_instead_of_a_hang() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    // The old exchange opened with a 33-byte SPAKE2 message from each side.
+    let old_message = [0x42_u8; 33];
+
+    // An old device: the hub reads its message where the version should be.
+    let (mut left, mut right) = MemoryTransport::pair();
+    left.write_all(&old_message).unwrap();
+    let session = Mutex::new(PairingSession::new());
+    let result = pair_hub_in(&mut right, &session, "client", &hub);
+    assert_eq!(result.unwrap_err(), hub_error(UPDATE));
+    assert!(session.lock().unwrap().waiting().is_none());
+
+    // An old hub: the device reads its message where the version should be.
+    let (mut left, mut right) = MemoryTransport::pair();
+    right.write_all(&old_message).unwrap();
+    let result = pair_device_in(&mut left, "hub", &device, &mut |_| true);
+    assert_eq!(result.unwrap_err(), hub_error(UPDATE));
+
+    // A newer version is named the same way.
+    let (mut left, mut right) = MemoryTransport::pair();
+    right.write_all(b"ACNHPAR\x03").unwrap();
+    let result = pair_device_in(&mut left, "hub", &device, &mut |_| true);
+    assert_eq!(result.unwrap_err(), hub_error(UPDATE));
+    nothing_written(&device, &hub);
+}
+
+#[test]
+fn failed_attempts_close_the_window_after_the_limit() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::with_clock(FakeClock::new()));
+    for _ in 0..MAX_FAILED_ATTEMPTS {
+        let (mut left, mut right) = MemoryTransport::pair();
+        let outcome = attempt(
+            &session,
+            &device,
+            &hub,
+            &mut left,
+            &mut right,
+            true,
+            Some(false),
+        );
+        assert_eq!(outcome.hub.unwrap_err(), hub_error(MISMATCH));
+    }
+    assert!(!session.lock().unwrap().is_open());
+    let (mut left, mut right) = MemoryTransport::pair();
+    let outcome = attempt(
+        &session,
+        &device,
+        &hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(true),
+    );
+    assert_eq!(outcome.device.unwrap_err(), hub_error(CLOSED));
+    assert_eq!(outcome.hub.unwrap_err(), hub_error(CLOSED));
+    nothing_written(&device, &hub);
+}
+
+#[test]
+fn two_failed_attempts_leave_the_window_open() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let session = Mutex::new(PairingSession::with_clock(FakeClock::new()));
+    for _ in 1..MAX_FAILED_ATTEMPTS {
+        let (mut left, mut right) = MemoryTransport::pair();
+        attempt(&session, &device, &hub, &mut left, &mut right, false, None);
+    }
+    let (mut left, mut right) = MemoryTransport::pair();
+    let outcome = attempt(
+        &session,
+        &device,
+        &hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(true),
+    );
+    assert!(outcome.hub.is_ok());
+}
+
+#[test]
+fn the_window_closes_five_minutes_after_it_is_armed() {
+    let folders = Folders::new();
+    let (device, hub) = (folders.dirs("device"), folders.dirs("hub"));
+    let clock = FakeClock::new();
+    let session = Mutex::new(PairingSession::with_clock(clock.clone()));
+    clock.advance(CODE_LIFETIME);
+    assert!(!session.lock().unwrap().is_open());
+    let (mut left, mut right) = MemoryTransport::pair();
+    let outcome = attempt(
+        &session,
+        &device,
+        &hub,
+        &mut left,
+        &mut right,
+        true,
+        Some(true),
+    );
+    assert_eq!(outcome.device.unwrap_err(), hub_error(CLOSED));
+    nothing_written(&device, &hub);
+}
+
+#[test]
+fn a_dropped_device_counts_as_a_failed_attempt() {
+    let folders = Folders::new();
+    let hub = folders.dirs("hub");
+    let session = Mutex::new(PairingSession::with_clock(FakeClock::new()));
+    for _ in 0..MAX_FAILED_ATTEMPTS {
+        let (left, mut right) = MemoryTransport::pair();
+        drop(left);
+        assert!(pair_hub_in(&mut right, &session, "client", &hub).is_err());
+    }
+    assert!(!session.lock().unwrap().is_open());
+}
+
+#[test]
+fn an_answer_for_another_attempt_is_ignored() {
+    let mut session = PairingSession::new();
+    assert!(!session.answer(1, true));
+    assert!(session.waiting().is_none());
 }
 
 #[test]
@@ -149,185 +686,4 @@ fn malformed_peers_file_error_does_not_echo_secrets() {
     .unwrap();
     let error = read_peers(&dirs).unwrap_err();
     assert!(!format!("{error:?} {error}").contains(&secret));
-}
-
-#[test]
-fn damaged_confirmation_in_one_direction_is_rejected_by_both_sides() {
-    use acnh_core::hub::Transport;
-    use std::io::{self, Read, Write};
-
-    struct DamageConfirmation {
-        inner: MemoryTransport,
-        writes: usize,
-    }
-
-    impl Read for DamageConfirmation {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.inner.read(buf)
-        }
-    }
-
-    impl Write for DamageConfirmation {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.writes += 1;
-            let mut bytes = buf.to_vec();
-            if self.writes == 2 {
-                bytes[0] ^= 1;
-            }
-            self.inner.write(&bytes)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.inner.flush()
-        }
-    }
-
-    impl Transport for DamageConfirmation {}
-
-    let folders = Folders::new();
-    let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-    let (mut left, right) = MemoryTransport::pair();
-    let mut right = DamageConfirmation {
-        inner: right,
-        writes: 0,
-    };
-    thread::scope(|scope| {
-        let first = scope.spawn(|| {
-            pair_in(
-                &mut left,
-                &mut PairingSession::new("012345").unwrap(),
-                "client",
-                &a,
-            )
-        });
-        let second = scope.spawn(|| {
-            pair_in(
-                &mut right,
-                &mut PairingSession::new("012345").unwrap(),
-                "hub",
-                &b,
-            )
-        });
-        for result in [first.join().unwrap(), second.join().unwrap()] {
-            assert_eq!(
-                result.unwrap_err(),
-                Error::Hub("the pairing code did not match".into())
-            );
-        }
-    });
-    assert!(!a.config.exists());
-    assert!(!b.config.exists());
-}
-
-const SPENT: &str = "this pairing code is used up: start pairing again with a new code";
-const EXPIRED: &str = "this pairing code has expired: start pairing again with a new code";
-
-fn mismatch() -> Error {
-    Error::Hub("the pairing code did not match".into())
-}
-
-/// A clock the test moves by hand; the session holds a clone of it.
-#[derive(Clone)]
-struct FakeClock(Arc<Mutex<Instant>>);
-
-impl FakeClock {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new(Instant::now())))
-    }
-
-    fn advance(&self, by: Duration) {
-        *self.0.lock().unwrap() += by;
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> Instant {
-        *self.0.lock().unwrap()
-    }
-}
-
-/// One attempt of `session` against a peer that types `peer_code`. Both sides run the exchange.
-fn attempt(
-    session: &mut PairingSession<FakeClock>,
-    a: &AppDirs,
-    b: &AppDirs,
-    peer_code: &str,
-) -> Result<Peer> {
-    let (mut left, mut right) = MemoryTransport::pair();
-    let mut peer = PairingSession::new(peer_code).unwrap();
-    thread::scope(|scope| {
-        let first = scope.spawn(|| pair_in(&mut left, session, "client", a));
-        let second = scope.spawn(|| pair_in(&mut right, &mut peer, "hub", b));
-        let result = first.join().unwrap();
-        second.join().unwrap().ok();
-        result
-    })
-}
-
-/// An attempt that must be refused before any bytes move: the peer's end is already gone, so
-/// any transport use would fail with an I/O error instead of the expected message.
-fn refused(session: &mut PairingSession<FakeClock>, a: &AppDirs) -> Error {
-    let (mut left, right) = MemoryTransport::pair();
-    drop(right);
-    pair_in(&mut left, session, "client", a).unwrap_err()
-}
-
-#[test]
-fn two_wrong_codes_leave_the_code_usable() {
-    let folders = Folders::new();
-    let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-    let mut session = PairingSession::with_clock("012345", FakeClock::new()).unwrap();
-    for _ in 1..MAX_FAILED_ATTEMPTS {
-        assert_eq!(
-            attempt(&mut session, &a, &b, "012346").unwrap_err(),
-            mismatch()
-        );
-    }
-    assert!(attempt(&mut session, &a, &b, "012345").is_ok());
-}
-
-#[test]
-fn third_wrong_code_ends_the_session_and_a_correct_code_is_refused_after() {
-    let folders = Folders::new();
-    let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-    let mut session = PairingSession::with_clock("012345", FakeClock::new()).unwrap();
-    for _ in 0..MAX_FAILED_ATTEMPTS {
-        assert_eq!(
-            attempt(&mut session, &a, &b, "012346").unwrap_err(),
-            mismatch()
-        );
-    }
-    assert_eq!(refused(&mut session, &a), Error::Hub(SPENT.into()));
-    assert!(read_peers(&a).unwrap().is_empty());
-    assert!(read_peers(&b).unwrap().is_empty());
-}
-
-#[test]
-fn a_code_expires_five_minutes_after_it_is_made() {
-    let folders = Folders::new();
-    let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-    let clock = FakeClock::new();
-    let mut session = PairingSession::with_clock("012345", clock.clone()).unwrap();
-    clock.advance(CODE_LIFETIME - Duration::from_secs(1));
-    assert!(attempt(&mut session, &a, &b, "012345").is_ok());
-
-    let mut expired = PairingSession::with_clock("012345", clock.clone()).unwrap();
-    clock.advance(CODE_LIFETIME);
-    assert_eq!(refused(&mut expired, &a), Error::Hub(EXPIRED.into()));
-    assert_eq!(read_peers(&a).unwrap().len(), 1);
-}
-
-#[test]
-fn dropped_connections_count_as_failed_tries() {
-    let folders = Folders::new();
-    let a = folders.dirs("a");
-    let mut session = PairingSession::with_clock("012345", FakeClock::new()).unwrap();
-    for _ in 0..MAX_FAILED_ATTEMPTS {
-        // The peer's end is gone, so the exchange ends in a transport error, not a mismatch.
-        let (mut left, right) = MemoryTransport::pair();
-        drop(right);
-        let error = pair_in(&mut left, &mut session, "client", &a).unwrap_err();
-        assert_ne!(error, Error::Hub(SPENT.into()));
-    }
-    assert_eq!(refused(&mut session, &a), Error::Hub(SPENT.into()));
 }

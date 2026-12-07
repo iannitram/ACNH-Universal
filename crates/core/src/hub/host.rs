@@ -1,6 +1,6 @@
 //! A running hub: announces itself, answers pairing, bundle, prepared-data and report requests,
-//! and shows the owner a generated six-digit pairing code. Both `hub serve` and the launcher's
-//! hub page run it.
+//! and shows the owner the device waiting to pair with its six digits, for Codes match or Not
+//! mine. Both `hub serve` and the launcher's hub page run it.
 use super::*;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -16,7 +16,7 @@ pub struct HostConfig {
     pub builds: PathBuf,
     /// Prepared Android data, for the Strix Halo hub only.
     pub prepared: Option<PathBuf>,
-    /// Arm pairing with a generated code. A code that is used up or has expired is replaced.
+    /// Arm pairing. A window that is used up or has expired is armed again.
     pub pair: bool,
     /// Announce on the home network (mDNS). Tests that only use the port turn it off.
     pub announce: bool,
@@ -64,8 +64,10 @@ impl std::fmt::Display for RequestRecord {
 /// What a hub shows its owner.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostStatus {
-    /// The six-digit code a new device types, while pairing is armed.
-    pub code: Option<String>,
+    /// Pairing is armed: a new device can ask to pair.
+    pub pairing: bool,
+    /// The device waiting for the owner's Codes match or Not mine, with its six digits.
+    pub waiting: Option<WaitingDevice>,
     /// Requests answered successfully so far.
     pub served: u32,
     /// The code of the last failed request, if any.
@@ -78,6 +80,7 @@ const MAX_CONNECTIONS: usize = 32;
 struct Shared {
     stop: AtomicBool,
     status: Mutex<HostStatus>,
+    pairing: Option<Mutex<PairingSession>>,
 }
 
 /// A hub listening on a home-network address. Dropping it stops the hub and its announcement.
@@ -128,15 +131,6 @@ pub fn pick_listen_addresses(lan: Option<IpAddr>, tailnet: Option<IpAddr>) -> Ve
     addresses
 }
 
-fn new_session(shared: &Shared) -> Option<PairingSession> {
-    let code = generate_code().ok()?;
-    let session = PairingSession::new(&code).ok()?;
-    if let Ok(mut status) = shared.status.lock() {
-        status.code = Some(code);
-    }
-    Some(session)
-}
-
 impl HubHost {
     /// Starts serving on `listeners`, each bound to a home-network address.
     pub fn start(
@@ -177,14 +171,8 @@ impl HubHost {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             status: Mutex::new(HostStatus::default()),
+            pairing: config.pair.then(|| Mutex::new(PairingSession::new())),
         });
-        let pairing = if config.pair {
-            Some(Mutex::new(
-                new_session(&shared).ok_or_else(|| hub_error("could not make a pairing code"))?,
-            ))
-        } else {
-            None
-        };
         let worker = Arc::clone(&shared);
         let thread = std::thread::spawn(move || {
             let _announcement = announcement;
@@ -193,12 +181,10 @@ impl HubHost {
             let active = AtomicUsize::new(0);
             std::thread::scope(|scope| {
                 while !worker.stop.load(Ordering::Relaxed) {
-                    if let Some(pairing) = &pairing {
+                    if let Some(pairing) = &worker.pairing {
                         let mut session = pairing.lock().unwrap_or_else(|e| e.into_inner());
                         if !session.is_open() {
-                            if let Some(fresh) = new_session(&worker) {
-                                *session = fresh;
-                            }
+                            *session = PairingSession::new();
                         }
                     }
                     let mut idle = true;
@@ -216,8 +202,8 @@ impl HubHost {
                             active.fetch_sub(1, Ordering::SeqCst);
                             continue;
                         }
-                        let (dirs, config, worker, active, pairing) =
-                            (&dirs, &config, &worker, &active, pairing.as_ref());
+                        let (dirs, config, worker, active) = (&dirs, &config, &worker, &active);
+                        let pairing = worker.pairing.as_ref();
                         scope.spawn(move || {
                             let addr = stream.peer_addr().ok();
                             if let Ok(mut transport) = TcpTransport::from_stream(stream) {
@@ -284,13 +270,44 @@ impl HubHost {
         self.addresses.clone()
     }
 
-    /// The code and counts to show the owner.
+    /// The waiting device and counts to show the owner.
     pub fn status(&self) -> HostStatus {
-        self.shared
+        let mut status = self
+            .shared
             .status
             .lock()
             .map(|status| status.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(pairing) = &self.shared.pairing {
+            status.pairing = true;
+            status.waiting = pairing.lock().unwrap_or_else(|e| e.into_inner()).waiting();
+        }
+        status
+    }
+
+    /// The owner's answer for the waiting device `id`: Codes match (`true`) or Not mine
+    /// (`false`). False when that device no longer waits.
+    pub fn answer_pairing(&self, id: u64, accept: bool) -> bool {
+        self.shared.pairing.as_ref().is_some_and(|pairing| {
+            pairing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .answer(id, accept)
+        })
+    }
+
+    /// Waits up to `timeout` for a device to wait for the owner's answer.
+    pub fn wait_for_pairing(&self, timeout: Duration) -> Option<WaitingDevice> {
+        let start = Instant::now();
+        loop {
+            if let Some(waiting) = self.status().waiting {
+                return Some(waiting);
+            }
+            if start.elapsed() >= timeout {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Stops the hub and waits for it to finish the request it is on.

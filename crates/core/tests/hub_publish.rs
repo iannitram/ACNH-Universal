@@ -1,5 +1,5 @@
 #![cfg(feature = "hub")]
-//! A build is published, served by a running hub, paired with a generated code and pulled
+//! A build is published, served by a running hub, paired by comparing digits and pulled
 //! again after an interruption. Synthetic files only.
 
 use acnh_core::bundle;
@@ -9,7 +9,7 @@ use acnh_core::recipe::Hub;
 use acnh_core::{artwork, prepare, steam};
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -81,15 +81,33 @@ fn host(folders: &Folders, builds: &Path) -> HubHost {
     .unwrap()
 }
 
-fn wait_for_code(host: &HubHost) -> String {
-    let start = Instant::now();
-    loop {
-        if let Some(code) = host.status().code {
-            return code;
-        }
-        assert!(start.elapsed() < Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(10));
-    }
+/// One pairing attempt at `addr`: the device presses Codes match, the hub's owner answers
+/// `owner_accepts`. Returns the device's result and the digits both screens showed.
+fn pair(
+    host: &HubHost,
+    addr: SocketAddr,
+    client: &AppDirs,
+    device: &str,
+    target: Os,
+    owner_accepts: bool,
+) -> (acnh_core::Result<hub::Peer>, String) {
+    thread::scope(|s| {
+        let owner = s.spawn(|| {
+            let waiting = host
+                .wait_for_pairing(Duration::from_secs(10))
+                .expect("no device waited on the hub");
+            assert_eq!(waiting.device, device);
+            assert!(host.answer_pairing(waiting.id, owner_accepts));
+            waiting.digits
+        });
+        let mut shown = String::new();
+        let result = hub::pair_hub(addr, client, device, "hub", target, &mut |digits| {
+            shown = digits.to_owned();
+            true
+        });
+        assert_eq!(owner.join().unwrap(), shown, "the two screens differ");
+        (result, shown)
+    })
 }
 
 fn wait_for_records(records: &Arc<Mutex<Vec<String>>>, count: usize) -> Vec<String> {
@@ -229,9 +247,10 @@ fn a_pulled_desktop_install_has_the_bundled_mods_and_the_launcher_assets() {
             },
         )
         .unwrap();
-        let code = wait_for_code(&host);
         let client = folders.dirs("client");
-        hub::pair_hub(host.address(), &client, "handheld", "hub", &code, target).unwrap();
+        pair(&host, host.address(), &client, "handheld", target, true)
+            .0
+            .unwrap();
         let staged = hub::resume_dir(&client).unwrap();
         let pulled =
             hub::pull_hub(host.address(), &client, "handheld", "hub", target, &staged).unwrap();
@@ -302,30 +321,30 @@ fn only_the_newest_builds_of_a_target_are_kept() {
 }
 
 #[test]
-fn a_hub_shows_a_generated_code_pairs_a_device_and_serves_the_published_build() {
+fn a_hub_shows_the_waiting_device_pairs_it_on_codes_match_and_serves_the_published_build() {
     let folders = Folders::new();
     let install = install_folder(&folders, "install", 200_000, 7);
     let builds = folders.path("builds");
     let published = hub::publish_build(&builds, &install, Os::Mac, "3.0.2", "abc").unwrap();
     let host = host(&folders, &builds);
-    let code = wait_for_code(&host);
-    assert_eq!(code.len(), 6);
-    assert!(code.bytes().all(|b| b.is_ascii_digit()));
+    assert!(host.status().pairing);
+    assert_eq!(host.status().waiting, None);
 
     let client = folders.dirs("client");
-    // A wrong code does not pair, and the right one still does after it.
-    let wrong = if code == "000000" { "111111" } else { "000000" };
-    assert!(hub::pair_hub(host.address(), &client, "phone", "hub", wrong, Os::Mac).is_err());
-    hub::pair_hub(host.address(), &client, "phone", "hub", &code, Os::Mac).unwrap();
+    // Not mine on the hub does not pair, and Codes match still does after it.
+    let (refused, digits) = pair(&host, host.address(), &client, "phone", Os::Mac, false);
+    assert_eq!(
+        refused.unwrap_err(),
+        acnh_core::Error::Hub(hub::MISMATCH.into())
+    );
+    assert_eq!(digits.len(), 6);
+    assert!(digits.bytes().all(|b| b.is_ascii_digit()));
+    assert!(hub::read_peers(&client).unwrap().is_empty());
+    pair(&host, host.address(), &client, "phone", Os::Mac, true)
+        .0
+        .unwrap();
     assert_eq!(hub::read_peers(&client).unwrap()[0].device, "hub");
-
-    // The used-up code is replaced by a new one, and the paired device is listed by name
-    // (the hub saves it just after the client returns).
-    let start = Instant::now();
-    while host.status().code.as_deref() == Some(code.as_str()) {
-        assert!(start.elapsed() < Duration::from_secs(5));
-        thread::sleep(Duration::from_millis(10));
-    }
+    assert_eq!(host.status().waiting, None);
 
     assert_eq!(
         hub::read_peers(&folders.dirs("hub")).unwrap()[0].device,
@@ -346,7 +365,7 @@ fn a_hub_shows_a_generated_code_pairs_a_device_and_serves_the_published_build() 
 }
 
 #[test]
-fn a_hub_reports_each_request_as_one_line_without_the_pairing_code() {
+fn a_hub_reports_each_request_as_one_line_without_the_pairing_digits() {
     let folders = Folders::new();
     let install = install_folder(&folders, "install", 200_000, 7);
     let builds = folders.path("builds");
@@ -371,11 +390,11 @@ fn a_hub_reports_each_request_as_one_line_without_the_pairing_code() {
         },
     )
     .unwrap();
-    let code = wait_for_code(&host);
     let client = folders.dirs("client");
-    let wrong = if code == "000000" { "111111" } else { "000000" };
-    assert!(hub::pair_hub(host.address(), &client, "phone", "hub", wrong, Os::Mac).is_err());
-    hub::pair_hub(host.address(), &client, "phone", "hub", &code, Os::Mac).unwrap();
+    let (refused, wrong) = pair(&host, host.address(), &client, "phone", Os::Mac, false);
+    assert!(refused.is_err());
+    let (paired, code) = pair(&host, host.address(), &client, "phone", Os::Mac, true);
+    paired.unwrap();
     let staged = hub::resume_dir(&client).unwrap();
     let pulled = hub::pull_hub(host.address(), &client, "phone", "hub", Os::Mac, &staged).unwrap();
     assert_eq!(pulled, published);
@@ -400,8 +419,8 @@ fn a_hub_reports_each_request_as_one_line_without_the_pairing_code() {
         "{lines:?}"
     );
     for line in &lines {
-        assert!(!line.contains(&code), "pairing code leaked: {line}");
-        assert!(!line.contains(wrong), "pairing code leaked: {line}");
+        assert!(!line.contains(&code), "pairing digits leaked: {line}");
+        assert!(!line.contains(&wrong), "pairing digits leaked: {line}");
     }
     host.stop();
 }
@@ -434,9 +453,10 @@ fn a_hub_serves_a_pairing_on_the_second_listener_just_like_the_first() {
     assert_eq!(host.addresses()[1], tailnet_address);
 
     // Both listeners serve the same hub: pair on the second, then pull on the first.
-    let code = wait_for_code(&host);
     let client = folders.dirs("client");
-    hub::pair_hub(tailnet_address, &client, "phone", "hub", &code, Os::Mac).unwrap();
+    pair(&host, tailnet_address, &client, "phone", Os::Mac, true)
+        .0
+        .unwrap();
     assert_eq!(hub::read_peers(&client).unwrap()[0].device, "hub");
     let staged = hub::resume_dir(&client).unwrap();
     let pulled = hub::pull_hub(host.address(), &client, "phone", "hub", Os::Mac, &staged).unwrap();
@@ -524,9 +544,10 @@ fn an_interrupted_pull_continues_from_the_chunks_it_has() {
     let builds = folders.path("builds");
     let published = hub::publish_build(&builds, &install, Os::Mac, "3.0.2", "abc").unwrap();
     let host = host(&folders, &builds);
-    let code = wait_for_code(&host);
     let client = folders.dirs("client");
-    hub::pair_hub(host.address(), &client, "phone", "hub", &code, Os::Mac).unwrap();
+    pair(&host, host.address(), &client, "phone", Os::Mac, true)
+        .0
+        .unwrap();
 
     let staged = hub::resume_dir(&client).unwrap();
     let cut = cutting_proxy(host.address(), 1_200_000);
@@ -552,10 +573,36 @@ fn an_interrupted_pull_continues_from_the_chunks_it_has() {
 }
 
 #[test]
-fn generated_codes_are_six_digits_and_differ() {
-    let codes: Vec<String> = (0..20).map(|_| hub::generate_code().unwrap()).collect();
-    assert!(codes
-        .iter()
-        .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit())));
-    assert!(codes.iter().any(|c| *c != codes[0]));
+fn a_hub_without_pairing_armed_tells_the_device_so() {
+    let folders = Folders::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = HubHost::start(
+        folders.dirs("hub"),
+        vec![listener],
+        HostConfig {
+            name: "hub".into(),
+            role: Hub::Mac,
+            builds: folders.path("builds"),
+            prepared: None,
+            pair: false,
+            announce: false,
+            on_request: None,
+        },
+    )
+    .unwrap();
+    assert!(!host.status().pairing);
+    let client = folders.dirs("client");
+    let result = hub::pair_hub(
+        host.address(),
+        &client,
+        "phone",
+        "hub",
+        Os::Mac,
+        &mut |_| panic!("no digits are shown when pairing is off"),
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        acnh_core::Error::Hub(hub::CLOSED.into())
+    );
+    host.stop();
 }
