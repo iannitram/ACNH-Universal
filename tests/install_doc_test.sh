@@ -74,7 +74,7 @@ waits 2 minutes for both|crates/core/src/hub/pair.rs|pub const PAIR_WAIT: Durati
 (#666)|crates/core/src/hub/prepared.rs|prepared path is a symlink
 **Strix Halo tablet**: full screen, 2560x1600, 60 FPS|crates/core/src/profile.rs|("video.window", "2560x1600"),
 **AMD handheld**: full screen, 1280x800, 30 FPS|crates/core/src/profile.rs|("video.window", "1280x800"),
-"Animal Crossing: New Horizons"|app/src/first_run/steam.rs|"Animal Crossing: New Horizons",
+"Animal Crossing: New Horizons"|app/src/vm/settings/links.rs|pub const STEAM_NAME: &str = "Animal Crossing: New Horizons";
 menu, *Exit*)|crates/core/src/steam.rs|quit Steam (Steam menu, Exit)
 **Set up save sync**|app/src/vm/settings.rs|"Set up save sync"
 **Turn off save sync** (press|app/src/vm/settings.rs|"Press again to turn off save sync"
