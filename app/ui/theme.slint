@@ -1,0 +1,36 @@
+// The launcher's sizes (docs/design/continue-screen.md, "Window and layout"). Rust sets the
+// inputs on every resize from `vm::layout::choose` (app/src/shell/layout.rs); every page reads
+// its font sizes, spacing, focus ring and safe margin from here. The formulas match
+// `app/src/vm/layout.rs`, and app/tests/launcher_layout.rs checks that they do.
+
+// `Layout` in the brief: Wide (card beside Play, page row along the bottom) or Narrow (card,
+// Play, then the page buttons in a 2x2 grid).
+export enum LayoutForm { wide, narrow }
+
+export global Theme {
+    // Set from Rust.
+    in-out property <LayoutForm> layout: LayoutForm.wide;
+    // Spacing and corners against the 1280x800 design.
+    in-out property <float> scale: 1;
+    // `scale` times the text size's factor (Small 0.85, Normal 1, Large 1.2, Larger 1.4).
+    in-out property <float> text-scale: 1;
+    // The chosen text size (`TextSize::index`), kept so a resize applies it again.
+    in-out property <int> text-size: 1;
+    // The safe margin: 5% of the window's width and of its height.
+    in-out property <length> margin-x: 48px;
+    in-out property <length> margin-y: 30px;
+
+    // Derived; the numbers at the 1280x800 design with Normal text.
+    out property <bool> narrow: root.layout == LayoutForm.narrow;
+    out property <length> body: 22px * root.text-scale;
+    out property <length> title: 30px * root.text-scale;
+    out property <length> small: 16px * root.text-scale;
+    out property <length> play-text: 26px * root.text-scale;
+    out property <length> spacing: 14px * root.scale;
+    out property <length> ring: max(3px, 3px * root.scale);
+    out property <length> radius: 10px * root.scale;
+    out property <length> page-button-height: root.body * 2.2;
+    out property <length> play-button-height: root.play-text * 3;
+    out property <length> hint-height: root.small * 1.5;
+    out property <length> picture: 72px * root.text-scale;
+}

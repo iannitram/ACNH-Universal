@@ -1,9 +1,11 @@
-// Device values are InputDevice's stable representation in app/src/vm.rs.
+import { Theme } from "theme.slint";
+// Device values are InputDevice's stable representation in app/src/vm.rs. Sizes come from
+// `Theme` (theme.slint), so the prompts grow with the text size.
 component InputHint inherits HorizontalLayout {
     in property <int> device;
     in property <int> action;
     in property <string> description;
-    spacing: 5px;
+    spacing: Theme.spacing * 0.35;
 
     property <[image]> images: [
         @image-url("glyphs/generic-dpad.svg"), @image-url("glyphs/generic-south.svg"), @image-url("glyphs/generic-east.svg"), @image-url("glyphs/generic-menu.svg"),
@@ -15,19 +17,40 @@ component InputHint inherits HorizontalLayout {
 
     if root.device >= 2: Image {
         source: root.images[(root.device - 2) * 4 + root.action];
-        width: 22px;
-        height: 22px;
+        width: Theme.small * 1.4;
+        height: Theme.small * 1.4;
     }
     if root.device == 0: Text {
         text: ["Arrows", "Enter", "Esc", "F1"][root.action];
         color: #f7d681;
-        font-size: 13px;
+        font-size: Theme.small;
         vertical-alignment: center;
     }
     Text {
         text: root.description;
         color: #d2dfd5;
-        font-size: 13px;
+        font-size: Theme.small;
+        vertical-alignment: center;
+    }
+}
+
+// LB/RB (Prev/Next) switch pages while a page is open. The shoulders have no picture in the
+// glyph table, so the prompt names them in words for the pad in hand.
+component PagesHint inherits HorizontalLayout {
+    in property <int> device;
+    in property <string> description;
+    spacing: Theme.spacing * 0.35;
+
+    Text {
+        text: ["PgUp/PgDn", "", "Shoulders", "LB/RB", "L1/R1", "L/R", "L1/R1"][root.device];
+        color: #f7d681;
+        font-size: Theme.small;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.description;
+        color: #d2dfd5;
+        font-size: Theme.small;
         vertical-alignment: center;
     }
 }
@@ -38,13 +61,15 @@ export component InputHints inherits HorizontalLayout {
     in property <string> select-label: "Select";
     in property <string> back-label: "Back";
     in property <string> menu-label;
-    spacing: 15px;
-    min-height: 24px;
+    // "Pages" while a page is open: LB/RB move to the previous or next page.
+    in property <string> pages-label;
+    spacing: Theme.spacing;
+    height: Theme.hint-height;
 
     if root.device == 1: Text {
         text: "Tap a control";
         color: #d2dfd5;
-        font-size: 13px;
+        font-size: Theme.small;
         vertical-alignment: center;
     }
     if root.device != 1 && root.move-label != "": InputHint {
@@ -58,6 +83,9 @@ export component InputHints inherits HorizontalLayout {
     }
     if root.device != 1 && root.menu-label != "": InputHint {
         device: root.device; action: 3; description: root.menu-label;
+    }
+    if root.device != 1 && root.pages-label != "": PagesHint {
+        device: root.device; description: root.pages-label;
     }
     Rectangle { horizontal-stretch: 1; }
 }

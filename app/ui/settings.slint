@@ -1,5 +1,5 @@
 import { InputHints } from "hints.slint";
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 export enum SettingsControl { ptbr, speedfix, relay-sign-in, relay-off, back }
 
@@ -9,16 +9,18 @@ export component SettingsRow inherits Rectangle {
     in property <bool> selected;
     callback activate();
 
-    min-height: 48px;
-    border-width: 2px;
+    min-height: Theme.page-button-height;
+    border-width: Theme.ring;
     border-color: root.selected ? #f7d681 : transparent;
-    border-radius: 6px;
+    border-radius: Theme.radius * 0.6;
     background: touch.has-hover ? #29453a : #22382e;
 
-    HorizontalBox {
-        padding: 10px;
-        Text { text: root.label; color: white; vertical-alignment: center; horizontal-stretch: 1; }
-        Text { text: root.value; color: #f7d681; vertical-alignment: center; }
+    HorizontalLayout {
+        padding-left: Theme.spacing;
+        padding-right: Theme.spacing;
+        spacing: Theme.spacing;
+        Text { text: root.label; color: white; font-size: Theme.body; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+        Text { text: root.value; color: #f7d681; font-size: Theme.body; vertical-alignment: center; }
     }
 
     touch := TouchArea { clicked => { root.activate(); } }
@@ -44,11 +46,15 @@ export component SettingsPage inherits Rectangle {
     callback back();
 
     background: #172821;
-    VerticalBox {
-        padding: 16px;
-        spacing: 8px;
-        Text { text: "Settings"; color: white; font-size: 28px; }
-        Text { text: "Prepare again to apply these changes to your build."; color: white; }
+    clip: true;
+    VerticalLayout {
+        padding-left: Theme.margin-x;
+        padding-right: Theme.margin-x;
+        padding-top: Theme.margin-y;
+        padding-bottom: Theme.margin-y;
+        spacing: Theme.spacing * 0.6;
+        Text { text: "Settings"; color: white; font-size: Theme.title; font-weight: 700; }
+        Text { text: "Prepare again to apply these changes to your build."; color: white; font-size: Theme.body; wrap: word-wrap; }
         SettingsRow {
             label: "Brazilian Portuguese fan translation";
             value: root.ptbr ? "On" : "Off";
@@ -61,8 +67,8 @@ export component SettingsPage inherits Rectangle {
             selected: root.focused == SettingsControl.speedfix;
             activate => { root.set-speedfix(!root.speedfix); }
         }
-        if root.error != "": Text { text: root.error; color: #f7d681; }
-        if root.relay-available: Text { text: root.relay-summary; color: white; wrap: word-wrap; }
+        if root.error != "": Text { text: root.error; color: #f7d681; font-size: Theme.body; wrap: word-wrap; }
+        if root.relay-available: Text { text: root.relay-summary; color: white; font-size: Theme.body; wrap: word-wrap; }
         if root.relay-available: SettingsRow {
             label: root.relay-sign-in;
             selected: root.focused == SettingsControl.relay-sign-in;
@@ -73,12 +79,13 @@ export component SettingsPage inherits Rectangle {
             selected: root.focused == SettingsControl.relay-off;
             activate => { root.relay-activate(SettingsControl.relay-off); }
         }
-        if root.relay-message != "": Text { text: root.relay-message; color: #f7d681; wrap: word-wrap; }
+        if root.relay-message != "": Text { text: root.relay-message; color: #f7d681; font-size: Theme.body; wrap: word-wrap; }
         SettingsRow {
             label: "Back";
             selected: root.focused == SettingsControl.back;
             activate => { root.back(); }
         }
-        InputHints { device: root.input-device; }
+        Rectangle { vertical-stretch: 1; }
+        InputHints { device: root.input-device; pages-label: "Pages"; }
     }
 }

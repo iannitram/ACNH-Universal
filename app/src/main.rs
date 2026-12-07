@@ -1,8 +1,12 @@
 use acnh_app::shell::{run, ShellConfig};
+use acnh_app::vm::layout::WindowMode;
 use acnh_core::platform::{AppDirs, Os, Vars};
 
-fn fullscreen(flag: bool, desktop: Option<&str>, gamepad_ui: bool) -> bool {
-    flag || desktop == Some("gamescope") || gamepad_ui
+/// Full screen for the Steam shortcut (`--fullscreen`), gamescope and Steam's gamepad UI:
+/// no window chrome, the 5% safe margins. Anything else is a window: 960x600 to start,
+/// 720x480 at the least (`ui/main.slint`).
+fn window_mode(flag: bool, desktop: Option<&str>, gamepad_ui: bool) -> WindowMode {
+    WindowMode::detect(flag, desktop, gamepad_ui)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,11 +21,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         os,
         launcher,
         picture,
-        fullscreen: fullscreen(
+        fullscreen: window_mode(
             std::env::args_os().any(|arg| arg == "--fullscreen"),
             std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
             std::env::var_os("SteamGamepadUI").is_some(),
-        ),
+        ) == WindowMode::FullScreen,
     };
     run(config)
 }
@@ -31,11 +35,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fullscreen_follows_arguments_and_gamescope() {
-        assert!(!fullscreen(false, None, false));
-        assert!(fullscreen(true, None, false));
-        assert!(fullscreen(false, Some("gamescope"), false));
-        assert!(fullscreen(false, None, true));
-        assert!(!fullscreen(false, Some("desktop"), false));
+    fn window_mode_follows_arguments_and_gamescope() {
+        assert_eq!(window_mode(false, None, false), WindowMode::Window);
+        assert_eq!(window_mode(true, None, false), WindowMode::FullScreen);
+        assert_eq!(
+            window_mode(false, Some("gamescope"), false),
+            WindowMode::FullScreen
+        );
+        assert_eq!(window_mode(false, None, true), WindowMode::FullScreen);
+        assert_eq!(
+            window_mode(false, Some("desktop"), false),
+            WindowMode::Window
+        );
     }
 }

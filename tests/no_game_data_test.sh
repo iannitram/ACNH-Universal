@@ -54,6 +54,13 @@ for p in assets/fonts/sub/a.ttf x/assets/fonts/a.ttf assets/fonts/a.otf assets/f
 done
 pass "only a .ttf directly in assets/fonts passes (the menus' fonts)"
 
+accepted app/ui/fonts/NotoSans-Regular.ttf
+accepted app/ui/fonts/NotoSans-Bold.ttf
+for p in app/ui/fonts/Other.ttf app/ui/fonts/sub/NotoSans-Regular.ttf app/ui/fonts/NotoSans-Regular.otf          app/ui/NotoSans-Regular.ttf x/app/ui/fonts/NotoSans-Regular.ttf app/ui/fonts/romfs/NotoSans-Regular.ttf; do
+  refused "$p"
+done
+pass "only NotoSans-*.ttf directly in app/ui/fonts passes (the launcher's font)"
+
 for dir in gen exefs romfs aoc private refs; do
   refused "$dir/listing.txt"
   refused "sub/$dir/listing.txt"

@@ -150,6 +150,11 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
         role: "Shader translator behind the desktop shader tool",
     },
     ProjectCredit {
+        name: "notofonts/latin-greek-cyrillic",
+        licence: "SIL OFL 1.1",
+        role: "Noto Sans, the launcher's font",
+    },
+    ProjectCredit {
         name: "Rust crates",
         licence: "see licences/rust-crates.txt",
         role: "Libraries linked into the launcher and command line",
