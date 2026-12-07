@@ -1,8 +1,11 @@
 import { InputHints } from "hints.slint";
+import { Theme } from "theme.slint";
 // The Continue page (docs/design/continue-screen.md): the island card, the one Play button,
 // the conflict chooser with both cards, and the drift warning. It only draws: every text and
 // flag comes from `ContinuePageVm::view()` (app/src/vm/continue_page.rs) and every click goes
-// back as the button it hit.
+// back as the button it hit. Sizes come from `Theme` (theme.slint): Wide puts the card at
+// about 60% with Play beside it and the page row along the bottom; Narrow stacks the card,
+// Play, then the four page buttons in a 2x2 grid.
 
 // A button on the page (`FocusTarget` in the view model).
 export enum PadTarget { play, play-anyway, keep-this, keep-relay, update, back, saves, settings, fleet, about }
@@ -51,20 +54,28 @@ export component PadButton inherits Rectangle {
     in property <bool> primary;
     callback clicked();
 
-    min-height: root.primary ? 64px : 48px;
-    min-width: label.preferred-width + 40px;
-    border-radius: 10px;
-    border-width: 3px;
+    min-height: root.primary ? Theme.play-button-height : Theme.page-button-height;
+    min-width: min(label.preferred-width, label.font-size * 12) + label.font-size * 1.8;
+    border-radius: Theme.radius;
+    border-width: Theme.ring;
     border-color: root.focused ? #ffffff : transparent;
     background: !root.enabled ? #2f4a43 : root.primary ? #2f9e77 : #2b6b58;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
 
     label := Text {
+        x: self.font-size * 0.9;
+        width: parent.width - self.font-size * 1.8;
         text: root.text;
         color: root.enabled ? #ffffff : #9db5ad;
-        font-size: root.primary ? 24px : 17px;
+        font-size: root.primary ? Theme.play-text : Theme.body;
         font-weight: root.primary ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
     }
 
     TouchArea {
@@ -82,34 +93,36 @@ component IslandCard inherits Rectangle {
     in property <bool> focused;
 
     background: #1d3d35;
-    border-radius: 14px;
-    border-width: 3px;
+    border-radius: Theme.radius * 1.4;
+    border-width: Theme.ring;
     border-color: root.focused ? #ffffff : #36635a;
+    clip: true;
 
     HorizontalLayout {
-        padding: 18px;
-        spacing: 14px;
+        padding: Theme.spacing * 1.3;
+        spacing: Theme.spacing;
 
         if root.picture.width > 0: Image {
             source: root.picture;
-            width: 72px;
-            height: 72px;
+            width: Theme.picture;
+            height: Theme.picture;
             image-fit: contain;
         }
         VerticalLayout {
-            spacing: 6px;
+            spacing: Theme.spacing * 0.4;
             alignment: start;
 
             Text {
                 text: root.title;
                 color: #a8d8c8;
-                font-size: 15px;
+                font-size: Theme.body;
+                wrap: word-wrap;
             }
 
             Text {
                 text: root.card.saved;
                 color: #ffffff;
-                font-size: 22px;
+                font-size: Theme.body * 1.15;
                 font-weight: 700;
                 wrap: word-wrap;
             }
@@ -117,43 +130,43 @@ component IslandCard inherits Rectangle {
             Text {
                 text: root.card.played;
                 color: #e4f2ed;
-                font-size: 17px;
+                font-size: Theme.body;
+                wrap: word-wrap;
             }
 
             Text {
                 text: root.card.version;
                 color: #e4f2ed;
-                font-size: 17px;
+                font-size: Theme.body;
+                wrap: word-wrap;
             }
 
             if root.card.badges != "": Text {
                 text: root.card.badges;
                 color: #ffd166;
-                font-size: 17px;
+                font-size: Theme.body;
                 font-weight: 700;
+                wrap: word-wrap;
             }
         }
     }
 }
 
-export component ContinuePage inherits Rectangle {
-    in property <int> input-device;
+// The card area: the island card, or the two cards of the conflict chooser with their Keep
+// buttons, then the warning and the message. It clips rather than pushing the buttons off
+// the screen when the text is long.
+component CardArea inherits Rectangle {
     in property <ContinueView> view;
     in property <image> card-picture;
     callback clicked(PadTarget);
 
-    background: #10251f;
+    clip: true;
+    min-height: 0px;
+    min-width: 0px;
 
     VerticalLayout {
-        padding: 28px;
-        spacing: 14px;
-
-        Text {
-            text: "Continue";
-            color: #ffffff;
-            font-size: 30px;
-            font-weight: 700;
-        }
+        spacing: Theme.spacing;
+        alignment: start;
 
         if !root.view.choosing: IslandCard {
             title: root.view.status;
@@ -162,10 +175,10 @@ export component ContinuePage inherits Rectangle {
         }
 
         if root.view.choosing: HorizontalLayout {
-            spacing: 16px;
+            spacing: Theme.spacing;
 
             VerticalLayout {
-                spacing: 10px;
+                spacing: Theme.spacing * 0.7;
 
                 IslandCard {
                     title: "This device";
@@ -185,7 +198,7 @@ export component ContinuePage inherits Rectangle {
             }
 
             VerticalLayout {
-                spacing: 10px;
+                spacing: Theme.spacing * 0.7;
 
                 IslandCard {
                     title: "On the relay";
@@ -208,100 +221,246 @@ export component ContinuePage inherits Rectangle {
         if root.view.warning != "": Text {
             text: root.view.warning;
             color: #ffd166;
-            font-size: 18px;
+            font-size: Theme.body;
             wrap: word-wrap;
         }
 
         if root.view.message != "": Text {
             text: root.view.message;
             color: #e4f2ed;
-            font-size: 17px;
+            font-size: Theme.body;
             wrap: word-wrap;
         }
+    }
+}
 
-        Rectangle {
+// The buttons besides the one Play button: Play anyway, Update and Back, in a row.
+component ExtraRow inherits HorizontalLayout {
+    in property <ContinueView> view;
+    callback clicked(PadTarget);
+
+    spacing: Theme.spacing;
+
+    if root.view.play-anyway: PadButton {
+        text: "Play anyway";
+        height: Theme.page-button-height;
+        focused: root.view.focus == (root.view.held ? PadTarget.play-anyway : PadTarget.play);
+        clicked => {
+            root.clicked(root.view.held ? PadTarget.play-anyway : PadTarget.play);
+        }
+    }
+
+    if root.view.update-available: PadButton {
+        text: "Update";
+        height: Theme.page-button-height;
+        focused: root.view.focus == PadTarget.update;
+        clicked => {
+            root.clicked(PadTarget.update);
+        }
+    }
+
+    if root.view.back: PadButton {
+        text: "Back";
+        height: Theme.page-button-height;
+        focused: root.view.focus == PadTarget.back;
+        clicked => {
+            root.clicked(PadTarget.back);
+        }
+    }
+}
+
+// The same buttons stacked under Play, beside the card (Wide).
+component ExtraColumn inherits VerticalLayout {
+    in property <ContinueView> view;
+    callback clicked(PadTarget);
+
+    spacing: Theme.spacing;
+
+    if root.view.play-anyway: PadButton {
+        text: "Play anyway";
+        height: Theme.page-button-height;
+        focused: root.view.focus == (root.view.held ? PadTarget.play-anyway : PadTarget.play);
+        clicked => {
+            root.clicked(root.view.held ? PadTarget.play-anyway : PadTarget.play);
+        }
+    }
+
+    if root.view.update-available: PadButton {
+        text: "Update";
+        height: Theme.page-button-height;
+        focused: root.view.focus == PadTarget.update;
+        clicked => {
+            root.clicked(PadTarget.update);
+        }
+    }
+
+    if root.view.back: PadButton {
+        text: "Back";
+        height: Theme.page-button-height;
+        focused: root.view.focus == PadTarget.back;
+        clicked => {
+            root.clicked(PadTarget.back);
+        }
+    }
+}
+
+// The four page buttons: one row in Wide, a 2x2 grid in Narrow.
+component PageButtons inherits Rectangle {
+    in property <ContinueView> view;
+    callback clicked(PadTarget);
+
+    property <length> gap: Theme.spacing;
+    property <length> button-width: Theme.narrow ? (self.width - self.gap) / 2 : (self.width - 3 * self.gap) / 4;
+    height: Theme.narrow ? 2 * Theme.page-button-height + self.gap : Theme.page-button-height;
+
+    PadButton {
+        x: 0;
+        y: 0;
+        width: root.button-width;
+        height: Theme.page-button-height;
+        text: "Saves";
+        enabled: root.view.pages-enabled;
+        focused: root.view.focus == PadTarget.saves;
+        clicked => {
+            root.clicked(PadTarget.saves);
+        }
+    }
+
+    PadButton {
+        x: root.button-width + root.gap;
+        y: 0;
+        width: root.button-width;
+        height: Theme.page-button-height;
+        text: "Settings";
+        enabled: root.view.pages-enabled;
+        focused: root.view.focus == PadTarget.settings;
+        clicked => {
+            root.clicked(PadTarget.settings);
+        }
+    }
+
+    PadButton {
+        x: Theme.narrow ? 0 : 2 * (root.button-width + root.gap);
+        y: Theme.narrow ? Theme.page-button-height + root.gap : 0;
+        width: root.button-width;
+        height: Theme.page-button-height;
+        text: "Fleet";
+        enabled: root.view.pages-enabled;
+        focused: root.view.focus == PadTarget.fleet;
+        clicked => {
+            root.clicked(PadTarget.fleet);
+        }
+    }
+
+    PadButton {
+        x: Theme.narrow ? root.button-width + root.gap : 3 * (root.button-width + root.gap);
+        y: Theme.narrow ? Theme.page-button-height + root.gap : 0;
+        width: root.button-width;
+        height: Theme.page-button-height;
+        text: "About";
+        enabled: root.view.pages-enabled;
+        focused: root.view.focus == PadTarget.about;
+        clicked => {
+            root.clicked(PadTarget.about);
+        }
+    }
+}
+
+export component ContinuePage inherits Rectangle {
+    in property <int> input-device;
+    in property <ContinueView> view;
+    in property <image> card-picture;
+    callback clicked(PadTarget);
+
+    background: #10251f;
+
+    VerticalLayout {
+        padding-left: Theme.margin-x;
+        padding-right: Theme.margin-x;
+        padding-top: Theme.margin-y;
+        padding-bottom: Theme.margin-y;
+        spacing: Theme.spacing;
+
+        Text {
+            text: "Continue";
+            color: #ffffff;
+            font-size: Theme.title;
+            font-weight: 700;
+        }
+
+        // Wide: the card about 60%, Play and the other buttons beside it. The chooser's two
+        // cards take the whole width.
+        if !Theme.narrow: HorizontalLayout {
             vertical-stretch: 1;
-        }
+            spacing: Theme.spacing;
 
-        HorizontalLayout {
-            spacing: 12px;
-
-            if root.view.button != "": PadButton {
-                primary: true;
-                text: root.view.button;
-                enabled: root.view.button-enabled;
-                focused: root.view.focus == PadTarget.play;
-                clicked => {
-                    root.clicked(PadTarget.play);
-                }
+            // 3:2 stretch from no preferred width: the card gets 60% of the room left.
+            CardArea {
+                horizontal-stretch: 3;
+                preferred-width: 0px;
+                view: root.view;
+                card-picture: root.card-picture;
+                clicked(target) => { root.clicked(target); }
             }
 
-            if root.view.play-anyway: PadButton {
-                primary: true;
-                text: "Play anyway";
-                focused: root.view.focus == (root.view.held ? PadTarget.play-anyway : PadTarget.play);
-                clicked => {
-                    root.clicked(root.view.held ? PadTarget.play-anyway : PadTarget.play);
-                }
-            }
+            if !root.view.choosing: VerticalLayout {
+                horizontal-stretch: 2;
+                preferred-width: 0px;
+                spacing: Theme.spacing;
+                alignment: start;
 
-            if root.view.update-available: PadButton {
-                primary: root.view.warning != "";
-                text: "Update";
-                focused: root.view.focus == PadTarget.update;
-                clicked => {
-                    root.clicked(PadTarget.update);
+                if root.view.button != "": PadButton {
+                    primary: true;
+                    height: Theme.play-button-height;
+                    text: root.view.button;
+                    enabled: root.view.button-enabled;
+                    focused: root.view.focus == PadTarget.play;
+                    clicked => {
+                        root.clicked(PadTarget.play);
+                    }
                 }
-            }
 
-            if root.view.back: PadButton {
-                text: "Back";
-                focused: root.view.focus == PadTarget.back;
-                clicked => {
-                    root.clicked(PadTarget.back);
+                ExtraColumn {
+                    view: root.view;
+                    clicked(target) => { root.clicked(target); }
                 }
             }
         }
 
-        HorizontalLayout {
-            spacing: 12px;
+        if !Theme.narrow && root.view.choosing && root.view.back: ExtraRow {
+            view: root.view;
+            clicked(target) => { root.clicked(target); }
+        }
 
-            PadButton {
-                text: "Saves";
-                enabled: root.view.pages-enabled;
-                focused: root.view.focus == PadTarget.saves;
-                clicked => {
-                    root.clicked(PadTarget.saves);
-                }
-            }
+        // Narrow: the card, then Play, then the other buttons in a row.
+        if Theme.narrow: CardArea {
+            vertical-stretch: 1;
+            view: root.view;
+            card-picture: root.card-picture;
+            clicked(target) => { root.clicked(target); }
+        }
 
-            PadButton {
-                text: "Settings";
-                enabled: root.view.pages-enabled;
-                focused: root.view.focus == PadTarget.settings;
-                clicked => {
-                    root.clicked(PadTarget.settings);
-                }
-            }
-
-            PadButton {
-                text: "Fleet";
-                enabled: root.view.pages-enabled;
-                focused: root.view.focus == PadTarget.fleet;
-                clicked => {
-                    root.clicked(PadTarget.fleet);
-                }
-            }
-
-            PadButton {
-                text: "About";
-                enabled: root.view.pages-enabled;
-                focused: root.view.focus == PadTarget.about;
-                clicked => {
-                    root.clicked(PadTarget.about);
-                }
+        if Theme.narrow && root.view.button != "": PadButton {
+            primary: true;
+            height: Theme.play-button-height;
+            text: root.view.button;
+            enabled: root.view.button-enabled;
+            focused: root.view.focus == PadTarget.play;
+            clicked => {
+                root.clicked(PadTarget.play);
             }
         }
+
+        if Theme.narrow && (root.view.play-anyway || root.view.update-available || root.view.back): ExtraRow {
+            view: root.view;
+            clicked(target) => { root.clicked(target); }
+        }
+
+        PageButtons {
+            view: root.view;
+            clicked(target) => { root.clicked(target); }
+        }
+
         InputHints {
             device: root.input-device;
             select-label: root.view.button-enabled || root.view.keep-enabled || root.view.pages-enabled || root.view.play-anyway || root.view.warning != "" ? "Select" : "";

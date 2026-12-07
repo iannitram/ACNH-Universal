@@ -28,6 +28,7 @@ dependencies = [
  "chrono",
  "fs4",
  "gilrs",
+ "i-slint-backend-testing",
  "image",
  "save-relay",
  "slint",

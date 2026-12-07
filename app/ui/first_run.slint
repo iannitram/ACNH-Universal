@@ -1,5 +1,6 @@
 import { InputHints } from "hints.slint";
-import { VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 export component FirstRunPage inherits Rectangle {
     in property <int> input-device;
     // "Guided setup" in the first run, "Save sync" when Settings opens the same pages.
@@ -24,35 +25,42 @@ export component FirstRunPage inherits Rectangle {
     callback accept();
     callback back();
     background: #172821;
-    VerticalBox {
-        padding: 32px;
-        spacing: 18px;
-        Text { text: root.heading; color: white; font-size: 30px; }
-        Text { text: root.title; color: white; font-size: 24px; wrap: word-wrap; }
-        if root.message != "": Text { text: root.message; color: #f7d681; wrap: word-wrap; }
-        Text { text: root.busy ? "Working…" : root.position; color: #f7d681; font-size: 20px; }
+    clip: true;
+    VerticalLayout {
+        padding-left: Theme.margin-x;
+        padding-right: Theme.margin-x;
+        padding-top: Theme.margin-y;
+        padding-bottom: Theme.margin-y;
+        spacing: Theme.spacing;
+        Text { text: root.heading; color: white; font-size: Theme.title; font-weight: 700; }
+        Text { text: root.title; color: white; font-size: Theme.body * 1.1; wrap: word-wrap; }
+        if root.message != "": Text { text: root.message; color: #f7d681; font-size: Theme.body; wrap: word-wrap; }
+        Text { text: root.busy ? "Working…" : root.position; color: #f7d681; font-size: Theme.body; }
         if root.progress >= 0: Rectangle {
-            min-height: 12px;
+            min-height: Theme.spacing * 0.85;
             background: #354a40;
             Rectangle { width: parent.width * root.progress / 100; height: parent.height; background: #f7d681; }
         }
         if !root.busy && !root.keypad: ScrollView {
             vertical-stretch: 1;
+            min-height: 0px;
             VerticalLayout {
-                spacing: 8px;
+                spacing: Theme.spacing * 0.6;
                 for text[index] in root.choices: Rectangle {
-                    min-height: 52px;
-                    border-width: index == root.focus-index ? 3px : 1px;
+                    min-height: Theme.page-button-height;
+                    border-width: index == root.focus-index ? Theme.ring : 1px;
                     border-color: index == root.focus-index ? #f7d681 : #354a40;
-                    border-radius: 8px;
+                    border-radius: Theme.radius * 0.8;
                     background: index == root.focus-index ? #315447 : #223a30;
-                    HorizontalBox {
-                        padding-left: 16px;
-                        padding-right: 16px;
+                    HorizontalLayout {
+                        padding-left: Theme.spacing * 1.15;
+                        padding-right: Theme.spacing * 1.15;
+                        padding-top: Theme.spacing * 0.5;
+                        padding-bottom: Theme.spacing * 0.5;
                         Text {
                             text: text;
                             color: white;
-                            font-size: 20px;
+                            font-size: Theme.body;
                             horizontal-alignment: left;
                             vertical-alignment: center;
                             wrap: word-wrap;
@@ -63,28 +71,34 @@ export component FirstRunPage inherits Rectangle {
             }
         }
         if root.keypad: Rectangle {
-            min-height: Math.ceil(root.choices.length / root.columns) * 42px;
+            // A key is a body line and a half tall; the rows shrink to fit a short screen.
+            property <length> gap: Theme.spacing * 0.45;
+            property <int> rows: Math.ceil(root.choices.length / root.columns);
+            property <length> row-height: min(Theme.body * 1.7, (self.height - (self.rows - 1) * self.gap) / max(1, self.rows));
+            vertical-stretch: 1;
+            min-height: 0px;
             for text[index] in root.choices: Rectangle {
-                width: (parent.width - (root.columns - 1) * 6px) / root.columns;
-                height: 36px;
-                x: Math.mod(index, root.columns) * (self.width + 6px);
-                y: Math.floor(index / root.columns) * 42px;
-                border-width: 2px;
+                width: (parent.width - (root.columns - 1) * parent.gap) / root.columns;
+                height: parent.row-height;
+                x: Math.mod(index, root.columns) * (self.width + parent.gap);
+                y: Math.floor(index / root.columns) * (parent.row-height + parent.gap);
+                border-width: Theme.ring;
                 border-color: index == root.focus-index ? #f7d681 : transparent;
-                border-radius: 6px;
+                border-radius: Theme.radius * 0.6;
                 background: #29453a;
-                Text { text: text; color: white; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: text; color: white; font-size: min(Theme.body, parent.height * 0.6); horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.choose(index); } }
             }
         }
-        HorizontalBox {
-            spacing: 10px;
+        HorizontalLayout {
+            spacing: Theme.spacing;
+            alignment: start;
             if !root.busy || root.cancel-available: Rectangle {
-                min-height: 48px;
-                min-width: 140px;
-                border-radius: 6px;
+                height: Theme.page-button-height;
+                min-width: Theme.body * 7;
+                border-radius: Theme.radius * 0.6;
                 background: #29453a;
-                Text { text: root.busy ? "Cancel" : "Back"; color: white; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: root.busy ? "Cancel" : "Back"; color: white; font-size: Theme.body; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.back(); } }
             }
         }

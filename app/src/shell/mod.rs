@@ -24,6 +24,7 @@ use slint::{ComponentHandle, SharedString, Timer, TimerMode, Weak};
 mod about;
 mod first_run;
 mod fleet;
+pub mod layout;
 mod saves;
 mod settings;
 
@@ -156,6 +157,7 @@ fn navigate(
 pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     let window = MainWindow::new()?;
     window.window().set_fullscreen(config.fullscreen);
+    layout::wire(&window, &config);
     about::set_about(&window);
     let devices = Rc::new(RefCell::new(Devices::default()));
     window.set_input_device(devices.borrow().current() as i32);

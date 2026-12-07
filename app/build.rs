@@ -5,7 +5,10 @@ use std::process::Command;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     set_build_id();
-    let config = slint_build::CompilerConfiguration::new();
+    // Debug builds (the tests) keep the element names Slint's testing backend looks buttons
+    // up by (app/tests/launcher_layout.rs); a release build leaves them out.
+    let config = slint_build::CompilerConfiguration::new()
+        .with_debug_info(std::env::var("PROFILE").as_deref() == Ok("debug"));
     let config = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         // The mobile software renderer does not build Slint's runtime image decoders.
         Ok("android" | "ios") => {
