@@ -212,16 +212,20 @@ fn hub_publish(options: &HubOptions) -> Result<i32> {
 /// The prepared data `hub serve` shares: `--prepared <data>` when given, else this device's own
 /// prepared folder (`prepare::prepared_folder`, where `build` and the launcher's Prepare make
 /// it, as the launcher's Share this build does, #834) when it holds a game and the hub's role
-/// serves prepared data at all (not the Mac's).
+/// serves prepared data for this device's own target (not the Mac's, and never a Linux game
+/// from a Windows role or the other way round).
 fn serve_prepared_folder(
     given: Option<PathBuf>,
     role: acnh_core::recipe::Hub,
+    os: Os,
     dirs: &AppDirs,
 ) -> Result<Option<PathBuf>> {
-    if given.is_some() || role == acnh_core::recipe::Hub::Mac {
+    if given.is_some()
+        || role == acnh_core::recipe::Hub::Mac
+        || !acnh_core::recipe::serves(role).contains(&os)
+    {
         return Ok(given);
     }
-    let os = Os::current();
     acnh_core::prepare::adopt_old_build_folder(os, dirs)?;
     let folder = acnh_core::prepare::prepared_folder(os, dirs);
     Ok(folder.join("analysis/main.bin").is_file().then_some(folder))
@@ -246,7 +250,8 @@ pub(crate) fn hub_command(options: &HubOptions, cx: &mut Context<'_>) -> Result<
                 .out
                 .as_deref()
                 .ok_or_else(|| Error::Hub("--out is required".into()))?;
-            let prepared = serve_prepared_folder(options.prepared.clone(), role, &dirs)?;
+            let prepared =
+                serve_prepared_folder(options.prepared.clone(), role, Os::current(), &dirs)?;
             if let (None, Some(folder)) = (&options.prepared, &prepared) {
                 println!("Sharing the prepared game in {}", folder.display());
             }
@@ -385,37 +390,45 @@ mod tests {
     /// prepared folder the launcher's Share this build uses (#834).
     #[test]
     fn hub_serve_shares_the_prepared_folder_by_default() {
-        let root = tempfile::tempdir().unwrap();
-        let dirs = AppDirs {
-            config: root.path().join("config/acnh-universal"),
-            data: root.path().join("data/acnh-universal"),
-        };
-        let strix = acnh_core::recipe::Hub::StrixHalo;
-        assert_eq!(serve_prepared_folder(None, strix, &dirs).unwrap(), None);
+        use acnh_core::recipe::Hub;
+        for (os, role, other) in [
+            (Os::Linux, Hub::StrixHalo, Hub::Desktop),
+            (Os::Windows, Hub::Desktop, Hub::StrixHalo),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dirs = AppDirs {
+                config: root.path().join("config/acnh-universal"),
+                data: root.path().join("data/acnh-universal"),
+            };
+            assert_eq!(serve_prepared_folder(None, role, os, &dirs).unwrap(), None);
 
-        // What `build` made before #834, in the old folder, is moved and shared.
-        let old = dirs.data_root().join("prepared");
-        std::fs::create_dir_all(old.join("analysis")).unwrap();
-        std::fs::write(old.join("analysis/main.bin"), b"synthetic").unwrap();
-        let folder = acnh_core::prepare::prepared_folder(Os::current(), &dirs);
-        assert_eq!(
-            serve_prepared_folder(None, strix, &dirs).unwrap(),
-            Some(folder.clone())
-        );
-        assert_eq!(
-            serve_prepared_folder(None, acnh_core::recipe::Hub::Desktop, &dirs).unwrap(),
-            Some(folder)
-        );
-        // `--prepared` still wins; the Mac hub serves none.
-        let given = root.path().join("given");
-        assert_eq!(
-            serve_prepared_folder(Some(given.clone()), strix, &dirs).unwrap(),
-            Some(given)
-        );
-        assert_eq!(
-            serve_prepared_folder(None, acnh_core::recipe::Hub::Mac, &dirs).unwrap(),
-            None
-        );
+            // What `build` made before #834, in the old folder, is moved and shared.
+            let old = dirs.data_root().join("prepared");
+            std::fs::create_dir_all(old.join("analysis")).unwrap();
+            std::fs::write(old.join("analysis/main.bin"), b"synthetic").unwrap();
+            let folder = acnh_core::prepare::prepared_folder(os, &dirs);
+            assert_eq!(
+                serve_prepared_folder(None, role, os, &dirs).unwrap(),
+                Some(folder.clone()),
+                "{os:?}"
+            );
+            // A role that does not serve this device's own target shares none of it.
+            assert_eq!(
+                serve_prepared_folder(None, other, os, &dirs).unwrap(),
+                None,
+                "{os:?}"
+            );
+            // `--prepared` still wins; the Mac hub serves none.
+            let given = root.path().join("given");
+            assert_eq!(
+                serve_prepared_folder(Some(given.clone()), role, os, &dirs).unwrap(),
+                Some(given)
+            );
+            assert_eq!(
+                serve_prepared_folder(None, Hub::Mac, Os::Mac, &dirs).unwrap(),
+                None
+            );
+        }
     }
 
     #[test]
