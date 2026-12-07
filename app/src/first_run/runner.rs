@@ -2,13 +2,13 @@ use super::cloud_install::cloud_download_and_sync;
 use super::device;
 use super::folder_picker::{drive_roots, pick_folder_native};
 use super::steam::add_steam;
-use crate::vm::first_run::{Event, Request};
+use crate::vm::first_run::{Event, PairFailed, Request};
 use crate::vm::settings::{SettingsVm, PROFILE_KEY};
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::{gamefolder, hub, prepare, profile};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 
 fn save_launcher_values(dirs: &AppDirs, values: &[(&str, &str)]) -> acnh_core::Result<()> {
     let path = dirs.config.join("launcher.ini");
@@ -85,6 +85,64 @@ fn pull_game(
         }
     }
 }
+/// The words for a pairing attempt that ended without a pairing.
+fn pair_failed(error: acnh_core::Error, home: &Path) -> PairFailed {
+    match hub::pair_failure(&error) {
+        hub::PairFailure::Mismatch | hub::PairFailure::Cancelled => PairFailed::Mismatch,
+        hub::PairFailure::Expired => PairFailed::Expired,
+        hub::PairFailure::Busy => {
+            PairFailed::Other("The hub is pairing another device. Try again in a moment.".into())
+        }
+        hub::PairFailure::Closed => PairFailed::Other(
+            "Pairing is not on at the hub. Turn the hub on in its Fleet page, then Retry.".into(),
+        ),
+        hub::PairFailure::Update => PairFailed::Other(
+            "Update this device to pair: the hub and this device run different versions.".into(),
+        ),
+        hub::PairFailure::Other => PairFailed::Other(format!(
+            "Pairing did not finish: {}",
+            prepare::redact(&error.to_string(), home)
+        )),
+    }
+}
+
+/// One pairing attempt with the hub at `addr` (numeric comparison, #822): the digits go to the
+/// page through `show` (as `Event::PairDigits`), the person's answer comes back on `answers`, and only after the
+/// hub's own Accept are the hub and its address saved. `cancelled` (Back) stops the wait.
+pub(super) fn pair(
+    addr: std::net::SocketAddr,
+    name: &str,
+    dirs: &AppDirs,
+    show: &dyn Fn(Event),
+    answers: Receiver<bool>,
+    cancelled: &AtomicU8,
+    home: &Path,
+) -> Event {
+    let result = (|| {
+        let id = device(dirs).map_err(|e| pair_failed(e, home))?;
+        let pairing = hub::DevicePairing::connect(addr, dirs, &id, name, Os::current())
+            .map_err(|e| pair_failed(e, home))?;
+        show(Event::PairDigits(pairing.digits().to_owned()));
+        let accept = match answers.recv_timeout(hub::PAIR_WAIT) {
+            Ok(accept) => accept,
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = pairing.finish(false, &|| true);
+                return Err(PairFailed::Expired);
+            }
+            Err(RecvTimeoutError::Disconnected) => false,
+        };
+        pairing
+            .finish(accept, &|| cancelled.load(Ordering::SeqCst) != 0)
+            .map_err(|e| pair_failed(e, home))?;
+        save_launcher_values(
+            dirs,
+            &[("hub_name", name), ("hub_address", &addr.to_string())],
+        )
+        .map_err(|_| PairFailed::Other("Could not save the paired hub address".into()))
+    })();
+    Event::Paired(result)
+}
+
 pub(super) fn run(
     request: Request,
     dirs: &AppDirs,
@@ -131,18 +189,6 @@ pub(super) fn run(
             hub::TcpTransport::connect(addr)
                 .map(|_| ())
                 .map_err(|_| "Hub could not be reached".into()),
-        ),
-        Request::Pair(addr, name, code) => Event::Paired(
-            device(dirs)
-                .and_then(|id| hub::pair_hub(addr, dirs, &id, &name, &code, Os::current()))
-                .map_err(|_| "Codes did not match".to_owned())
-                .and_then(|_| {
-                    save_launcher_values(
-                        dirs,
-                        &[("hub_name", &name), ("hub_address", &addr.to_string())],
-                    )
-                    .map_err(|_| "Could not save the paired hub address".into())
-                }),
         ),
         Request::Pull(addr, name) => pull_event(
             (|| {
@@ -246,6 +292,9 @@ pub(super) fn run(
         ),
         Request::SystemPickFolder(start) => Event::SystemPicked(pick_folder_native(&start)),
         Request::CopyLog(_) => unreachable!("clipboard stays on the window thread"),
+        Request::Pair(..) | Request::PairAnswer(_) => {
+            unreachable!("pairing runs in `pair`, with the person's answer")
+        }
     }
 }
 
@@ -333,9 +382,10 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let first = FirstRun::new(client_vars.clone());
+        let pairing = std::sync::Mutex::new(hub::PairingSession::new());
         let event = std::thread::scope(|s| {
+            s.spawn(|| owner_accepts(&pairing));
             let worker = s.spawn(|| {
-                let pairing = std::sync::Mutex::new(hub::PairingSession::new("123456").unwrap());
                 // Pairing, the bundle, its report and the prepared game.
                 for _ in 0..4 {
                     let (stream, _) = listener.accept().unwrap();
@@ -351,7 +401,7 @@ mod tests {
                 }
             });
             let id = device(&client_dirs).unwrap();
-            hub::pair_hub(addr, &client_dirs, &id, "hub", "123456", os).unwrap();
+            hub::pair_hub(addr, &client_dirs, &id, "hub", os, &mut |_| true).unwrap();
             let (sender, _receiver) = mpsc::channel();
             let event = run(
                 Request::Pull(addr, "hub".into()),
@@ -365,6 +415,102 @@ mod tests {
             event
         });
         (event, first, root)
+    }
+
+    /// The hub's owner presses Codes match for the first device that waits (within ten
+    /// seconds; an attempt the device ended first may never be seen waiting).
+    fn owner_accepts(pairing: &std::sync::Mutex<hub::PairingSession>) -> Option<String> {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(10) {
+            let waiting = pairing.lock().unwrap().waiting();
+            if let Some(waiting) = waiting {
+                pairing.lock().unwrap().answer(waiting.id, true);
+                return Some(waiting.digits);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        None
+    }
+
+    /// `pair` against a hub on loopback whose owner presses Codes match, with the device's
+    /// answer `accept`: the event and the device's folders. The page and the hub showed the
+    /// same digits.
+    fn paired_event(accept: bool) -> (Event, AppDirs, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = |name: &str| {
+            AppDirs::new(&Vars {
+                home: root.path().join(format!("{name}-home")),
+                data: root.path().join(format!("{name}-data")),
+                config: root.path().join(format!("{name}-config")),
+            })
+        };
+        let (hub_dirs, client_dirs) = (dirs("hub"), dirs("client"));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pairing = std::sync::Mutex::new(hub::PairingSession::new());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (answer, answers) = std::sync::mpsc::channel();
+        let builds = root.path().join("builds");
+        let event = std::thread::scope(|s| {
+            let owner = s.spawn(|| owner_accepts(&pairing));
+            s.spawn(|| {
+                let (stream, _) = listener.accept().unwrap();
+                let mut transport = hub::TcpTransport::from_stream(stream).unwrap();
+                let _ = hub::serve_request(
+                    &mut transport,
+                    &hub_dirs,
+                    &builds,
+                    None,
+                    &[],
+                    Some(&pairing),
+                );
+            });
+            // The page shows the digits, and the person answers.
+            let page = s.spawn(move || {
+                let (_, event) = receiver.recv().unwrap();
+                let Event::PairDigits(digits) = event else {
+                    panic!("{event:?}");
+                };
+                answer.send(accept).unwrap();
+                digits
+            });
+            let event = pair(
+                addr,
+                "hub",
+                &client_dirs,
+                &|event| sender.send((0, event)).unwrap(),
+                answers,
+                &AtomicU8::new(0),
+                Path::new("/fake"),
+            );
+            let shown = page.join().unwrap();
+            assert_eq!(shown.len(), 6);
+            if let Some(on_hub) = owner.join().unwrap() {
+                assert_eq!(on_hub, shown, "the two screens differ");
+            }
+            event
+        });
+        (event, client_dirs, root)
+    }
+
+    #[test]
+    fn codes_match_pairs_and_saves_the_hub_only_after_the_hubs_answer() {
+        let (event, dirs, _root) = paired_event(true);
+        assert!(matches!(event, Event::Paired(Ok(()))), "{event:?}");
+        assert_eq!(hub::read_peers(&dirs).unwrap()[0].device, "hub");
+        let text = std::fs::read_to_string(dirs.config.join("launcher.ini")).unwrap();
+        assert!(text.contains("hub_name"), "{text}");
+    }
+
+    #[test]
+    fn back_on_the_digits_pairs_nothing_and_saves_nothing() {
+        let (event, dirs, _root) = paired_event(false);
+        assert!(
+            matches!(event, Event::Paired(Err(PairFailed::Mismatch))),
+            "{event:?}"
+        );
+        assert!(hub::read_peers(&dirs).unwrap().is_empty());
+        assert!(!dirs.config.join("launcher.ini").exists());
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]

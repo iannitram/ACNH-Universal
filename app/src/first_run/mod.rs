@@ -9,7 +9,7 @@ use crate::vm::first_run::{Event, FirstRunVm, Request, Step};
 use crate::vm::Nav;
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::profile;
-use runner::run;
+use runner::{pair, run};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{
     atomic::{AtomicU8, Ordering},
@@ -28,6 +28,8 @@ pub struct FirstRun {
     active: Option<Request>,
     cancelled: Arc<AtomicU8>,
     cancelling_build: bool,
+    /// The running pairing attempt's ear for the person's answer to its digits.
+    pair_answer: Option<Sender<bool>>,
     relay: RelayRunner,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     clipboard: Option<arboard::Clipboard>,
@@ -95,6 +97,7 @@ impl FirstRun {
             active: None,
             cancelled: Arc::new(AtomicU8::new(0)),
             cancelling_build: false,
+            pair_answer: None,
             relay: RelayRunner::new(setup),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             clipboard: None,
@@ -134,6 +137,8 @@ impl FirstRun {
                     | Request::Connect(_)
                     | Request::Discover
                     | Request::CloudDownloadAndSync
+                    | Request::Pair(..)
+                    | Request::PairAnswer(true)
             )
         ) && self.cancelled.load(Ordering::SeqCst) == 0
     }
@@ -161,6 +166,15 @@ impl FirstRun {
                     self.active = None;
                     self.vm.busy = false;
                     self.vm.handle(Nav::Back);
+                }
+                Some(Request::Pair(..) | Request::PairAnswer(_)) => {
+                    // Connecting, or waiting for the hub after Codes match: the attempt stops
+                    // and keeps nothing, and its late result is ignored.
+                    self.cancelled.store(1, Ordering::SeqCst);
+                    self.generation += 1;
+                    self.active = None;
+                    self.vm.cancel_pair();
+                    self.dispatch();
                 }
                 _ => {}
             }
@@ -193,7 +207,10 @@ impl FirstRun {
             if generation != self.generation {
                 continue;
             }
-            let final_event = !matches!(event, Event::Stage(_) | Event::Progress(_));
+            let final_event = !matches!(
+                event,
+                Event::Stage(_) | Event::Progress(_) | Event::PairDigits(_)
+            );
             if self.cancelling_build {
                 if final_event {
                     let cloud = matches!(self.active, Some(Request::CloudDownloadAndSync));
@@ -273,6 +290,20 @@ impl FirstRun {
             };
             return;
         }
+        if let Request::PairAnswer(accept) = request {
+            // The running attempt hears the answer; Back also drops its late result.
+            if let Some(answer) = self.pair_answer.take() {
+                let _ = answer.send(accept);
+            }
+            if accept {
+                self.active = Some(Request::PairAnswer(true));
+            } else {
+                self.cancelled.store(1, Ordering::SeqCst);
+                self.generation += 1;
+                self.active = None;
+            }
+            return;
+        }
         self.generation += 1;
         let generation = self.generation;
         self.active = Some(request.clone());
@@ -281,6 +312,18 @@ impl FirstRun {
         let dirs = self.dirs.clone();
         let vars = self.vars.clone();
         let sender = self.sender.clone();
+        if let Request::Pair(addr, name) = request {
+            let (answer, answers) = mpsc::channel();
+            self.pair_answer = Some(answer);
+            thread::spawn(move || {
+                let show = |event| {
+                    let _ = sender.send((generation, event));
+                };
+                let event = pair(addr, &name, &dirs, &show, answers, &cancelled, &vars.home);
+                let _ = sender.send((generation, event));
+            });
+            return;
+        }
         thread::spawn(move || {
             let event = run(request, &dirs, &vars, &sender, generation, &cancelled);
             let _ = sender.send((generation, event));
@@ -341,6 +384,7 @@ pub(crate) fn device(dirs: &AppDirs) -> acnh_core::Result<String> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::sync::mpsc;
 
     #[test]
     fn needed_reads_the_prepared_and_contained_game() {
@@ -383,6 +427,68 @@ mod tests {
         assert_ne!(first.vm.step, Step::Pair);
         assert!(first.vm.endpoint.is_none());
     }
+    #[test]
+    fn codes_match_reaches_the_attempt_and_back_after_it_cancels_and_ignores_the_result() {
+        let mut first = fake();
+        first.vm.step = Step::FindHub;
+        first.vm.hubs = vec![acnh_core::hub::Found {
+            hub: "desktop".into(),
+            addr: "192.168.1.20".parse().unwrap(),
+            port: 47865,
+            targets: vec![Os::current()],
+        }];
+        first.vm.activate(0);
+        // What dispatch does for the attempt, without a network.
+        let request = first.vm.take_request().unwrap();
+        assert!(matches!(request, Request::Pair(..)));
+        let (answer, answers) = mpsc::channel();
+        first.pair_answer = Some(answer);
+        first.active = Some(request);
+        first
+            .sender
+            .send((0, Event::PairDigits("123456".into())))
+            .unwrap();
+        first.pump();
+        assert!(first.active.is_some(), "the digits do not end the attempt");
+        assert_eq!(first.page().options, ["Codes match", "Back"]);
+        first.click(0);
+        assert_eq!(answers.try_recv(), Ok(true));
+        assert!(first.vm.busy);
+        assert!(first.can_cancel());
+        first.nav(Nav::Back);
+        assert_eq!(first.cancelled.load(Ordering::SeqCst), 1);
+        assert_eq!(first.vm.step, Step::FindHub);
+        assert!(!first.vm.busy);
+        first.sender.send((0, Event::Paired(Ok(())))).unwrap();
+        first.pump();
+        assert_eq!(first.vm.step, Step::FindHub);
+    }
+
+    #[test]
+    fn back_on_the_digits_answers_no() {
+        let mut first = fake();
+        first.vm.step = Step::FindHub;
+        first.vm.hubs = vec![acnh_core::hub::Found {
+            hub: "desktop".into(),
+            addr: "192.168.1.20".parse().unwrap(),
+            port: 47865,
+            targets: vec![Os::current()],
+        }];
+        first.vm.activate(0);
+        let request = first.vm.take_request().unwrap();
+        let (answer, answers) = mpsc::channel();
+        first.pair_answer = Some(answer);
+        first.active = Some(request);
+        first
+            .sender
+            .send((0, Event::PairDigits("123456".into())))
+            .unwrap();
+        first.pump();
+        first.nav(Nav::Back);
+        assert_eq!(answers.try_recv(), Ok(false));
+        assert_eq!(first.vm.step, Step::FindHub);
+    }
+
     #[test]
     fn build_cancel_waits_for_safe_boundary_and_ignores_result() {
         let mut first = fake();

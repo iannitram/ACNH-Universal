@@ -66,9 +66,14 @@ pub(super) fn navigate(
     hub: &mut HubController,
     nav: Nav,
 ) {
-    // On a machine that can be a hub, Accept turns the hub on or off; Back closes the page.
+    // On a machine that can be a hub, Accept is Codes match while a device waits to pair, else
+    // it turns the hub on or off. Back is Not mine while one waits, else it closes the page.
     if nav == Nav::Accept && hub.available() {
-        hub.toggle();
+        hub.accept();
+        show_hub(window, hub);
+        return;
+    }
+    if nav == Nav::Back && hub.answer(false) {
         show_hub(window, hub);
         return;
     }
@@ -86,17 +91,28 @@ pub(super) fn navigate(
     }
 }
 
-/// The Fleet page's hub row: on or off, the generated pairing code, who is paired.
+/// The Fleet page's hub row: on or off, a device waiting to pair with its digits, who is paired.
 pub(super) fn show_hub(window: &MainWindow, hub: &HubController) {
     let view = hub.view();
     window.set_hub_available(view.available);
     window.set_hub_line(view.line.into());
-    window.set_hub_code(view.code.into());
+    window.set_hub_pairing(view.pairing.into());
     window.set_hub_button(view.button.into());
 }
 
-/// The hub button's click.
+/// The hub row's clicks: the on/off button, and Codes match and Not mine while a device waits.
 pub(super) fn wire_hub(window: &MainWindow, hub: &Rc<RefCell<HubController>>) {
+    window.on_hub_answer({
+        let hub = Rc::clone(hub);
+        let weak = window.as_weak();
+        move |accept| {
+            let hub = hub.borrow();
+            hub.answer(accept);
+            if let Some(window) = weak.upgrade() {
+                show_hub(&window, &hub);
+            }
+        }
+    });
     window.on_hub_toggle({
         let hub = Rc::clone(hub);
         let weak = window.as_weak();

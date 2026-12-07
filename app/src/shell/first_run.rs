@@ -56,21 +56,9 @@ pub(super) fn draw_page(window: &MainWindow, page: PageView) {
     window.set_first_run_progress(page.progress);
 }
 
-/// A key the open first run's keypad or address field takes (digits and Backspace on the
-/// pairing keypad; hex digits, `.`, `:` and Backspace in the address): true when it was one.
+/// A key the open first run's address field takes (hex digits, `.`, `:` and Backspace): true
+/// when it was one. Pairing has no keypad: both screens show the same digits (#822).
 pub(super) fn key(window: &Weak<MainWindow>, first: &mut FirstRun, text: &str) -> bool {
-    if first.vm.step == Step::Pair && !first.vm.busy {
-        if text.starts_with(char::from(slint::platform::Key::Backspace)) {
-            first.vm.activate(10);
-            render_first_run(window, first);
-            return true;
-        }
-        if let Some(digit) = text.chars().next().and_then(|c| c.to_digit(10)) {
-            first.vm.activate(digit as usize);
-            render_first_run(window, first);
-            return true;
-        }
-    }
     if first.vm.step == Step::EnterAddress && !first.vm.busy {
         if text.starts_with(char::from(slint::platform::Key::Backspace)) {
             first.vm.delete_address();

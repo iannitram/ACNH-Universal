@@ -110,7 +110,7 @@ third-party code has that licence. Time savings exclude owner-device sessions.
 | Peer | Pinned source and lines | Licence / file-header check | Helps | Decision | Why / estimated saving |
 |---|---|---|---|---|---|
 | iannitram/totk-universal | [crates/core/src/hub.rs:27–285](https://github.com/iannitram/totk-universal/blob/80148e16e60b5ca5d34ca87d3ef3360567490352/crates/core/src/hub.rs#L27-L285) | MIT; no overriding file header | #62 | Imported (1/3) | mDNS browse/filter/dedup, TCP boundary checks and in-memory streams; only the address predicate existed here. About 1–2 days saved. Production announcement still needs wiring; the fake announcement test is Linux-only. |
-| iannitram/totk-universal | [crates/core/src/hub.rs:287–544](https://github.com/iannitram/totk-universal/blob/80148e16e60b5ca5d34ca87d3ef3360567490352/crates/core/src/hub.rs#L287-L544) | MIT; no overriding file header | #63 | Imported (2/3) | Six-digit symmetric SPAKE2, directional key confirmation, expiry/attempt limits, peer persistence and redacted Debug. About 2–3 days saved; Unix private-file handling moved to platform. |
+| iannitram/totk-universal | [crates/core/src/hub.rs:287–544](https://github.com/iannitram/totk-universal/blob/80148e16e60b5ca5d34ca87d3ef3360567490352/crates/core/src/hub.rs#L287-L544) | MIT; no overriding file header | #63 | Imported (2/3), exchange since replaced | Six-digit symmetric SPAKE2, directional key confirmation, expiry/attempt limits, peer persistence and redacted Debug. About 2–3 days saved; Unix private-file handling moved to platform. #822 replaced the exchange with our own numeric comparison (`hub/pair.rs`); the limits, peer persistence and redacted Debug remain. |
 | iannitram/totk-universal | [crates/core/src/hub.rs:546–1136](https://github.com/iannitram/totk-universal/blob/80148e16e60b5ca5d34ca87d3ef3360567490352/crates/core/src/hub.rs#L546-L1136) | MIT; no overriding file header | #64; foundation for #68, #80 | Imported (3/3) | Paired challenge/response; 64 KiB ChaCha20-Poly1305 chunks; authenticated resume receipts, SHA-256 verification and path guards. About 3–5 days saved. Ordinary build bundles only; neither game-data transfer nor CLI integration is supplied. |
 | iannitram/totk-universal | [crates/core/src/vdf.rs:31–62](https://github.com/iannitram/totk-universal/blob/80148e16e60b5ca5d34ca87d3ef3360567490352/crates/core/src/vdf.rs#L31-L62) | MIT; no overriding file header | #112 | Link-only | Same unchecked NUL byte serialization as ours; no ready fix. Keep the API choice coordinated with the twins named by #112. No implementation time saved. |
 | iannitram/totk-universal | [crates/core/src/fleet.rs:1–130](https://github.com/iannitram/totk-universal/blob/80148e16e60b5ca5d34ca87d3ef3360567490352/crates/core/src/fleet.rs#L1-L130) | MIT; no overriding file header | #66 | Link-only | Record codec and drift warnings already exist here; sibling hub has no fleet-record exchange. No missing wire implementation to import. |
@@ -217,7 +217,8 @@ permission test covers replacement/removal too. Optional pure-Rust dependencies
 are behind `hub`. SPDX/source-pin headers and the full MIT notice are in
 the touched source/tests and `NOTICE`.
 
-Resolved optional dependencies are `mdns-sd 0.21.7`, `spake2 0.4.0`,
+Resolved optional dependencies are `mdns-sd 0.21.7`, `spake2 0.4.0` (replaced
+by `curve25519-dalek 4.1.3` and `hkdf 0.12.4` in #822),
 `hmac 0.12.1`, `serde 1.0.229`, `serde_json 1.0.154` and
 `chacha20poly1305 0.11.0`. Each packaged Cargo manifest declares
 `MIT OR Apache-2.0` (or the reversed expression); exact versions and registry

@@ -179,7 +179,7 @@ Up to 2026-11-26 the stages above list the issue and PR of each piece; this tabl
 | Norviah/animal-crossing | MIT | Continue screen metadata after 1.0 | data, with credit |
 | K11MCH1/libadrenotools | BSD-2-Clause | Android (Turnip) | through upstream's `tools/build_turnip.sh` |
 | slint-ui/slint | royalty-free (attribution) | `app/` | dependency; About carries the notice |
-| gilrs, mdns-sd, spake2, chacha20poly1305, sha2, cbindgen, cmake | MIT or Apache-2.0 | `app/`, `hub`, `bundle`, `runtime` | dependencies |
+| gilrs, mdns-sd, curve25519-dalek, hkdf, chacha20poly1305, sha2, cbindgen, cmake | MIT or Apache-2.0 | `app/`, `hub`, `bundle`, `runtime` | dependencies |
 
 ## Save Relay integration
 

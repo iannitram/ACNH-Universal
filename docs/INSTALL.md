@@ -76,11 +76,15 @@ Prepare from a copy of the game folder.
    A satellite starts the command line's hub instead: `acnh-universal hub serve --address <ip:port> --name
    strix-halo --hub strix-halo --out ~/.local/share/acnh-universal/builds --pair --prepared <folder>`, where
    `<folder>/linux/` holds the prepared game (`analysis/`, `romfs.pak`, `spirv.pak`, `fonts/`, `aoc/`). Today the
-   copy must have its links resolved: a prepared folder with links in it is refused (#666). The hub prints the
-   six-digit pairing code; a code lasts 5 minutes and allows 3 wrong tries.
+   copy must have its links resolved: a prepared folder with links in it is refused (#666). When a device asks to
+   pair, the hub prints `<device> wants to pair: <six digits>` and asks `y/n`: answer `y` only when the device shows
+   the same digits. Pairing stays open 5 minutes and allows 3 refused tries; each try waits 2 minutes for both
+   answers.
 3. On the handheld, in Desktop Mode, open `acnh-app`. *Welcome*: **Pull from a hub on this network**. The hubs found
    on the home network are listed; pick the tablet, or **Enter address** for one on the tailnet (its address and
-   port). Type the six-digit code shown on the hub and choose **Pair**. "Getting the player and the game from the hub"
+   port). The handheld shows "Check that the hub shows <six digits>": when the hub shows the same digits, choose
+   **Codes match** on the handheld and answer `y` on the hub (or **Codes match** on a launcher hub's Fleet page);
+   otherwise **Back**. Nothing is typed. "Getting the player and the game from the hub"
    follows; it resumes where it stopped if cut. The game lands in `~/.local/share/acnh-universal/install/game/`.
 4. *Save sync* and *Device* as on the tablet (profile **AMD handheld**: full screen, 1280x800, 30 FPS); **Add to
    Steam** from Desktop Mode with Steam closed.
@@ -139,8 +143,8 @@ both in your Dropbox. The tablet or phone downloads the game into the app.
      download (about 12 GB) runs in the background with a notification, waits for Wi-Fi, and picks up where it
      stopped. Signing in for the download also turns save sync on. **Play the downloaded game** appears when it is
      done.
-   - **Pull the game from a paired hub**: finds a hub on the home network (or **Enter address manually...**), asks for
-     its six-digit code, and pulls the game into the app. The hub must serve the Android game (`acnh-universal hub
+   - **Pull the game from a paired hub**: finds a hub on the home network (or **Enter address manually...**), shows
+     six digits to compare with the hub's (**Codes match** here and on the hub), and pulls the game into the app. The hub must serve the Android game (`acnh-universal hub
      serve ... --prepared <folder>`, with `libacnh_game.so`, `romfs.pak` and `spirv.pak` at the top of `<folder>`, as
      in the Dropbox folder); this has not been tried on these two devices.
    - **Choose the game folder**: a prepared game copied to the device by USB or a memory card. The app asks once for

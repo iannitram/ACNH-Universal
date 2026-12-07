@@ -27,14 +27,39 @@ pub enum Step {
     Done,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+/// Where a pairing attempt is (`FirstRunStep::Pair` in the brief): the six digits wait for
+/// Codes match, both sides accepted, or the attempt ended without a pairing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairStatus {
+    Waiting,
+    Matched,
+    Mismatch,
+    Expired,
+}
+
+/// Why a pairing attempt ended without a pairing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairFailed {
+    /// The codes differed, or Not mine was pressed on the hub.
+    Mismatch,
+    /// Both Accepts did not come within two minutes.
+    Expired,
+    /// Anything else, in words for the page (busy hub, older version, unreachable).
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Folders(PathBuf),
     SystemPickFolder(PathBuf),
     Check(PathBuf),
     Discover,
     Connect(SocketAddr),
-    Pair(SocketAddr, String, String),
+    /// Start pairing with the hub at the address, named as given: the digits come back as
+    /// `Event::PairDigits`, and the answer goes as `PairAnswer`.
+    Pair(SocketAddr, String),
+    /// The person's answer to the digits: Codes match (`true`) or Back (`false`).
+    PairAnswer(bool),
     Build(PathBuf),
     Pull(SocketAddr, String),
     CloudDownloadAndSync,
@@ -52,7 +77,9 @@ pub enum Event {
     Checked(Result<String, String>),
     Hubs(Result<Vec<Found>, String>),
     Connected(Result<(), String>),
-    Paired(Result<(), String>),
+    /// The six digits both screens show; the attempt waits for Codes match.
+    PairDigits(String),
+    Paired(Result<(), PairFailed>),
     Stage(Stage),
     Finished(Result<(), String>),
     /// A pull from a hub ended: `Ok(None)` brought the player and the prepared game,
@@ -83,7 +110,13 @@ pub struct FirstRunVm {
     pub editing_port: bool,
     pub host_caret: usize,
     pub port_caret: usize,
+    /// The six digits of the pairing attempt, empty until the hub answered.
     pub code: String,
+    pub pair_status: PairStatus,
+    /// Codes match was pressed here; the hub's answer is awaited.
+    pub pair_accepted: bool,
+    /// A pairing attempt waits for this device's answer (Back must tell it).
+    pair_live: bool,
     pub stage: Option<Stage>,
     version: String,
     pub busy: bool,
@@ -132,6 +165,9 @@ impl FirstRunVm {
             host_caret: 0,
             port_caret: 5,
             code: String::new(),
+            pair_status: PairStatus::Waiting,
+            pair_accepted: false,
+            pair_live: false,
             stage: None,
             version: String::new(),
             busy: false,
@@ -164,7 +200,7 @@ impl FirstRunVm {
         if matches!(request, Request::Build(_)) {
             self.stage = None;
         }
-        if !matches!(request, Request::Pair(..)) {
+        if !matches!(request, Request::Pair(..) | Request::PairAnswer(_)) {
             self.retry = Some(request.clone());
         }
         self.request = Some(request);
@@ -210,7 +246,21 @@ impl FirstRunVm {
                 Self::with_caret(&self.host, self.host_caret, !self.editing_port),
                 Self::with_caret(&self.port, self.port_caret, self.editing_port)
             ),
-            Step::Pair => format!("Enter the six-digit code used on the hub: {}", self.code),
+            Step::Pair => match self.pair_status {
+                PairStatus::Waiting if self.code.is_empty() => {
+                    format!("Connecting to {}…", self.hub_name)
+                }
+                PairStatus::Waiting if self.pair_accepted => format!(
+                    "Check that the hub shows {}\nWaiting for the hub to confirm…",
+                    self.code
+                ),
+                PairStatus::Waiting => format!("Check that the hub shows {}", self.code),
+                PairStatus::Matched => format!("Paired with {}", self.hub_name),
+                PairStatus::Mismatch => {
+                    "The codes did not match, or pairing was turned down".into()
+                }
+                PairStatus::Expired => "Pairing timed out".into(),
+            },
             Step::GetBuild if self.cloud_downloading && self.progress >= 0 => {
                 format!("Downloading the game: {}%", self.progress)
             }
@@ -309,11 +359,15 @@ impl FirstRunVm {
                     "Cancel".into(),
                 ])
                 .collect(),
-            Step::Pair => "0123456789"
-                .chars()
-                .map(|c| c.to_string())
-                .chain(["Delete".into(), "Pair".into(), "Back".into()])
-                .collect(),
+            Step::Pair => match self.pair_status {
+                PairStatus::Waiting if !self.code.is_empty() => {
+                    vec!["Codes match".into(), "Back".into()]
+                }
+                PairStatus::Mismatch | PairStatus::Expired => {
+                    vec!["Retry".into(), "Back".into()]
+                }
+                _ => vec!["Back".into()],
+            },
             Step::GetBuild => vec![],
             Step::BuildFailed(_) if self.retry == Some(Request::CloudDownloadAndSync) => vec![
                 "Retry".into(),
@@ -420,8 +474,8 @@ impl FirstRunVm {
                 self.endpoint = Some(SocketAddr::new(hub.addr, hub.port));
                 self.hub_name = hub.hub.clone();
                 self.pair_from_address = false;
-                self.code.clear();
                 self.go(Step::Pair);
+                self.start_pair();
             }
             Step::FindHub if index == self.hubs.len() => self.request(Request::Discover),
             Step::FindHub | Step::NoHubFound
@@ -462,20 +516,15 @@ impl FirstRunVm {
             Step::EnterAddress if index == 21 => self.editing_port = !self.editing_port,
             Step::EnterAddress if index == 22 => self.connect_address(),
             Step::EnterAddress => self.go(self.address_return.clone()),
-            Step::Pair if index < 10 => {
-                if self.code.len() < 6 {
-                    self.code.push(char::from(b'0' + index as u8));
+            Step::Pair if index + 1 == self.options().len() => self.back(),
+            Step::Pair => match self.pair_status {
+                PairStatus::Waiting if !self.code.is_empty() => {
+                    self.pair_accepted = true;
+                    self.request(Request::PairAnswer(true));
                 }
-            }
-            Step::Pair if index == 10 => {
-                self.code.pop();
-            }
-            Step::Pair if index == 11 && self.code.len() == 6 => self.request(Request::Pair(
-                self.endpoint.unwrap(),
-                self.hub_name.clone(),
-                self.code.clone(),
-            )),
-            Step::Pair if index == 12 => self.back(),
+                PairStatus::Mismatch | PairStatus::Expired => self.start_pair(),
+                _ => {}
+            },
             Step::BuildFailed(_) if index == 0 => {
                 if let Some(request) = self.retry.clone() {
                     self.request(request);
@@ -504,6 +553,24 @@ impl FirstRunVm {
             Step::SteamFailed(_) => self.finish_setup(index == 0),
             _ => {}
         }
+    }
+
+    /// Starts a pairing attempt with the chosen hub: the digits come back from it.
+    fn start_pair(&mut self) {
+        self.code.clear();
+        self.pair_status = PairStatus::Waiting;
+        self.pair_accepted = false;
+        self.pair_live = true;
+        self.message.clear();
+        if let Some(endpoint) = self.endpoint {
+            self.request(Request::Pair(endpoint, self.hub_name.clone()));
+        }
+    }
+
+    /// Back while pairing: the attempt is told (it writes nothing), and the page goes back.
+    pub fn cancel_pair(&mut self) {
+        self.busy = false;
+        self.back();
     }
 
     /// The cloud download was cancelled: back to the first choice. The partial files stay, so
@@ -586,9 +653,7 @@ impl FirstRunVm {
         if self.step == Step::Relay {
             return self.relay.keyboard_open();
         }
-        !self.busy
-            && (self.step == Step::Pair
-                || (self.step == Step::EnterAddress && !self.address_unreachable))
+        !self.busy && self.step == Step::EnterAddress && !self.address_unreachable
     }
 
     fn connect_address(&mut self) {
@@ -649,6 +714,12 @@ impl FirstRunVm {
     }
     fn back(&mut self) {
         self.message.clear();
+        if self.step == Step::Pair && self.pair_live {
+            // The attempt waits for an answer: Back is one (it records nothing).
+            self.pair_live = false;
+            self.pair_accepted = false;
+            self.request = Some(Request::PairAnswer(false));
+        }
         match self.step {
             Step::FindGame => self.go(Step::Welcome),
             Step::PickFolder => self.go(Step::FindGame),
@@ -726,23 +797,45 @@ impl FirstRunVm {
                 self.hub_name = "hub".into();
                 self.pair_from_address = true;
                 self.message.clear();
-                self.code.clear();
                 self.go(Step::Pair);
+                self.start_pair();
             }
             Event::Connected(Err(reason)) => {
                 self.address_unreachable = true;
                 self.message = reason;
                 self.go(Step::EnterAddress);
             }
+            Event::PairDigits(digits) => {
+                self.code = digits;
+                self.pair_status = PairStatus::Waiting;
+                self.pair_accepted = false;
+                self.focus = 0;
+            }
             Event::Paired(Ok(())) => {
+                self.pair_status = PairStatus::Matched;
+                self.pair_live = false;
                 self.pulling = true;
                 self.message.clear();
                 self.go(Step::GetBuild);
                 self.request(Request::Pull(self.endpoint.unwrap(), self.hub_name.clone()));
             }
-            Event::Paired(Err(_)) => {
-                self.message = "Codes did not match. Try again.".into();
-                self.code.clear();
+            Event::Paired(Err(failed)) => {
+                self.pair_live = false;
+                self.pair_accepted = false;
+                let (status, message) = match failed {
+                    PairFailed::Mismatch => (
+                        PairStatus::Mismatch,
+                        "Nothing was saved. Retry to show new digits on both screens.".to_owned(),
+                    ),
+                    PairFailed::Expired => (
+                        PairStatus::Expired,
+                        "Both screens need Codes match within two minutes. Retry to show new digits."
+                            .to_owned(),
+                    ),
+                    PairFailed::Other(reason) => (PairStatus::Mismatch, reason),
+                };
+                self.pair_status = status;
+                self.message = message;
                 self.go(Step::Pair);
             }
             Event::Stage(stage) => {
@@ -973,19 +1066,19 @@ mod tests {
             targets: vec![Os::Linux],
         }])));
         vm.activate(0);
-        for digit in [1, 2, 3, 4, 5, 6] {
-            vm.activate(digit);
-        }
-        vm.activate(11);
         assert!(matches!(vm.take_request(), Some(Request::Pair(..))));
-        vm.event(Event::Paired(Err("mismatch".into())));
-        assert!(vm.message.contains("Codes did not match"));
-        for digit in [1, 2, 3, 4, 5, 6] {
-            vm.activate(digit);
-        }
-        vm.activate(11);
+        vm.event(Event::PairDigits("012345".into()));
+        vm.activate(0);
+        assert!(matches!(vm.take_request(), Some(Request::PairAnswer(true))));
+        vm.event(Event::Paired(Err(PairFailed::Mismatch)));
+        assert_eq!(vm.pair_status, PairStatus::Mismatch);
+        vm.activate(0);
+        assert!(matches!(vm.take_request(), Some(Request::Pair(..))));
+        vm.event(Event::PairDigits("654321".into()));
+        vm.activate(0);
         vm.take_request();
         vm.event(Event::Paired(Ok(())));
+        assert_eq!(vm.pair_status, PairStatus::Matched);
         assert!(matches!(vm.take_request(), Some(Request::Pull(..))));
         vm.event(Event::Pulled(Err("offline".into())));
         vm.activate(0);
@@ -999,6 +1092,133 @@ mod tests {
             result: Ok(()),
         });
         assert_eq!(vm.step, Step::Done);
+    }
+
+    fn at_pair() -> FirstRunVm {
+        let mut vm = vm();
+        vm.step = Step::FindHub;
+        vm.hubs = vec![Found {
+            hub: "desktop".into(),
+            addr: "192.168.1.20".parse().unwrap(),
+            port: 47865,
+            targets: vec![Os::current()],
+        }];
+        vm.activate(0);
+        vm
+    }
+
+    #[test]
+    fn pair_connects_then_shows_the_digits_with_codes_match_and_back() {
+        let mut vm = at_pair();
+        assert_eq!(vm.step, Step::Pair);
+        assert_eq!(vm.step_number(), 3);
+        assert_eq!(
+            vm.take_request(),
+            Some(Request::Pair(
+                "192.168.1.20:47865".parse().unwrap(),
+                "desktop".into()
+            ))
+        );
+        assert!(vm.busy);
+        assert_eq!(vm.title(), "Connecting to desktop…");
+        vm.event(Event::PairDigits("004213".into()));
+        assert_eq!(vm.pair_status, PairStatus::Waiting);
+        // Leading zeros are shown, and nothing is typed: no digit pad.
+        assert_eq!(vm.title(), "Check that the hub shows 004213");
+        assert_eq!(vm.options(), ["Codes match", "Back"]);
+        assert!(!vm.keypad_open());
+        assert_eq!(vm.focus, 0);
+    }
+
+    #[test]
+    fn codes_match_sends_the_confirmation_and_waits_for_the_hub() {
+        let mut vm = at_pair();
+        vm.take_request();
+        vm.event(Event::PairDigits("123456".into()));
+        vm.handle(Nav::Accept);
+        assert_eq!(vm.take_request(), Some(Request::PairAnswer(true)));
+        assert!(vm.busy);
+        assert!(vm.pair_accepted);
+        assert!(vm.title().contains("Waiting for the hub to confirm"));
+        assert!(vm.title().contains("123456"));
+        vm.event(Event::Paired(Ok(())));
+        assert_eq!(vm.step, Step::GetBuild);
+        assert!(matches!(vm.take_request(), Some(Request::Pull(..))));
+    }
+
+    #[test]
+    fn back_cancels_the_waiting_attempt_and_returns_to_the_hub_list() {
+        let mut vm = at_pair();
+        vm.take_request();
+        vm.event(Event::PairDigits("123456".into()));
+        vm.handle(Nav::Right);
+        assert_eq!(vm.options()[vm.focus], "Back");
+        vm.handle(Nav::Accept);
+        assert_eq!(vm.take_request(), Some(Request::PairAnswer(false)));
+        assert_eq!(vm.step, Step::FindHub);
+        // The same from the controller's Back.
+        let mut vm = at_pair();
+        vm.take_request();
+        vm.event(Event::PairDigits("123456".into()));
+        vm.handle(Nav::Back);
+        assert_eq!(vm.take_request(), Some(Request::PairAnswer(false)));
+        assert_eq!(vm.step, Step::FindHub);
+        // While connecting, the runner is told the same way.
+        let mut vm = at_pair();
+        vm.take_request();
+        vm.cancel_pair();
+        assert_eq!(vm.take_request(), Some(Request::PairAnswer(false)));
+        assert_eq!(vm.step, Step::FindHub);
+        assert!(!vm.busy);
+    }
+
+    #[test]
+    fn mismatch_and_expired_offer_retry_with_new_digits() {
+        for (failed, status) in [
+            (PairFailed::Mismatch, PairStatus::Mismatch),
+            (PairFailed::Expired, PairStatus::Expired),
+        ] {
+            let mut vm = at_pair();
+            vm.take_request();
+            vm.event(Event::PairDigits("123456".into()));
+            vm.activate(0);
+            vm.take_request();
+            vm.event(Event::Paired(Err(failed)));
+            assert_eq!(vm.pair_status, status);
+            assert_eq!(vm.step, Step::Pair);
+            assert_eq!(vm.options(), ["Retry", "Back"]);
+            assert!(!vm.message.is_empty());
+            assert!(!vm.title().contains("123456"));
+            vm.handle(Nav::Accept);
+            assert!(matches!(vm.take_request(), Some(Request::Pair(..))));
+            assert_eq!(vm.pair_status, PairStatus::Waiting);
+            assert!(vm.code.is_empty());
+            // Back from a finished attempt tells nobody: nothing waits.
+            vm.event(Event::Paired(Err(PairFailed::Other("busy".into()))));
+            assert_eq!(vm.message, "busy");
+            vm.handle(Nav::Back);
+            assert_eq!(vm.take_request(), None);
+            assert_eq!(vm.step, Step::FindHub);
+        }
+    }
+
+    #[test]
+    fn pairing_from_a_typed_address_goes_back_to_the_address() {
+        let mut vm = vm();
+        vm.step = Step::NoHubFound;
+        vm.activate(1);
+        for c in "192.168.1.20".chars() {
+            vm.insert_address(c);
+        }
+        vm.activate(22);
+        vm.take_request();
+        vm.event(Event::Connected(Ok(())));
+        assert_eq!(vm.step, Step::Pair);
+        assert!(matches!(vm.take_request(), Some(Request::Pair(..))));
+        vm.event(Event::PairDigits("123456".into()));
+        vm.handle(Nav::Back);
+        assert_eq!(vm.step, Step::EnterAddress);
+        assert_eq!(vm.host, "192.168.1.20");
     }
 
     #[test]

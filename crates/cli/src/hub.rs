@@ -116,15 +116,62 @@ fn target(options: &HubOptions) -> Result<Os> {
     }
 }
 
-fn code(stdin: &mut dyn BufRead) -> Result<String> {
-    use std::io::{self, Write};
-    eprint!("Enter the six-digit pairing code: ");
-    io::stderr().flush()?;
-    let mut code = String::new();
-    stdin.read_line(&mut code)?;
-    let code = code.trim().to_owned();
-    hub::PairingSession::new(&code)?;
-    Ok(code)
+/// Asks `question (y/n) ` on `out` until a line of `stdin` says yes or no. The end of the input
+/// is a no: nothing pairs without a person's yes.
+pub(crate) fn ask_yes_no(
+    stdin: &mut dyn BufRead,
+    out: &mut dyn std::io::Write,
+    question: &str,
+) -> Result<bool> {
+    loop {
+        write!(out, "{question} (y/n) ")?;
+        out.flush()?;
+        let mut line = String::new();
+        if stdin.read_line(&mut line)? == 0 {
+            writeln!(out)?;
+            return Ok(false);
+        }
+        match line.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "n" | "no" => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+/// `hub pair`'s side of numeric comparison: shows the digits and asks whether the hub shows
+/// the same.
+fn confirm_digits(
+    stdin: &mut dyn BufRead,
+    out: &mut dyn std::io::Write,
+    digits: &str,
+) -> Result<bool> {
+    writeln!(out, "Check that the hub shows {digits}")?;
+    ask_yes_no(stdin, out, "Do the codes match on the hub?")
+}
+
+/// `hub serve --pair`'s side: a device waits with its digits, and the owner's y/n goes back to
+/// the hub through `answer`. Returns the owner's answer.
+pub(crate) fn answer_waiting(
+    waiting: &hub::WaitingDevice,
+    stdin: &mut dyn BufRead,
+    out: &mut dyn std::io::Write,
+    answer: &dyn Fn(u64, bool) -> bool,
+) -> Result<bool> {
+    writeln!(out, "{} wants to pair: {}", waiting.device, waiting.digits)?;
+    let yes = ask_yes_no(
+        stdin,
+        out,
+        &format!("Do the codes match on {}?", waiting.device),
+    )?;
+    if !answer(waiting.id, yes) {
+        writeln!(out, "{} stopped waiting", waiting.device)?;
+    } else if yes {
+        writeln!(out, "Paired with {} once it confirms too", waiting.device)?;
+    } else {
+        writeln!(out, "Refused {}", waiting.device)?;
+    }
+    Ok(yes)
 }
 
 fn hub_publish(options: &HubOptions) -> Result<i32> {
@@ -218,23 +265,30 @@ pub(crate) fn hub_command(options: &HubOptions, cx: &mut Context<'_>) -> Result<
                 "Hub listening; pairing {}",
                 if options.pair { "armed" } else { "off" }
             );
-            // The hub makes the six-digit code itself; a new device types it. A code that is
-            // used up or has expired is replaced, and the new one is shown here.
-            let mut shown = None;
+            // A device that asks to pair waits here with its six digits, which its own screen
+            // shows too; the owner answers each one (numeric comparison, #822).
+            let mut asked = None;
             loop {
-                let code = host.status().code;
-                if code != shown {
-                    if let Some(code) = &code {
-                        println!("Pairing code: {code}");
+                if let Some(waiting) = host.status().waiting {
+                    if asked != Some(waiting.id) {
+                        asked = Some(waiting.id);
+                        answer_waiting(&waiting, cx.stdin, &mut std::io::stdout(), &|id, yes| {
+                            host.answer_pairing(id, yes)
+                        })?;
                     }
-                    shown = code;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }
         Some("pair") => {
             let peer = required(&options.peer, "--peer")?;
-            hub::pair_hub(addr, &dirs, name, peer, &code(cx.stdin)?, target(options)?)?;
+            let mut asked = Ok(false);
+            let result = hub::pair_hub(addr, &dirs, name, peer, target(options)?, &mut |digits| {
+                asked = confirm_digits(cx.stdin, &mut std::io::stdout(), digits);
+                matches!(asked, Ok(true))
+            });
+            asked?;
+            result?;
             println!("Paired with hub");
             Ok(0)
         }
@@ -297,5 +351,84 @@ pub(crate) fn hub_command(options: &HubOptions, cx: &mut Context<'_>) -> Result<
             Ok(0)
         }
         _ => Err(Error::Hub("usage: hub serve|pair|pull|report".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn hub_pair_shows_the_digits_and_takes_y_or_n() {
+        for (input, expected) in [
+            ("y\n", true),
+            ("Yes\n", true),
+            ("n\n", false),
+            ("maybe\nno\n", false),
+            ("", false),
+        ] {
+            let mut stdin = input.as_bytes();
+            let mut out = Vec::new();
+            assert_eq!(
+                confirm_digits(&mut stdin, &mut out, "012345").unwrap(),
+                expected,
+                "{input:?}"
+            );
+            let out = String::from_utf8(out).unwrap();
+            assert!(
+                out.starts_with("Check that the hub shows 012345\n"),
+                "{out}"
+            );
+            assert!(
+                out.contains("Do the codes match on the hub? (y/n) "),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unclear_answer_is_asked_again() {
+        let mut stdin = "maybe\ny\n".as_bytes();
+        let mut out = Vec::new();
+        assert!(ask_yes_no(&mut stdin, &mut out, "Match?").unwrap());
+        assert_eq!(
+            String::from_utf8(out)
+                .unwrap()
+                .matches("Match? (y/n) ")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn hub_serve_asks_about_each_waiting_device_and_passes_the_answer_on() {
+        let waiting = hub::WaitingDevice {
+            id: 7,
+            device: "deck".into(),
+            digits: "004213".into(),
+        };
+        for (input, expected) in [("y\n", true), ("n\n", false)] {
+            let answered = RefCell::new(None);
+            let mut stdin = input.as_bytes();
+            let mut out = Vec::new();
+            let yes = answer_waiting(&waiting, &mut stdin, &mut out, &|id, yes| {
+                *answered.borrow_mut() = Some((id, yes));
+                true
+            })
+            .unwrap();
+            assert_eq!(yes, expected);
+            assert_eq!(*answered.borrow(), Some((7, expected)));
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.starts_with("deck wants to pair: 004213\n"), "{out}");
+            assert!(out.contains("Do the codes match on deck? (y/n) "), "{out}");
+        }
+        // A device that stopped waiting before the answer is told so.
+        let mut stdin = "y\n".as_bytes();
+        let mut out = Vec::new();
+        answer_waiting(&waiting, &mut stdin, &mut out, &|_, _| false).unwrap();
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("deck stopped waiting"));
     }
 }

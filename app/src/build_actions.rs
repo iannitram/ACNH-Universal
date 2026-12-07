@@ -817,9 +817,18 @@ mod tests {
         let private_dir = root.path().join("app-files");
         std::fs::create_dir_all(&private_dir).unwrap();
 
+        let pairing = std::sync::Mutex::new(hub::PairingSession::new());
         std::thread::scope(|s| {
+            // The hub's owner presses Codes match when the phone waits.
+            s.spawn(|| loop {
+                let waiting = pairing.lock().unwrap().waiting();
+                if let Some(waiting) = waiting {
+                    pairing.lock().unwrap().answer(waiting.id, true);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            });
             let worker = s.spawn(|| {
-                let pairing = std::sync::Mutex::new(hub::PairingSession::new("654321").unwrap());
                 for _ in 0..2 {
                     let (stream, _) = listener.accept().unwrap();
                     let mut transport = hub::TcpTransport::from_stream(stream).unwrap();
@@ -840,8 +849,8 @@ mod tests {
                 &client_dirs,
                 "android-phone",
                 "tablet",
-                "654321",
                 Os::Android,
+                &mut |_| true,
             )
             .unwrap();
             let game_dir = hub::pull_hub_prepared_app_with(

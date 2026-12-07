@@ -86,7 +86,7 @@ fn read_route(t: &mut dyn Transport) -> Result<(Operation, String, Os)> {
 }
 
 fn pair_context(device: &str, target: Os) -> Vec<u8> {
-    let mut context = b"acnh-universal/hub/service-pair/v1/".to_vec();
+    let mut context = b"acnh-universal/hub/service-pair/v2/".to_vec();
     context.extend_from_slice(target.key().as_bytes());
     context.push(0);
     context.extend_from_slice(device.as_bytes());
@@ -183,7 +183,8 @@ pub fn prepared_root(root: &Path, target: Os) -> PathBuf {
 
 /// Handle one already accepted home-network connection. `pairing` is present only while
 /// the owner has explicitly armed pairing; its expiry and attempt limit persist across calls.
-/// It is shared between connection threads and locked only while a pairing exchange runs.
+/// It is shared between connection threads, holds the one waiting device and the owner's
+/// answer, and is locked only for moments, never across network reads.
 pub fn serve_request(
     t: &mut TcpTransport,
     dirs: &AppDirs,
@@ -215,15 +216,8 @@ pub fn serve_request_reported(
         }
         match op {
             Operation::Pair => {
-                let session = pairing.ok_or_else(|| hub_error("pairing is not active"))?;
-                let mut session = session.lock().unwrap_or_else(|e| e.into_inner());
-                pair_with_context(
-                    t,
-                    &mut session,
-                    &device,
-                    dirs,
-                    &pair_context(&device, target),
-                )?;
+                // Without armed pairing the device still hears why, instead of a hang-up.
+                pair::hub_side(t, pairing, &device, dirs, &pair_context(&device, target))?;
             }
             Operation::Bundle => {
                 let peer = remembered(dirs, &device)?;
@@ -280,25 +274,63 @@ fn connect(addr: SocketAddr, op: Operation, name: &str, target: Os) -> Result<Tc
     Ok(t)
 }
 
-/// Pair with an explicitly armed hub; the code is never placed in the routing preface.
+/// One pairing attempt with an armed hub, from the device: [`DevicePairing::connect`] runs the
+/// key exchange, the face shows [`DevicePairing::digits`] beside Codes match and Back, and
+/// [`DevicePairing::finish`] sends the answer and waits for the hub's.
+pub struct DevicePairing {
+    t: TcpTransport,
+    attempt: DeviceAttempt,
+    hub_name: String,
+    dirs: AppDirs,
+}
+
+impl DevicePairing {
+    pub fn connect(
+        addr: SocketAddr,
+        dirs: &AppDirs,
+        this_device: &str,
+        hub_name: &str,
+        target: Os,
+    ) -> Result<Self> {
+        let mut t = connect(addr, Operation::Pair, this_device, target)?;
+        let attempt =
+            DeviceAttempt::begin_with(&mut t, &pair_context(this_device, target), SystemClock)
+                .map_err(transfer_error)?;
+        Ok(Self {
+            t,
+            attempt,
+            hub_name: hub_name.into(),
+            dirs: dirs.clone(),
+        })
+    }
+
+    /// The six digits the hub shows too.
+    pub fn digits(&self) -> &str {
+        self.attempt.digits()
+    }
+
+    /// The person's answer; on Accept, waits for the hub's (up to [`PAIR_WAIT`] after the
+    /// digits were shown) and records the hub. `cancel` (Back) ends the wait with nothing kept.
+    pub fn finish(mut self, accept: bool, cancel: &dyn Fn() -> bool) -> Result<Peer> {
+        self.attempt
+            .finish(&mut self.t, accept, &self.hub_name, &self.dirs, cancel)
+            .map_err(transfer_error)
+    }
+}
+
+/// Pair with an explicitly armed hub: `confirm` is shown the six digits and answers whether they
+/// match the hub's. Nothing secret is placed in the routing preface.
 pub fn pair_hub(
     addr: SocketAddr,
     dirs: &AppDirs,
     this_device: &str,
     hub_name: &str,
-    code: &str,
     target: Os,
+    confirm: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Peer> {
-    let mut session = PairingSession::new(code)?;
-    let mut t = connect(addr, Operation::Pair, this_device, target)?;
-    pair_with_context(
-        &mut t,
-        &mut session,
-        hub_name,
-        dirs,
-        &pair_context(this_device, target),
-    )
-    .map_err(transfer_error)
+    let pairing = DevicePairing::connect(addr, dirs, this_device, hub_name, target)?;
+    let accept = confirm(pairing.digits());
+    pairing.finish(accept, &|| false)
 }
 
 /// Pull the ordinary, game-data-free bundle to a staging directory.
@@ -458,20 +490,22 @@ mod tests {
             let a = dirs("a");
             let b = dirs("b");
             let (mut left, mut right) = MemoryTransport::pair();
+            let pairing = Mutex::new(PairingSession::new());
             std::thread::scope(|s| {
-                let worker = s.spawn(move || {
-                    pair_with_context(
+                let worker = s.spawn(|| {
+                    let attempt = DeviceAttempt::begin_with(
                         &mut left,
-                        &mut PairingSession::new("123456").unwrap(),
-                        "client",
-                        &a,
                         &pair_context(name, target),
-                    )
+                        SystemClock,
+                    )?;
+                    attempt.finish(&mut left, true, "hub", &a, &|| false)
                 });
-                let result = pair_with_context(
+                // The device presses Codes match; its MAC is under another transcript, so the
+                // hub refuses before its owner is even asked.
+                let result = pair::hub_side(
                     &mut right,
-                    &mut PairingSession::new("123456").unwrap(),
-                    "hub",
+                    Some(&pairing),
+                    "client",
                     &b,
                     &pair_context("client", Os::Android),
                 );

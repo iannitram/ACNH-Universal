@@ -4,7 +4,6 @@ package io.github.acnhrecomp;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.text.InputType;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 
@@ -24,7 +23,8 @@ final class HubPull {
 
     private static native String nativeDiscover(int timeoutMs);
     private static native String nativePaired(String files);
-    private static native String nativePair(String files, String addr, String hubName, String code);
+    private static native String nativePairStart(String files, String addr, String hubName);
+    private static native String nativePairFinish(boolean accept);
     private static native String nativePull(String files, String addr, String hubName, long freeBytes);
 
     private HubPull() {}
@@ -145,22 +145,50 @@ final class HubPull {
                 .show();
     }
 
+    // Numeric comparison (#822): the hub and this device show the same six digits, and the
+    // person presses Codes match on both. Nothing is typed.
     private static void askPairingCode(Activity activity, File filesDir, String addr, String hubName,
                                        Status status, Runnable onInstalled) {
         if (activity.isFinishing()) return;
-        EditText codeInput = new EditText(activity);
-        codeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        codeInput.setHint("000000");
+        status.onMessage(t("Pairing with " + hubName + "...", "Pareando com " + hubName + "..."), false);
+        new Thread(() -> {
+            String started = nativePairStart(filesDir.getAbsolutePath(), addr, hubName);
+            String digits = "";
+            String err;
+            try {
+                JSONObject obj = new JSONObject(started);
+                digits = obj.optString("digits", "");
+                err = obj.optString("error", "");
+            } catch (Exception e) {
+                err = t("Pairing failed.", "O pareamento falhou.");
+            }
+            if (digits.isEmpty()) {
+                String message = err.isEmpty() ? t("Pairing failed.", "O pareamento falhou.") : err;
+                activity.runOnUiThread(() -> status.onMessage(message, true));
+                return;
+            }
+            String shown = digits;
+            activity.runOnUiThread(() -> confirmDigits(activity, filesDir, addr, hubName, shown, status,
+                    onInstalled));
+        }, "hub-pair").start();
+    }
+
+    private static void confirmDigits(Activity activity, File filesDir, String addr, String hubName,
+                                      String digits, Status status, Runnable onInstalled) {
+        if (activity.isFinishing()) {
+            new Thread(() -> nativePairFinish(false), "hub-pair").start();
+            return;
+        }
         new AlertDialog.Builder(activity)
                 .setTitle(t("Pair with ", "Parear com ") + hubName)
-                .setMessage(t("Enter the 6-digit pairing code shown on the hub.",
-                        "Digite o código de 6 dígitos mostrado no hub."))
-                .setView(codeInput)
-                .setPositiveButton(t("Pair & Pull", "Parear e baixar"), (d, w) -> {
-                    String code = codeInput.getText().toString().trim();
-                    status.onMessage(t("Pairing with " + hubName + "...", "Pareando com " + hubName + "..."), false);
+                .setMessage(t("Check that the hub shows " + digits,
+                        "Confira se o hub mostra " + digits))
+                .setCancelable(false)
+                .setPositiveButton(t("Codes match", "Os códigos conferem"), (d, w) -> {
+                    status.onMessage(t("Waiting for the hub to confirm...",
+                            "Aguardando a confirmação do hub..."), false);
                     new Thread(() -> {
-                        String err = nativePair(filesDir.getAbsolutePath(), addr, hubName, code);
+                        String err = nativePairFinish(true);
                         if (!err.isEmpty()) {
                             activity.runOnUiThread(() -> status.onMessage(err, true));
                             return;
@@ -168,7 +196,8 @@ final class HubPull {
                         pull(activity, filesDir, addr, hubName, status, onInstalled);
                     }, "hub-pair").start();
                 })
-                .setNegativeButton(t("Cancel", "Cancelar"), null)
+                .setNegativeButton(t("Back", "Voltar"), (d, w) ->
+                        new Thread(() -> nativePairFinish(false), "hub-pair").start())
                 .show();
     }
 

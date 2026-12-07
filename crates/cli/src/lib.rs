@@ -79,8 +79,8 @@ cloud-upload --os linux --install <folder> --prepared <folder> --build-id <id> -
 manifest --out <game folder> --build-id <id> --abi <abi> (writes manifest.json: every file's path, size and SHA-256)\n\
 exit codes: play 3 conflict, 4 held, 5 relay unreachable, 6 push conflict after the game ran; the game's own failure is 1\n\
 hub publish --out <builds> --version <game version> [--target <os>] [--install <folder>] [--commit <id>]\n\
-hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] [--prepared <data>; Linux and Windows data in <data>/linux and <data>/windows] (--pair shows a generated six-digit code)\n\
-hub pair --address <ip:port> --name <device> --peer <hub> [--target <os>]\n\
+hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] [--prepared <data>; Linux and Windows data in <data>/linux and <data>/windows] (--pair shows each device that asks to pair with its six digits and asks y/n)\n\
+hub pair --address <ip:port> --name <device> --peer <hub> [--target <os>] (shows six digits and asks y/n: do they match the hub's?)\n\
 hub pull --address <ip:port> --name <device> --peer <hub> [--target <os>] [--prepared <private-data-root> | --with-prepared (Linux, Windows: also install the prepared game)]\n\
 hub report --address <ip:port> --name <device> --peer <hub> --target <os> --version <version> --build-id <id> --last-sync <seconds> --free <bytes>";
 pub(crate) const NAME: &str = "Animal Crossing: New Horizons";
