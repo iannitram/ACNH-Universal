@@ -159,7 +159,7 @@ pub fn finish_local_build(
     target: Os,
     out: &Path,
 ) -> Result<(Option<PathBuf>, Vec<String>)> {
-    if matches!(target, Os::Ios | Os::Mac) {
+    if matches!(target, Os::Ios | Os::Mac | Os::Android) {
         return Ok((None, Vec::new()));
     }
     let player = assemble(target, &out.join("build"), &dirs.install())?;
