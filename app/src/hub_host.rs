@@ -19,6 +19,8 @@ const HUB_LOG_KEEP: usize = 5;
 
 /// `launcher.ini`'s key for Share this build: `1` on, anything else (or none) off.
 pub const SHARE_KEY: &str = "hub_share_prepared";
+/// `launcher.ini`'s key for Start the hub when the launcher opens: `1` on, else off.
+pub const AUTOSTART_KEY: &str = "hub_autostart";
 
 /// The hub this launcher can be, if any: the machine class decides which builds it serves.
 pub fn role_for(os: Os) -> Option<recipe::Hub> {
@@ -71,6 +73,14 @@ pub fn load_share(dirs: &AppDirs) -> bool {
     launcher_config(dirs)
         .ok()
         .is_some_and(|config| config.get(SHARE_KEY) == Some("1"))
+}
+
+/// Start the hub when the launcher opens, as `launcher.ini` has it; off when the file or the
+/// key is missing.
+pub fn load_autostart(dirs: &AppDirs) -> bool {
+    launcher_config(dirs)
+        .ok()
+        .is_some_and(|config| config.get(AUTOSTART_KEY) == Some("1"))
 }
 
 /// Writes Share this build into `launcher.ini`, keeping every other line as it was.

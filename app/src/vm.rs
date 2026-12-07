@@ -292,15 +292,50 @@ mod tests {
             assert_eq!(vm.step, Step::FindGame, "{name}: Back must leave");
         }
 
-        // Settings with each set of save sync rows: Down visits every row, ending on Back,
-        // and Up returns to the first.
-        use super::settings::{move_in, settings_rows, RelayRows};
-        for relay in [
+        // Settings with each set of save sync rows, in a window and full screen, with and
+        // without Add to Steam, a paired hub and the hub autostart row: Down visits every row
+        // in the brief's order, ending on Back, and Up returns to the first.
+        use super::layout::WindowMode;
+        use super::settings::{move_in, settings_rows, LinkRows, RelayRows};
+        let all_links = (0..8).map(|bits| LinkRows {
+            steam: bits & 1 != 0,
+            hub_paired: bits & 2 != 0,
+            hub_capable: bits & 4 != 0,
+        });
+        for (relay, mode, links) in [
             RelayRows::Hidden,
             RelayRows::SignIn,
             RelayRows::SignInAndOff,
-        ] {
-            let rows = settings_rows(relay);
+        ]
+        .into_iter()
+        .flat_map(|relay| [(relay, WindowMode::Window), (relay, WindowMode::FullScreen)])
+        .flat_map(|(relay, mode)| all_links.clone().map(move |links| (relay, mode, links)))
+        {
+            let rows = settings_rows(relay, mode, links);
+            {
+                use SettingsFocus::*;
+                let mut expected = vec![Profile, Resolution, FrameCap, Ptbr, Speedfix, TextSize];
+                if mode == WindowMode::Window {
+                    expected.push(DataFolder);
+                }
+                if links.steam {
+                    expected.push(Steam);
+                }
+                expected.push(HubPair);
+                if links.hub_paired {
+                    expected.push(HubForget);
+                }
+                if links.hub_capable {
+                    expected.push(HubAutostart);
+                }
+                match relay {
+                    RelayRows::Hidden => {}
+                    RelayRows::SignIn => expected.push(RelaySignIn),
+                    RelayRows::SignInAndOff => expected.extend([RelaySignIn, RelayOff]),
+                }
+                expected.push(Back);
+                assert_eq!(rows, expected, "{relay:?} {mode:?} {links:?}");
+            }
             let mut at = rows[0];
             let mut seen = vec![at];
             for _ in 0..rows.len() {
@@ -311,6 +346,18 @@ mod tests {
             }
             assert_eq!(seen, rows);
             assert_eq!(*rows.last().unwrap(), SettingsFocus::Back);
+            // Accept on each Steam and hub row does that row's action.
+            for row in &rows {
+                use super::settings::LinkAction;
+                let expected = match row {
+                    SettingsFocus::Steam => Some(LinkAction::AddToSteam),
+                    SettingsFocus::HubPair => Some(LinkAction::OpenPairing),
+                    SettingsFocus::HubForget => Some(LinkAction::ForgetHub),
+                    SettingsFocus::HubAutostart => Some(LinkAction::ToggleAutostart),
+                    _ => None,
+                };
+                assert_eq!(row.link_action(), expected, "{row:?}");
+            }
             for _ in 0..rows.len() {
                 at = move_in(&rows, at, Nav::Up);
             }
