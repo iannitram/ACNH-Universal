@@ -288,7 +288,7 @@ fn a_pending_conflict_does_not_trap_focus_or_open_from_another_button() {
         vm.conflict().map(|conflict| conflict.phase.clone()),
         Some(ConflictPhase::Pending)
     );
-    assert!(vm.view().saves_open);
+    assert_eq!(vm.view().page, crate::vm::continue_page::Page::Saves);
     vm.handle(Nav::Back);
     vm.handle(Nav::Up);
     assert_eq!(vm.focus(), FocusTarget::Play);

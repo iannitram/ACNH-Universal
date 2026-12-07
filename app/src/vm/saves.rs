@@ -85,15 +85,16 @@ impl SavesCursor {
                 self.keep_row_shown();
                 SavesStep::Stay
             }
-            Nav::Left | Nav::Prev => {
+            Nav::Left => {
                 self.scroll(len, -1);
                 SavesStep::Stay
             }
-            Nav::Right | Nav::Next => {
+            Nav::Right => {
                 self.scroll(len, 1);
                 SavesStep::Stay
             }
-            Nav::Menu | Nav::Quit => SavesStep::Stay,
+            // Prev/Next switch pages (the Continue page model), never the shown rows.
+            Nav::Prev | Nav::Next | Nav::Menu | Nav::Quit => SavesStep::Stay,
         }
     }
 
@@ -381,11 +382,31 @@ mod tests {
         cursor.nav(&backups, Nav::Up);
         cursor.nav(&backups, Nav::Up);
         assert_eq!(cursor.row, Some(0));
-        cursor.nav(&backups, Nav::Next);
+        cursor.nav(&backups, Nav::Right);
         assert_eq!((cursor.row, cursor.offset), (None, 1));
         cursor.scroll(backups.len(), 9);
         assert_eq!(cursor.offset, 2);
         cursor.clamp(1);
+        assert_eq!(cursor.offset, 0);
+    }
+
+    #[test]
+    fn prev_and_next_leave_the_rows_and_left_and_right_scroll_them() {
+        let backups = names(5);
+        let mut cursor = SavesCursor::default();
+        cursor.nav(&backups, Nav::Up);
+        let focused = cursor.clone();
+        for nav in [Nav::Next, Nav::Prev, Nav::Next] {
+            assert_eq!(cursor.nav(&backups, nav), SavesStep::Stay);
+            assert_eq!(cursor, focused);
+        }
+        cursor.nav(&backups, Nav::Down);
+        assert_eq!((cursor.row, cursor.offset), (Some(3), 1));
+
+        let mut cursor = SavesCursor::default();
+        cursor.nav(&backups, Nav::Right);
+        assert_eq!(cursor.offset, 1);
+        cursor.nav(&backups, Nav::Left);
         assert_eq!(cursor.offset, 0);
     }
 

@@ -85,11 +85,21 @@ mod tests {
         }
         page.handle(Nav::Accept);
         assert!(page.about_open());
+        // Prev/Next reach every page from any page.
+        for nav in [Nav::Next, Nav::Next, Nav::Next, Nav::Next] {
+            page.handle(nav);
+        }
+        assert!(page.about_open());
+        page.handle(Nav::Prev);
+        assert!(page.fleet_open());
+        page.handle(Nav::Next);
         page.handle(Nav::Back);
         assert!(!page.about_open());
+        assert_eq!(page.focus(), FocusTarget::About);
 
         let (offset, closed) = super::fleet::navigate(0, 5, Nav::Down);
         assert_eq!((offset, closed), (1, false));
+        assert_eq!(super::fleet::navigate(offset, 5, Nav::Next), (1, false));
         assert_eq!(super::fleet::navigate(offset, 5, Nav::Back), (1, true));
 
         let mut first = FirstRunVm::new(std::path::PathBuf::new());

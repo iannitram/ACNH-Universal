@@ -7,7 +7,7 @@ use crate::local_time::local_offset;
 
 use super::helpers::is_version_newer;
 use super::{
-    ConflictView, ContinuePageVm, ContinueState, FocusTarget, OffsetFn, PlayAction, Request,
+    ConflictView, ContinuePageVm, ContinueState, FocusTarget, OffsetFn, Page, PlayAction, Request,
     SyncStep,
 };
 
@@ -18,16 +18,21 @@ impl Default for ContinuePageVm {
 }
 
 impl ContinuePageVm {
+    /// The page shown now.
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
     pub fn settings_open(&self) -> bool {
-        self.settings_open
+        self.page == Page::Settings
     }
 
     pub fn saves_open(&self) -> bool {
-        self.saves_open
+        self.page == Page::Saves
     }
 
     pub fn fleet_open(&self) -> bool {
-        self.fleet_open
+        self.page == Page::Fleet
     }
 
     pub fn new(local_card: Option<SaveCard>, this_device: Option<DeviceRecord>) -> Self {
@@ -43,10 +48,7 @@ impl ContinuePageVm {
             play_action: Some(PlayAction::Play),
             conflict: None,
             focus: FocusTarget::Play,
-            about_open: false,
-            settings_open: false,
-            fleet_open: false,
-            saves_open: false,
+            page: Page::Continue,
             last_error: None,
             status_message: None,
             warning_text: None,
@@ -66,7 +68,7 @@ impl ContinuePageVm {
 
     /// Whether the About overlay is open.
     pub fn about_open(&self) -> bool {
-        self.about_open
+        self.page == Page::About
     }
 
     pub fn state(&self) -> &ContinueState {

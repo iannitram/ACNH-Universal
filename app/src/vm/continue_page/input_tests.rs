@@ -2,7 +2,8 @@ use acnh_core::launch::{Played, RelayStatus};
 
 use crate::vm::continue_page::test_support::*;
 use crate::vm::continue_page::{
-    ContinuePageVm, ContinueState, FocusTarget, PlayAction, PlayEvent, Request, Side, SyncStep,
+    ContinuePageVm, ContinueState, FocusTarget, Page, PlayAction, PlayEvent, Request, Side,
+    SyncStep,
 };
 use crate::vm::Nav;
 
@@ -115,13 +116,13 @@ fn the_about_entry_opens_the_overlay_and_back_returns_to_continue() {
         vm.handle(nav);
     }
     assert_eq!(vm.focus(), FocusTarget::About);
-    assert!(!vm.view().about_open);
+    assert_eq!(vm.view().page, Page::Continue);
 
     // Accept on About opens the overlay; nothing is asked of the driver.
     assert!(!vm.handle(Nav::Accept));
     assert!(vm.about_open());
     let view = vm.view();
-    assert!(view.about_open && view.back && !view.pages_enabled);
+    assert!(view.page == Page::About && view.back && !view.pages_enabled);
     assert_eq!(view.message, "");
 
     // Under the overlay only Back works.
@@ -136,18 +137,18 @@ fn the_about_entry_opens_the_overlay_and_back_returns_to_continue() {
     vm.handle(Nav::Back);
     assert!(!vm.about_open());
     let view = vm.view();
-    assert!(!view.about_open && !view.back && view.pages_enabled);
+    assert!(view.page == Page::Continue && !view.back && view.pages_enabled);
     assert_eq!(vm.focus(), FocusTarget::About);
 }
 
 #[test]
 fn fleet_opens_from_the_page_row_and_back_returns() {
     let mut vm = ContinuePageVm::default();
-    assert!(!vm.view().fleet_open);
+    assert_eq!(vm.view().page, Page::Continue);
     vm.click(FocusTarget::Fleet);
-    assert!(vm.view().fleet_open);
+    assert_eq!(vm.view().page, Page::Fleet);
     vm.handle(Nav::Back);
-    assert!(!vm.view().fleet_open);
+    assert_eq!(vm.view().page, Page::Continue);
 }
 
 #[test]
@@ -243,7 +244,7 @@ fn accept_on_the_saves_page_is_sync_now_and_only_when_it_can_run() {
     vm.handle(Nav::Down);
     assert_eq!(vm.focus(), FocusTarget::Saves);
     assert!(!vm.handle(Nav::Accept));
-    assert!(vm.view().saves_open);
+    assert_eq!(vm.view().page, Page::Saves);
     assert!(vm.view().sync_now);
     assert!(vm.handle(Nav::Accept));
     assert_eq!(vm.take_request(), Some(Request::SyncNow));
@@ -255,4 +256,121 @@ fn accept_on_the_saves_page_is_sync_now_and_only_when_it_can_run() {
     assert!(!off.view().sync_now);
     assert!(!off.handle(Nav::Accept));
     assert_eq!(off.take_request(), None);
+}
+
+/// The four pages, each opened from its Continue button.
+fn on_page(page: Page) -> ContinuePageVm {
+    let mut vm = ContinuePageVm::new(Some(fake_card(100, "amd-handheld", 1000, "3.0.2")), None);
+    vm.click(page.button().unwrap());
+    assert_eq!(vm.page(), page);
+    vm
+}
+
+#[test]
+fn next_and_prev_move_between_the_four_pages_and_wrap() {
+    for (from, next, prev) in [
+        (Page::Saves, Page::Settings, Page::About),
+        (Page::Settings, Page::Fleet, Page::Saves),
+        (Page::Fleet, Page::About, Page::Settings),
+        (Page::About, Page::Saves, Page::Fleet),
+    ] {
+        let mut vm = on_page(from);
+        assert!(!vm.handle(Nav::Next));
+        assert_eq!(vm.page(), next, "Next from {from:?}");
+        assert_eq!(vm.focus(), next.button().unwrap());
+        assert!(!vm.handle(Nav::Prev));
+        assert_eq!(vm.page(), from, "Prev back to {from:?}");
+
+        let mut vm = on_page(from);
+        vm.handle(Nav::Prev);
+        assert_eq!(vm.page(), prev, "Prev from {from:?}");
+        assert_eq!(vm.take_request(), None);
+    }
+
+    // Four presses either way come round to the start.
+    let mut vm = on_page(Page::Fleet);
+    for _ in 0..4 {
+        vm.handle(Nav::Next);
+    }
+    assert_eq!(vm.page(), Page::Fleet);
+    for _ in 0..4 {
+        vm.handle(Nav::Prev);
+    }
+    assert_eq!(vm.page(), Page::Fleet);
+}
+
+#[test]
+fn prev_and_next_do_nothing_on_continue() {
+    let mut vm = ContinuePageVm::new(Some(fake_card(100, "amd-handheld", 1000, "3.0.2")), None);
+    let before = vm.clone();
+    for nav in [Nav::Next, Nav::Prev] {
+        assert!(!vm.handle(nav));
+        assert_eq!(vm, before);
+    }
+    vm.handle(Nav::Down);
+    assert_eq!(vm.focus(), FocusTarget::Saves);
+    vm.handle(Nav::Next);
+    assert_eq!(
+        (vm.page(), vm.focus()),
+        (Page::Continue, FocusTarget::Saves)
+    );
+}
+
+#[test]
+fn a_running_job_holds_the_page() {
+    // Sync now from Saves is running: Prev/Next wait for it like every other press.
+    let mut vm = on_page(Page::Saves);
+    assert!(vm.handle(Nav::Accept));
+    assert_eq!(vm.take_request(), Some(Request::SyncNow));
+    assert!(vm.busy());
+    for nav in [Nav::Next, Nav::Prev] {
+        vm.handle(nav);
+        assert_eq!(vm.page(), Page::Saves);
+    }
+
+    // Any running job (the game, a sync, a restore's status check) holds it the same way.
+    let mut vm = on_page(Page::Fleet);
+    vm.state = ContinueState::Playing;
+    vm.handle(Nav::Next);
+    assert_eq!(vm.page(), Page::Fleet);
+    vm.state = ContinueState::Ready;
+    vm.handle(Nav::Next);
+    assert_eq!(vm.page(), Page::About);
+}
+
+#[test]
+fn back_after_switching_returns_to_continue_on_the_last_pages_button() {
+    let mut vm = on_page(Page::Saves);
+    vm.handle(Nav::Next);
+    vm.handle(Nav::Next);
+    assert_eq!(vm.page(), Page::Fleet);
+    vm.handle(Nav::Back);
+    assert_eq!(vm.page(), Page::Continue);
+    assert_eq!(vm.focus(), FocusTarget::Fleet);
+    let view = vm.view();
+    assert!(view.pages_enabled && !view.back);
+
+    let mut vm = on_page(Page::Saves);
+    vm.handle(Nav::Prev);
+    assert_eq!(vm.page(), Page::About);
+    vm.handle(Nav::Back);
+    assert_eq!(vm.focus(), FocusTarget::About);
+}
+
+#[test]
+fn the_page_switched_to_works_as_when_opened_from_continue() {
+    // Saves reached with Next: Accept is its Sync now, as when opened from Continue.
+    let mut vm = on_page(Page::About);
+    vm.handle(Nav::Next);
+    assert_eq!(vm.page(), Page::Saves);
+    assert!(vm.view().sync_now);
+    assert!(vm.handle(Nav::Accept));
+    assert_eq!(vm.take_request(), Some(Request::SyncNow));
+
+    // Leaving Saves turns Sync now off for the next page.
+    let mut vm = on_page(Page::Saves);
+    vm.handle(Nav::Next);
+    assert!(!vm.view().sync_now);
+    assert!(!vm.handle(Nav::Accept));
+    assert_eq!(vm.take_request(), None);
 }
