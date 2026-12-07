@@ -17,7 +17,6 @@ use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::build::default_build_out;
 use crate::options::{scan, Accepts};
 use crate::{Context, RelaySource};
 
@@ -56,24 +55,16 @@ pub(crate) fn parse_play(
     })
 }
 
-/// The game folder `play` hands the player: the one `build` made (`default_build_out`), or
-/// the local prepare the app saved, when it holds `analysis/main.bin`. A packed
-/// `<folder>/game` keeps winning, as `player_env`'s order says.
-pub(crate) fn play_game_root(
-    os: Os,
-    vars: &Vars,
-    dirs: &AppDirs,
-    launcher: &Path,
-) -> Option<PathBuf> {
+/// The game folder `play` hands the player: this device's prepared folder
+/// (`prepare::prepared_folder`, where `build` and the launcher's Prepare both make it), when it
+/// holds `analysis/main.bin`. A packed `<folder>/game` keeps winning, as `player_env`'s order
+/// says.
+pub(crate) fn play_game_root(os: Os, dirs: &AppDirs, launcher: &Path) -> Option<PathBuf> {
     if acnh_core::player_env::packed_game(os, launcher).is_some() {
         return None;
     }
-    [
-        default_build_out(os, vars),
-        prepare::prepared_folder(os, dirs),
-    ]
-    .into_iter()
-    .find(|folder| folder.join("analysis/main.bin").is_file())
+    Some(prepare::prepared_folder(os, dirs))
+        .filter(|folder| folder.join("analysis/main.bin").is_file())
 }
 
 pub(crate) fn play(options: &PlayOptions, cx: &mut Context<'_>) -> Result<i32> {
