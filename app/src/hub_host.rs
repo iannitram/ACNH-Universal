@@ -66,6 +66,9 @@ pub struct HubController {
     announce: bool,
     host: Option<HubHost>,
     message: String,
+    /// The waiting attempt whose digits the hub row last showed: Codes match and Not mine
+    /// answer only that one, never a device that arrived after the row was drawn.
+    shown: std::cell::Cell<Option<u64>>,
 }
 
 impl HubController {
@@ -95,6 +98,7 @@ impl HubController {
             announce,
             host: None,
             message: String::new(),
+            shown: std::cell::Cell::new(None),
         }
     }
 
@@ -122,10 +126,13 @@ impl HubController {
     }
 
     /// Codes match (`true`) or Not mine (`false`) for the waiting device: the hub records it
-    /// only after Codes match here and its own Accept. False when no device waits.
+    /// only after Codes match here and its own Accept. False when no device waits, or when the
+    /// waiting one is not the one the row last showed (the person has not seen its digits).
     pub fn answer(&self, accept: bool) -> bool {
         match (&self.host, self.waiting()) {
-            (Some(host), Some(waiting)) => host.answer_pairing(waiting.id, accept),
+            (Some(host), Some(waiting)) if self.shown.get() == Some(waiting.id) => {
+                host.answer_pairing(waiting.id, accept)
+            }
             _ => false,
         }
     }
@@ -212,13 +219,13 @@ impl HubController {
             .map(|peer| peer.device)
             .collect();
         let paired = paired_line(&names);
+        let waiting = self.waiting();
+        self.shown.set(waiting.as_ref().map(|waiting| waiting.id));
         match &self.host {
             Some(host) => HubView {
                 available: true,
                 line: format!("Hub on at {}; {paired}", listen_line(&host.addresses())),
-                pairing: host
-                    .status()
-                    .waiting
+                pairing: waiting
                     .map(|waiting| format!("{} wants to pair: {}", waiting.device, waiting.digits))
                     .unwrap_or_default(),
                 button: "Turn hub off".into(),
@@ -360,6 +367,23 @@ mod tests {
         assert_eq!(hub::read_peers(&peers).unwrap()[0].device, "deck");
         assert_eq!(hub.view().pairing, "");
         assert!(hub.is_on(), "Codes match does not turn the hub off");
+    }
+
+    #[test]
+    fn an_answer_lands_only_on_the_device_whose_digits_the_row_showed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut hub = loopback_hub(root.path());
+        hub.toggle();
+        let (_, result) = device_asks(&hub, root.path(), |_| {
+            // A device the row has not drawn yet (it came after the last refresh) is not
+            // confirmed by an Accept meant for the hub button.
+            hub.shown.set(None);
+            assert!(!hub.answer(true));
+            assert!(hub::read_peers(&dirs(root.path())).unwrap().is_empty());
+            hub.view();
+            assert!(hub.answer(true));
+        });
+        result.unwrap();
     }
 
     #[test]
