@@ -21,6 +21,8 @@ From `SPEC.md` (approved 2026-11-02; changed and approved again several times si
 
 ## 1.0 = owner beta
 
+**1.0 is cut (2026-12-07, #439):** owner ruling 2026-12-07, "Once the current build is on Windows, update the repo as 1.0. We're in beta test phase." The workspace version is 1.0.0 and `PIPELINE.md` is at Prototype / Beta; the owner beta below is under way, and the `v1.0.0` tag and the first release run follow the cut PR. The tables below are as of 2026-12-06.
+
 Owner ruling of 2026-12-06 on #439: 1.0 is the point where the only thing left is my own beta testing. If a bug is still open, or a test an agent could run (a Haiku play tester included) is still undone, it isn't 1.0 yet. So the cut (#439) waits on the agent work below, not on my device sessions.
 
 **Agent work left** (open issues without `after-1.0` or `owner-beta`, live from `gh issue list`, 2026-12-06, after `main` reached `4002cd1a`; #347 now carries `owner-beta`):

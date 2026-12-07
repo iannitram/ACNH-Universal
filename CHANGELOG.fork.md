@@ -2,6 +2,105 @@
 
 Newest first. One line per change of stage, release or decision that the next session needs. Upstream's history is its git log.
 
+- 2026-12-07 1.0.0 cut (#439), by owner ruling 2026-12-07: "Once the current build is on Windows, update the repo as 1.0. We're in beta test phase." 1.0 means only the owner's beta testing remains (owner ruling 2026-12-06 on #439). The workspace version is 1.0.0 (PR #716's change, carried by the cut PR); `PIPELINE.md` moves to Prototype / Beta. The `v1.0.0` tag and the first `release.yml` run come after the cut PR merges. This entry covers the PRs merged since 0.12 (2026-12-01) up to the cut.
+  - **Where 1.0 stands:**
+    - Every 1.0 device runs a build from `main` at `8dd6b95d` (2026-12-06): the Strix Halo tablet as the Linux hub, the AMD handheld, the RTX 3090 Ti desktop (Windows), the Mac, the Galaxy Tab S12 and the Pixel Fold.
+    - `SPEC.md` was approved again on 2026-12-06 on #788 ("Yes approve"): the Galaxy Tab S12 at 30 FPS for 1.0 (60 is after 1.0, #674), `Home` as the Android start screen (#363), the iPhone and iPad after 1.0; M13 carries the owner's #352 ruling of 2026-12-04 (#775). `ROADMAP.md`, `SPEC.md` and the code map were brought current the same day (#793).
+    - The owner beta (`owner-beta`): #67 (the Strix Halo tablet as the Linux hub), #68 (the AMD handheld pulls its build), #69 (a week on the island, M12), #71 (an hour on the Windows desktop), #82 (a session on the Android devices), #83 (one island on every device), #347 (prompts on a real pad), #477 (Mac sleep and wake), #483 (the Happy Home Paradise finale). Also open with a device check: #354 (Android's final push and sound), #264 (SpeedFix on the Pixel Fold), #84 (the design pass).
+    - The PRs merged on 2026-12-06 and 2026-12-07 (46, MST days) closed the rest of the agent work: the lines below from "The launcher finish" down.
+  - **The launcher finish (2026-12-07, #818 to #825, part of #348):**
+    - Sign-in falls back to a second loopback port, 28710, when the first is taken, in the app and the CLI (#827, #818).
+    - The launcher's shell is split per page, Settings has its own `.slint`, and About shows the version and build id (#826, #819); Prev and Next switch between pages (#828, #820).
+    - The launcher is adaptive, in English: Noto Sans bundled, a text size, a window mode, and Wide and Narrow layouts for 6:5, 3:2, 16:9, 16:10 and the handhelds (#829, #821).
+    - Pairing shows the same six digits on both screens and asks you to compare them, instead of typing a code (#831, #822).
+    - Fleet has Pair a device and Share this build (#832, #824). Settings has the device profile, resolution and frame cap, text size and data folder (#830, #823), and Add to Steam and the hub choices (#833, #825).
+    - Restore is on the Saves page (#815), and while save sync is on, Settings says Change account instead of Sign in again (#768, #706).
+  - **Fixes after the beta builds (2026-12-07, #834 to #849):**
+    - Build, play, hub serve and Share this build use one prepared folder (#836, #834).
+    - A published hub build never carries the hub's own logs, and a pull keeps the device's logs (#844, #835).
+    - `build --target android` exits 0 after a complete build (#839, #837).
+    - On Android, Change game folder ends the running game and shows Home (#840, #838).
+    - Add to Steam from a new install folder replaces this launcher's shortcut instead of adding a second one (#843, #842).
+    - The release zip dates packed files at the source commit, so the crates' 1970-dated licence files zip on every OS (#848, #846), and the release file-list check allows the repo's own five fonts in `source/` and refuses every other font (#849, #847).
+    - serde_json moves to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (cargo deny).
+  - **Playing the game, 2026-12-04 to 2026-12-06:**
+    - Movies: a hitch can't push a repeated frame ahead of the movie (#731), video-output signals no longer starve the audio, and a lost wakeup is fixed (#744); the decoder logs its first inputs and outputs and each error once (#732).
+    - Windows: the services lock is no longer held across the vblank wait (#736), and an Xbox pad's A confirms (#717).
+    - Button icons notice a pad connected after boot (#748). The DLSS/FSR tool ring no longer shakes, and SPIR-V is really freed after load (#745, #746, both from the Rafacasari fork).
+    - The Mac pauses audio on sleep and resumes on wake (#757; its device check is #477). Mac 60 FPS: HLE thunk calls take no locks, and the river-bend dip is explained (#817; holding 60 under outside CPU load on the 8 GB M1 is still owed, #683).
+    - Mac controllers: SDL3 already reads every pad kind through the right macOS driver; the audit, hot-plug logs and a scripted virtual pad for tests (#799, #566, #124).
+    - IPC: `NX_IPC_TRACE` and a real pctl 1018 handler (#730); an amiibo tag's UID is read around BCC0 (#762); the oversize-reply result code has its Horizon value (#763); `NX_HEADLESS=0` and every other boolean `NX_*` switch read `0`, `false`, `off`, `no` or empty as off (#794).
+  - **Android, 2026-12-04 to 2026-12-06:**
+    - The download's progress moves during a big file and a stuck download restarts from Home (#738); the app says when the network blocks Dropbox's download server, and signs in through a Chrome Custom Tab (#737).
+    - A touchscreen is never classed as a gamepad (#747). The home screen gives way to a running game instead of starting it twice (#760). Sound stays on after a failed first AAudio open (#756). `ANativeWindow_setFrameRate` is skipped on Mali, with a `video.window_frame_rate` switch (#743).
+    - The unreachable Slint launcher is gone from the APK (#806), as are the on-phone Prepare (#723), online play (#724) and `mod_manager` (#722), by the #352 ruling. The app says "ACNH Universal" everywhere (#802). The phone runtimes build without the recompiler (#812).
+  - **Hubs and saves, 2026-12-06:**
+    - A hub serves a prepared set whose `aoc/<n>` links into the game folder and tells the client why a set is refused (#767), with tighter serving on Windows (#803); a published desktop build carries `mods/` and the launcher's picture, and Add to Steam finds them on a pulled install (#769).
+    - A failed player start releases the playing mark (#797). Dropbox's content hash is right for an empty file (#764). A waiting desktop sign-in is no longer cleared by another folder's `sync off` (#792).
+    - Prepare refuses a prepared folder inside a git work tree on Linux and Windows too (#798).
+  - **Docs, CI and housekeeping, 2026-12-04 to 2026-12-06:**
+    - `docs/INSTALL.md`: an install guide per 1.0 device (#801). NOTICE, `PEERS.md` and About match the imported code (#811); the SpeedFix docs say where Prepare finds the patch (#808); the 2026-12-02 upstream sync is logged (#800); core's doc comments match the code (#809).
+    - CI clippy on Linux arm64 (#688), the Android player linked and the APK packed in CI (#796), `loader_unwind_test` and `touch_layout_test` on macOS (#813), the NookKit patcher tested on synthetic files (#816), synthetic jump-table modules for the recompiler tests (#791, M14). `cargo deny` takes url 2.5.9 and names the issue for each remaining ignore (#805). Twelve unused runtime headers deleted (#814), and the test scripts that imported the deleted Python recompiler (#807). Libvpx for Android has one build script (#810).
+  - **Behaviour changes to know about, 2026-12-01 to 2026-12-04:**
+    - Every `acnh-universal` command takes only its own flags. A flag that belongs to another command (for example `hub --game` or `dev --pair`) is an error naming the command and the flag, and the CLI exits with code 2, where before it could be taken silently (#607).
+    - Desktop sign-in (the browser coming back to the launcher or CLI on 127.0.0.1) accepts a request head up to 8 KB, as the old CLI did. A larger one gets a clean `431 Request Header Fields Too Large` and the sign-in keeps waiting, instead of the success page followed by a reset (#627, on the one shared listener from #606).
+    - Prepare needs no Python on any OS: the shader steps run in Rust, the Maxwell scripts are deleted, and the toolchain check no longer asks for Python (#453, #488, #578, #615; the Rust ports #512, #525, #567, #585). On Windows, the shader translator's patches use Git for Windows' `patch.exe`.
+    - On Linux, Prepare's preflight names `patch` as required before any stage runs (SteamOS doesn't ship it; the hint gives the `pacman` line), instead of failing at the build stage (#543).
+    - Computers open borderless fullscreen at 1080p and 60 fps by default, with SpeedFix on, and every desktop install carries the SpeedFix data (#686, #711).
+  - **Playing the game, 2026-12-01 to 2026-12-04:**
+    - Kapp'n's boat tour on 3.0.3 gets 8 MiB more scene memory, taken from another pool (#617).
+    - Happy Home Paradise's finale no longer crashes: the recompiler finds jump-table targets by reaching definitions, upstream's fix (#592).
+    - The recompiler keeps registers across calls and writes shorter vector code (#589).
+    - Fixed: an x86-64 boot crash (the guest CPU context is 16-byte aligned, #560), and the Linux player builds again (#534).
+    - Upstream ports: Happy Home Paradise photos decoded on the CPU (#569); config.ini never loses settings, and the frame pacing follows the display (#581); keyboard and mouse fixes and the Android right stick (#582); Android touches reach the game in order (#583).
+    - Villagers' eyes should no longer come out black (#593; not yet checked on the owner's devices). Happy Home Paradise's add-on files are found where upstream puts them (as add-on 1000), and the game can't reach files outside its own folders (#573).
+    - A video still playing no longer aborts starting a new island, and movies play on the software decoder again (#700).
+    - Sound buffers 40 ms before it plays, so it stops cutting out (#647).
+  - **Saves and sync, 2026-12-01 to 2026-12-04:**
+    - The player recovers, backs up, imports and restores saves safely (#580). An island backup is copied to a staging folder and checked before it is published (#478).
+    - Android's final push when the app closes has a time limit, and its sound can come back after an output change (#424; not yet checked on a device).
+    - Cards and the held message show local time (#530).
+  - **First run, the launcher and hubs, 2026-12-01 to 2026-12-04:**
+    - On Linux, the first run can start from your Dropbox copy of the game, with a device step, cancel, progress and a staged install (#452). The game download uses bounded ranges with resume and fetches its manifest once (#454, #565).
+    - Hubs serve the prepared game to your paired Linux and Windows PCs (#437), resume a cut pull and can cancel it (#524), and listen on and advertise their tailnet address (#526) (not yet tried between two real machines).
+    - `acnh-universal play` after `build` now finds the game that build prepared, on Linux and Windows (#564).
+    - Add to Steam replaces the old entry, fails closed, keeps one backup, gives the CLI artwork and shows a Game Mode message (#445).
+    - `acnh-universal playlog` writes a play log for the device test run, with a template and a guide for importing a JKSV save backup (#623).
+    - The player and app say "ACNH Universal", and the upstream Discord button is gone (#446).
+    - A player pulled from a hub is marked executable, so it runs on install (#556). The hub logs one line per request (#558), and its log rotates at 1 MiB with the newest five kept (#655).
+    - A second pull from a hub reuses the game files already installed instead of sending them again (#698).
+    - Add to Steam tries its "is Steam running?" check again if starting that check hits a busy-file error, and still stops safely if Steam is running (#653).
+    - On the Mac, Jogar ACNH.command opens the Rust launcher on first run, and the pt-BR zip goes to Prepare without Python (#661).
+  - **Mac and iPad, 2026-12-01 to 2026-12-04:**
+    - The Mac's close button quits with the final push; the SpeedFix with no frame rate set runs at 60 (#549).
+    - The Mac app signs with the ACNH Universal Signing certificate when present (ad hoc otherwise), with a first-open note (#550).
+    - The Mac keeps the save-sync login in a file only your Mac account can read instead of the keychain, so updates stop asking for the keychain password; the first open after the update asks once more (#707).
+    - iPad, including iPad mini, starts at 1080p and iPhone at 720p, both at 30 fps (#714).
+  - **Android, 2026-12-01 to 2026-12-04:**
+    - The download refuses another ABI first, removes dropped files and restarts cleanly (#513).
+    - The build keeps one signing key outside the checkout and builds libvpx, with a preflight (#514). It builds libadrenotools (the Adreno graphics-driver loader) with two fixes: its linker hack no longer runs at every app launch, where it could crash Android 17 internal builds (#475; no device run yet).
+    - On Mali GPUs the memory-sharing shortcut (zero copy) is off by default, because the memory can't be mapped back (#480). Prepare delivers `acnh.apk` (#588).
+    - A tablet starts at 1080p, and a phone or foldable at 720p, all at 30 fps (#697).
+    - The game holds its frame rate when you aren't touching the screen (Galaxy Tab S12) (#687).
+    - Restart and the start screen say they are saving the island, and wait at most about 3 seconds (#690).
+    - Android builds, starts and survives a key press again (#665).
+    - The Dropbox download updates a game that a folder copy or hub pull installed (#675).
+  - **Windows, Linux and SteamOS, 2026-12-01 to 2026-12-04:**
+    - Windows unpacks `.exe` and `.dll` hard links as copies, so a ReFS drive can't run the wrong tool (#604).
+    - Linux Prepare builds libvpx and libvorbis when the system has none (#590), and Prepare on Windows no longer stops while unpacking the pinned LLVM (#554).
+    - Packaging a Linux install after Prepare no longer fails at the end (#601).
+    - Turning SpeedFix on later now takes effect, Prepare reads the sections in config.ini, and 60 fps reaches the window on Windows (#691).
+  - **Prepare and builds, 2026-12-01 to 2026-12-04:**
+    - The player is rebuilt when its sources change (#584). Prepare tries the shader translator once more if it crashes at random on macOS 27 (#552). Prepare builds for your PC's CPU level (x86-64-v2 or v3) and records it (#574).
+    - The build version comes from the workspace manifest, and the release run refuses a tag that isn't `v<workspace version>` (#415, #510). One manifest writer, `acnh-universal manifest` (#435).
+    - Each player run writes its own log file; the newest five are kept (#605).
+    - Prepare builds the shader translator again one step at a time if the parallel build fails (#643).
+  - **Under the hood, 2026-12-01 to 2026-12-04:**
+    - The move of the runtime host to Rust is finished: the SDL host's input (#632, #635, #640), audio (#637) and OS calls (#641, #658), main and the crash handler on Linux, macOS and Windows (#644, #664), the iPad host (#646) and the Windows host (#664). The C++ platform wrappers are deleted, and a guest's longjmp unwinds safely through Rust (#692, #703).
+    - It keeps one host log and helper set with an ABI check at boot (#443), one handle table (#527), the SDL3 window and event loop (#587), safer guest-memory access across IPC (#450), and kernel and watch fixes from peers (#479, #482).
+    - The CLI and launcher were tidied: per-command options (#607), one OAuth listener (#606), split modules (#612, #614, #626), comments that name the current files (#619), and other cleanups (#449, #515, #620).
+    - The last references to the retired Python scripts are gone, and a guard keeps them out (#650). The runtime's tempfile is a dev-dependency on every target (#705).
+    - Upstream synced to d614b8d (212 commits, #509). The SpeedFix is marked CC BY-NC 4.0 in NOTICE and About (#523). A local boot gate checks that the real game starts (reaches its main function) before changes merge (#538). Two Apple fixes: a guest's UDP sockets share a port as on Linux (#577), and the iPad compile check generates its font files again (#576).
 - 2026-12-02 Weekly peers review (R41, #330): 3 of 15 peers active. From the Rafacasari fork (MIT, adopt): a giant-sprite frame past a vertex buffer's end (#594), the Apple-only depth-bias scale on every GPU (#595), dynamic UBOs on by default on Windows (#596), a memory-pool wait for submits that never used the pool (#597). From LASRecomp (learn only: GitHub reads its licence as NOASSERTION): hard-linked tools on ReFS (#598), a player log per run (#599), apt retries in CI (#600). nvn-native-android: nothing for us. Also for #330: comments in `runtime/`, `games/` and `CMakeLists.txt` that named deleted files now name what exists (207 mentions), closed issues no longer carry `in-progress`, and #68 and #82 carry SPEC's acceptance text.
 - 2026-12-01 `SPEC.md` approved again: the hub serves its prepared game to my own paired Linux and Windows PCs over the home network or my tailnet (M11, M18, Won'ts; my ruling on #358, 2026-12-01, PR #437). Also 2026-12-01: `deny.toml` ignores RUSTSEC-2026-0620 (curve25519-dalek 4.1.3 via spake2), owner ruling.
 - 2026-12-01 to 12-02 The 4.17 runtime wave: 4.17a deletes the `NX_RUST_RUNTIME` fallback prototype blocks (#425); 4.17c keeps no `&mut [u32]` over guest memory across IPC dispatch (#450); 4.17d brings one `host_log` and one C-string helper set, checks the runtime ABI at boot, and splits platform, loader and relay (#443); 4.17e makes the user-facing name ACNH Universal with no upstream Discord (#446); 4.17f adds a header drift check and poison-tolerant locks (#434). Two fixes from peers: 4.19 a timed kernel wait completed just before its deadline is a wake (from nxrt, #479), 4.20 a write that faults while a take re-arms the watch is no longer lost (from LASRecomp, #482).
