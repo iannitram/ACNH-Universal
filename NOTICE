@@ -109,6 +109,20 @@ SOFTWARE.
   - `NotoSans-Bold.ttf`: `87cb2d84472a7d66da659ee47b6cdb9552326e8c128245231f191b6ac72529d9`
   - `OFL.txt`: `cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a`
   - the release zip: `0c34df072a3fa7efbb7cbf34950e1f971a4447cffe365d3a359e2d4089b958f5`
+- The menus' fonts (the player's launcher and settings screen, docs/UI_DESIGN.md), compiled into the players as byte
+  arrays (CMakeLists.txt) and carried as files in every launcher release's source package:
+  - Fredoka SemiBold, `assets/fonts/Fredoka-600.ttf`: [hafontia/Fredoka-One](https://github.com/hafontia/Fredoka-One),
+    Copyright 2016 The Fredoka Project Authors, SIL Open Font License 1.1 (`assets/fonts/OFL-Fredoka.txt`). SHA-256
+    `26f7dd32839535ba9a31c43e254ee73f3e845ada6a2b4ecf0d4b1d49d30815d3`.
+  - Nunito Bold, `assets/fonts/Nunito-700.ttf`: [googlefonts/nunito](https://github.com/googlefonts/nunito),
+    Copyright 2014 The Nunito Project Authors, SIL Open Font License 1.1 (`assets/fonts/OFL-Nunito.txt`). SHA-256
+    `f3caa49909375048290116b91b06c820fbe31ae788bbd99ceddb4cfad398315a`.
+  - Lucide's icons, `assets/fonts/Lucide-launcher.ttf`: a subset of lucide-static's `lucide.ttf`
+    ([lucide.dev](https://lucide.dev)) holding only the glyphs the menus use, Copyright Lucide Icons and Contributors,
+    ISC, with the icons taken from Feather under MIT (`assets/fonts/LICENSE-Lucide.txt`). SHA-256
+    `dace26e92c21ef999eaab5087216595e70061ca67f223cf0bb8e6ddb7c03aae8`.
+- The release file-list check (`tools/check_release_files.sh`, SPEC.md M14) lets through exactly these five font
+  files, by path inside a package's `source/` folder, and refuses every other font file (#847).
 
 ## Shipped with the desktop preparation
 
