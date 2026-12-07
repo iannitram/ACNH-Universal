@@ -4,11 +4,18 @@ use acnh_core::Error;
 
 use super::helpers::device_name;
 use super::{
-    ConflictPhase, ContinuePageVm, ContinueState, FocusTarget, PlayAction, PlayEvent, Request,
-    Side, SyncStep,
+    ConflictPhase, ContinuePageVm, ContinueState, FocusTarget, Page, PlayAction, PlayEvent,
+    Request, Side, SyncStep,
 };
 
 impl ContinuePageVm {
+    /// Leave the Saves page for Continue, where the answer is shown; any other page stays open.
+    fn close_saves(&mut self) {
+        if self.page == Page::Saves {
+            self.page = Page::Continue;
+        }
+    }
+
     pub(super) fn set_phase(&mut self, phase: ConflictPhase) {
         if let Some(conflict) = &mut self.conflict {
             conflict.phase = phase;
@@ -115,14 +122,14 @@ impl ContinuePageVm {
                 self.auto_resolve = false;
                 self.conflict_step = step;
                 // The chooser is on the Continue page: a Sync now from Saves hands it over.
-                self.saves_open = false;
+                self.close_saves();
                 self.status_job = false;
                 self.status_message = None;
                 self.set_conflict(this_card, relay_card);
             }
             PlayEvent::Held { device, since } => {
                 self.conflict = None;
-                self.saves_open = false;
+                self.close_saves();
                 self.status_job = false;
                 self.state = ContinueState::Held { device, since };
                 self.focus = FocusTarget::Play;
@@ -225,7 +232,7 @@ impl ContinuePageVm {
                 if matches!(result, Ok(Sync::Off)) {
                     self.conflict = None;
                     self.relay_card = None;
-                    self.saves_open = false;
+                    self.close_saves();
                     self.focus = FocusTarget::Play;
                     self.state = ContinueState::SyncOff;
                     self.play_action = Some(PlayAction::Play);

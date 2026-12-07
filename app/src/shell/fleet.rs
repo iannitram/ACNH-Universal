@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::hub_host::HubController;
 use crate::play::Session;
-use crate::vm::continue_page::PageView;
+use crate::vm::continue_page::{Page, PageView};
 use crate::vm::fleet::FleetVm;
 use crate::vm::Nav;
 use crate::{FleetEntry, MainWindow};
@@ -15,7 +15,7 @@ use slint::ComponentHandle;
 
 /// The Fleet part of `render`: three device rows from the current offset while it is open.
 pub(super) fn render(window: &MainWindow, session: &Session, view: &PageView, dirs: &AppDirs) {
-    if !view.fleet_open {
+    if view.page != Page::Fleet {
         return;
     }
     if !window.get_view().fleet_open {

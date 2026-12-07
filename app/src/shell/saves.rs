@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::play::Session;
-use crate::vm::continue_page::PageView;
+use crate::vm::continue_page::{Page, PageView};
 use crate::vm::saves::{SavesStep, SavesVm, PAGE_ROWS};
 use crate::vm::Nav;
 use crate::MainWindow;
@@ -16,7 +16,7 @@ use slint::{ComponentHandle, SharedString};
 pub(super) fn render(window: &MainWindow, session: &Session, view: &PageView, dirs: &AppDirs) {
     window.set_saves_relay(view.saves_relay.as_str().into());
     window.set_saves_sync_enabled(view.sync_now);
-    if !view.saves_open {
+    if view.page != Page::Saves {
         return;
     }
     let saves = SavesVm::new(dirs.data_root());

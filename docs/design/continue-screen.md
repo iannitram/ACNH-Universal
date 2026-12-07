@@ -27,7 +27,7 @@ Status: approved as written by the owner on 2026-11-18 ("Approve as written (Rec
 | `Accept` | south face button: Xbox/Steam Deck A, PlayStation Cross, Switch-layout B | Enter, Space | press the focused button |
 | `Back` | east face button: Xbox/Steam Deck B, PlayStation Circle, Switch-layout A | Esc, Backspace (outside text entry) | leave a sub-page or close the conflict chooser; on ordinary Continue, nothing (never quits by accident) |
 | `Menu` | Start | F1 | open Settings from anywhere |
-| `Prev/Next` | LB/RB | PgUp/PgDn | switch pages when on a page |
+| `Prev/Next` | LB/RB | PgUp/PgDn | switch pages when on a page: Next goes Saves, Settings, Fleet, About and back to Saves, Prev the other way; nothing on Continue, while a job runs or while Settings' save sync sign-in pages are open. They never scroll a list (Up/Down and Left/Right do) |
 | `Quit` | Steam handles it in Game Mode | Alt+F4, window close | close the launcher (desktop only) |
 
 Navigation uses physical position on every controller: south accepts and east goes back, including Switch-layout pads. Button glyphs follow the last device used (Xbox, PlayStation, Steam Deck, Switch-layout, keyboard, a `Generic` glyph set, or touch) and show the label printed at that position. Changing glyphs never swaps the actions. Any reference to A for one-press play means the south button on the handhelds. In a text field, keyboard Space enters a space and Backspace deletes; Enter submits and Esc goes back. A controller's Accept activates the focused on-screen key or button, and Back leaves the editor.
@@ -99,7 +99,7 @@ Connect enters `Validating`: parse the IP and port (1–65535), then check `hub:
 
 ## Saves, Settings, Fleet, About
 
-Each is one button from Continue, opens as a page with Back returning to Continue, Prev/Next moving between them.
+Each is one button from Continue, opens as a page with Back returning to Continue (focus on the button of the page last shown), Prev/Next moving between them in the page row's order, Saves, Settings, Fleet, About, wrapping at both ends. A page reached with Prev/Next opens as it does from Continue: Saves with the focus on its buttons, Fleet at the top of its list, Settings on its first row. The page model holds one `Page` value, so two pages are never open at once.
 
 - **Saves:** the backups list (`backup::list`, newest first, with stamp, size), **Restore** (always backs the current island up first), the relay's service and account, the last sync, **Sync now**, and a push that is still waiting (shown with the last sync and retried on the next Sync now or Play; a push still waiting is sent when the launcher opens, before anything else syncs, and Play is refused until that push and the pull succeed, 2.06a). Empty list shows "No backups yet".
 - **Settings:** device profile (resolution, frame cap, native 60 where the version has it), the save relay (one status line, "Save sync: on (service, account, the server address when there is one)" or "Save sync: off", then **Change account** while it is on or **Set up save sync** while it is off, and **Turn off save sync**; a signed-in page has no control that reads like a pending sign-in, #706), "Add to Steam", data folder, hub choices. Changes are written to `config.ini` / `launcher.ini` on leaving a row, with the file's own comments kept (`config::Config`).

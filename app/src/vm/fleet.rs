@@ -2,13 +2,14 @@
 use acnh_core::fleet::{self, DeviceRecord, Drift};
 use acnh_core::platform::AppDirs;
 
-/// Fleet navigation changes the scroll offset or closes the overlay.
+/// Fleet navigation changes the scroll offset or closes the overlay. Prev/Next switch pages
+/// (the Continue page model), so they leave the offset as it is.
 pub fn navigate(offset: usize, rows: usize, nav: crate::vm::Nav) -> (usize, bool) {
     use crate::vm::Nav;
     let max = rows.saturating_sub(3);
     match nav {
-        Nav::Up | Nav::Left | Nav::Prev => (offset.saturating_sub(1).min(max), false),
-        Nav::Down | Nav::Right | Nav::Next => (offset.saturating_add(1).min(max), false),
+        Nav::Up | Nav::Left => (offset.saturating_sub(1).min(max), false),
+        Nav::Down | Nav::Right => (offset.saturating_add(1).min(max), false),
         Nav::Back | Nav::Accept => (offset.min(max), true),
         _ => (offset.min(max), false),
     }
@@ -161,6 +162,20 @@ mod tests {
             free_bytes: free,
         }
     }
+    #[test]
+    fn arrows_scroll_the_rows_and_prev_next_do_not() {
+        use crate::vm::Nav;
+        assert_eq!(navigate(0, 5, Nav::Down), (1, false));
+        assert_eq!(navigate(0, 5, Nav::Right), (1, false));
+        assert_eq!(navigate(1, 5, Nav::Up), (0, false));
+        assert_eq!(navigate(1, 5, Nav::Left), (0, false));
+        assert_eq!(navigate(2, 5, Nav::Down), (2, false));
+        for nav in [Nav::Prev, Nav::Next] {
+            assert_eq!(navigate(1, 5, nav), (1, false));
+        }
+        assert_eq!(navigate(1, 5, Nav::Back), (1, true));
+    }
+
     #[test]
     fn records_show_fields_and_reference_drift() {
         let a = record("One", "3.0.2", "abc", 100, 1234);

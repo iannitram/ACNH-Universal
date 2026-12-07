@@ -1,8 +1,8 @@
 use crate::vm::Nav;
 
 use super::{
-    ConflictPhase, ContinuePageVm, ContinueState, FocusTarget, PlayAction, Request, Side, SyncStep,
-    PAGE_ROW,
+    ConflictPhase, ContinuePageVm, ContinueState, FocusTarget, Page, PlayAction, Request, Side,
+    SyncStep, PAGE_ROW,
 };
 
 impl ContinuePageVm {
@@ -11,8 +11,8 @@ impl ContinuePageVm {
         if self.busy() {
             return false;
         }
-        if self.about_open || self.settings_open || self.fleet_open || self.saves_open {
-            // Only Back works under the About overlay.
+        if self.page != Page::Continue {
+            // Only Back works under an open page.
             return target == FocusTarget::Back;
         }
         let phase = self.conflict.as_ref().map(|conflict| &conflict.phase);
@@ -77,16 +77,18 @@ impl ContinuePageVm {
         if self.busy() {
             return false;
         }
-        if self.about_open || self.settings_open || self.fleet_open || self.saves_open {
-            if nav == Nav::Back {
-                self.about_open = false;
-                self.settings_open = false;
-                self.fleet_open = false;
-                self.saves_open = false;
-            }
-            // The Saves page's one action is Sync now.
-            if nav == Nav::Accept && self.saves_open {
-                return self.sync_now();
+        if self.page != Page::Continue {
+            match nav {
+                // Back returns to Continue with the focus on the last page's button.
+                Nav::Back => {
+                    self.focus = self.page.button().unwrap_or(self.focus);
+                    self.page = Page::Continue;
+                }
+                Nav::Prev => self.switch_page(self.page.prev()),
+                Nav::Next => self.switch_page(self.page.next()),
+                // The Saves page's one action is Sync now.
+                Nav::Accept if self.page == Page::Saves => return self.sync_now(),
+                _ => {}
             }
             return false;
         }
@@ -192,9 +194,7 @@ impl ContinuePageVm {
             return false;
         }
 
-        let in_row = PAGE_ROW
-            .iter()
-            .position(|(target, _)| *target == self.focus);
+        let in_row = PAGE_ROW.iter().position(|target| *target == self.focus);
         match (in_row, nav) {
             (None, Nav::Accept) if self.focus == FocusTarget::Play => return self.accept_play(),
             (None, Nav::Accept)
@@ -214,27 +214,25 @@ impl ContinuePageVm {
                 self.focus = FocusTarget::Saves;
             }
             (Some(_), Nav::Up) => self.focus = FocusTarget::Play,
-            (Some(at), Nav::Left) if at > 0 => self.focus = PAGE_ROW[at - 1].0,
-            (Some(at), Nav::Right) if at + 1 < PAGE_ROW.len() => self.focus = PAGE_ROW[at + 1].0,
-            (Some(at), Nav::Accept) if PAGE_ROW[at].0 == FocusTarget::Saves => {
-                self.saves_open = true;
-            }
-            (Some(at), Nav::Accept) if PAGE_ROW[at].0 == FocusTarget::Fleet => {
-                self.fleet_open = true;
-            }
-            (Some(at), Nav::Accept) if PAGE_ROW[at].0 == FocusTarget::Settings => {
-                self.settings_open = true;
-            }
-            (Some(at), Nav::Accept) if PAGE_ROW[at].0 == FocusTarget::About => {
-                self.about_open = true;
-            }
+            (Some(at), Nav::Left) if at > 0 => self.focus = PAGE_ROW[at - 1],
+            (Some(at), Nav::Right) if at + 1 < PAGE_ROW.len() => self.focus = PAGE_ROW[at + 1],
             (Some(at), Nav::Accept) => {
-                // The other pages come with their own issues (2.05 to 2.08).
-                self.status_message = Some(format!("{} is coming soon.", PAGE_ROW[at].1));
+                if let Some(page) = Page::opened_by(PAGE_ROW[at]) {
+                    self.page = page;
+                }
             }
             _ => {}
         }
         false
+    }
+
+    /// Prev/Next on a page: show `page` instead, as its button on Continue would open it, with
+    /// that button focused for Back. `handle` has already refused it while a job runs.
+    fn switch_page(&mut self, page: Page) {
+        if let Some(button) = page.button() {
+            self.page = page;
+            self.focus = button;
+        }
     }
 
     /// Accept on the one Play button outside the chooser and the drift warning.
@@ -304,7 +302,7 @@ impl ContinuePageVm {
     }
 
     pub(super) fn sync_now_enabled(&self) -> bool {
-        self.saves_open
+        self.page == Page::Saves
             && self.conflict.is_none()
             && matches!(
                 self.state,

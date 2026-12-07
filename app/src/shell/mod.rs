@@ -13,6 +13,7 @@ use crate::input::{key_nav, poll_nav, DeviceEvent, Devices, Stick};
 use crate::play::{Player, Runner, Session};
 use crate::relay_setup::{RecheckWhenClosed, RelaySettings};
 use crate::ui::{from_slint, to_slint};
+use crate::vm::continue_page::Page;
 use crate::vm::settings::SettingsVm;
 use crate::vm::{ContinuePageVm, Nav};
 use crate::MainWindow;
@@ -106,6 +107,28 @@ fn render(window: &Weak<MainWindow>, session: &Session, dirs: &AppDirs) {
     }
 }
 
+/// Who takes a press: the open page's own handler, or the Continue page model (which also
+/// switches pages).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Continue,
+    Saves,
+    Fleet,
+    Settings,
+}
+
+/// Prev/Next go to the Continue page model, which moves between the pages, except while
+/// Settings' save sync sign-in pages are open: they take every key, so no page switch.
+fn route(page: Page, relay_flow_open: bool, nav: Nav) -> Route {
+    let switch = matches!(nav, Nav::Prev | Nav::Next);
+    match page {
+        Page::Settings if relay_flow_open || !switch => Route::Settings,
+        Page::Saves if !switch => Route::Saves,
+        Page::Fleet if !switch => Route::Fleet,
+        _ => Route::Continue,
+    }
+}
+
 /// Hand a key or pad press to the open page: Saves, Fleet or Settings, else Continue.
 fn navigate(
     window: &Weak<MainWindow>,
@@ -115,19 +138,17 @@ fn navigate(
     dirs: &AppDirs,
     nav: Nav,
 ) {
-    if session.vm().saves_open() {
-        saves::navigate(session, dirs, nav);
-        return;
+    match (
+        route(session.vm().page(), relay.flow_open(), nav),
+        window.upgrade(),
+    ) {
+        (Route::Saves, _) => saves::navigate(session, dirs, nav),
+        (Route::Fleet, Some(window)) => fleet::navigate(&window, session, hub, nav),
+        (Route::Settings, Some(window)) => settings::navigate(&window, session, relay, nav),
+        _ => {
+            session.nav(nav);
+        }
     }
-    if let Some(window) = window.upgrade().filter(|_| session.vm().fleet_open()) {
-        fleet::navigate(&window, session, hub, nav);
-        return;
-    }
-    let Some(window) = window.upgrade().filter(|_| session.vm().settings_open()) else {
-        session.nav(nav);
-        return;
-    };
-    settings::navigate(&window, session, relay, nav);
 }
 
 /// Create the Slint `MainWindow`, attach all view models and input handlers, and run the event
@@ -391,5 +412,47 @@ mod tests {
             close_response(None),
             slint::CloseRequestResponse::KeepWindowShown
         );
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::{route, Page, Route};
+    use crate::vm::Nav;
+
+    #[test]
+    fn prev_and_next_go_to_the_page_model_unless_sign_in_is_open() {
+        for nav in [Nav::Prev, Nav::Next] {
+            for page in [
+                Page::Continue,
+                Page::Saves,
+                Page::Fleet,
+                Page::Settings,
+                Page::About,
+            ] {
+                assert_eq!(route(page, false, nav), Route::Continue, "{page:?}");
+            }
+            // The save sync sign-in pages take every key, Prev/Next included.
+            assert_eq!(route(Page::Settings, true, nav), Route::Settings);
+        }
+    }
+
+    #[test]
+    fn other_presses_go_to_the_open_page() {
+        for nav in [
+            Nav::Up,
+            Nav::Down,
+            Nav::Left,
+            Nav::Right,
+            Nav::Accept,
+            Nav::Back,
+        ] {
+            assert_eq!(route(Page::Saves, false, nav), Route::Saves);
+            assert_eq!(route(Page::Fleet, false, nav), Route::Fleet);
+            assert_eq!(route(Page::Settings, false, nav), Route::Settings);
+            assert_eq!(route(Page::Settings, true, nav), Route::Settings);
+            assert_eq!(route(Page::About, false, nav), Route::Continue);
+            assert_eq!(route(Page::Continue, false, nav), Route::Continue);
+        }
     }
 }

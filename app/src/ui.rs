@@ -1,7 +1,7 @@
 //! The join between the Continue page's view model and `ui/continue.slint`: the page view as
 //! the Slint struct, and a clicked button as the view model's focus target.
 
-use crate::vm::continue_page::{CardLines, FocusTarget, PageView, Side};
+use crate::vm::continue_page::{CardLines, FocusTarget, Page, PageView, Side};
 use crate::{CardView, ContinueView, PadTarget};
 
 fn card_view(lines: &CardLines) -> CardView {
@@ -68,10 +68,11 @@ pub fn to_slint(view: &PageView) -> ContinueView {
         held: view.held,
         back: view.back,
         pages_enabled: view.pages_enabled,
-        about_open: view.about_open,
-        settings_open: view.settings_open,
-        fleet_open: view.fleet_open,
-        saves_open: view.saves_open,
+        // One `Page` in the view model; the Slint struct keeps a flag per page.
+        about_open: view.page == Page::About,
+        settings_open: view.page == Page::Settings,
+        fleet_open: view.page == Page::Fleet,
+        saves_open: view.page == Page::Saves,
         focus: pad_target(view.focus),
     }
 }

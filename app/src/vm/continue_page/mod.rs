@@ -186,12 +186,66 @@ pub enum FocusTarget {
 }
 
 /// The page buttons under Play, left to right.
-const PAGE_ROW: [(FocusTarget, &str); 4] = [
-    (FocusTarget::Saves, "Saves"),
-    (FocusTarget::Settings, "Settings"),
-    (FocusTarget::Fleet, "Fleet"),
-    (FocusTarget::About, "About"),
+const PAGE_ROW: [FocusTarget; 4] = [
+    FocusTarget::Saves,
+    FocusTarget::Settings,
+    FocusTarget::Fleet,
+    FocusTarget::About,
 ];
+
+/// Which page the launcher shows: Continue, or one of the four pages its row opens
+/// (`docs/design/continue-screen.md`, *Cross-cutting*). One value, so two pages are never open
+/// at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Continue,
+    Saves,
+    Settings,
+    Fleet,
+    About,
+}
+
+impl Page {
+    /// The four pages in the order Next moves through them (the page row, left to right).
+    const CYCLE: [Page; 4] = [Page::Saves, Page::Settings, Page::Fleet, Page::About];
+
+    /// The page Next moves to: Saves, Settings, Fleet, About, then Saves again. Continue has
+    /// no next page.
+    pub fn next(self) -> Self {
+        self.step(1)
+    }
+
+    /// The page Prev moves to: the other way round, About before Saves.
+    pub fn prev(self) -> Self {
+        self.step(Self::CYCLE.len() - 1)
+    }
+
+    fn step(self, by: usize) -> Self {
+        match Self::CYCLE.iter().position(|page| *page == self) {
+            Some(at) => Self::CYCLE[(at + by) % Self::CYCLE.len()],
+            None => self,
+        }
+    }
+
+    /// The Continue page button that opens this page; Back from it puts the focus there.
+    pub fn button(self) -> Option<FocusTarget> {
+        match self {
+            Page::Continue => None,
+            Page::Saves => Some(FocusTarget::Saves),
+            Page::Settings => Some(FocusTarget::Settings),
+            Page::Fleet => Some(FocusTarget::Fleet),
+            Page::About => Some(FocusTarget::About),
+        }
+    }
+
+    /// The page a Continue page button opens, if `target` is one.
+    pub fn opened_by(target: FocusTarget) -> Option<Self> {
+        Self::CYCLE
+            .into_iter()
+            .find(|page| page.button() == Some(target))
+    }
+}
 
 /// What a press asks the driver to run; taken with `ContinuePageVm::take_request`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,11 +342,8 @@ pub struct PageView {
     /// Back is drawn: the chooser or the drift warning is open and can be left.
     pub back: bool,
     pub pages_enabled: bool,
-    /// The About overlay is open over the page; Back closes it.
-    pub about_open: bool,
-    pub settings_open: bool,
-    pub fleet_open: bool,
-    pub saves_open: bool,
+    /// The page shown: Continue, or Saves, Settings, Fleet or About over it (Back closes it).
+    pub page: Page,
     /// The Saves page's relay line (off, last sync, waiting push, unavailable or error).
     pub saves_relay: String,
     /// Sync now is enabled on the Saves page.
@@ -334,11 +385,8 @@ pub struct ContinuePageVm {
     pub play_action: Option<PlayAction>,
     pub conflict: Option<ConflictView>,
     pub focus: FocusTarget,
-    /// The About overlay, opened from the About entry in the page row.
-    about_open: bool,
-    settings_open: bool,
-    fleet_open: bool,
-    saves_open: bool,
+    /// The page shown: Continue, or one the page row opened (Prev/Next move between them).
+    page: Page,
     pub last_error: Option<String>,
     pub status_message: Option<String>,
     pub warning_text: Option<String>,
