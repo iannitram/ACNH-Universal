@@ -150,7 +150,7 @@ pub fn install_launcher_assets(assets: &Path, install: &Path, target: Os) -> Res
 /// What follows a prepare that made `out` for `target`: the bare player becomes a
 /// self-contained one in the install folder, and on this device's own Linux or Windows the
 /// contained folder is packed. The Apple targets have nothing to assemble here (their
-/// deliverable is in Dropbox). Returns the assembled player, and the warnings of the bundled
+/// deliverable is in Dropbox), and neither has Android (the APK is its player). Returns the assembled player, and the warnings of the bundled
 /// mods (a failure is not fatal: the install runs at 30 fps without them).
 pub fn finish_local_build(
     dirs: &AppDirs,
