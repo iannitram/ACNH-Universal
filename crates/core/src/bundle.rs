@@ -46,6 +46,20 @@ pub const DEVICE_OWNED: &[&str] = &["root", "logs"];
 /// device-owned for bundling: a build folder holding one is still refused, never skipped.
 const KEPT_ON_INSTALL: &[&str] = &["root", "logs", "game"];
 
+/// The launcher, its command-line tool and the artwork its Steam shortcut is made from, when
+/// they sit in the install folder beside the player (a Steam shortcut made from there names
+/// `install/acnh-app`). A bundle may not carry them, so `install` moves each one the new build
+/// lacks from the old install into the new one, at the same path; one the new build carries
+/// replaces it there. A pull never deletes the launcher a shortcut points at.
+pub const LAUNCHER_FILES: &[&str] = &[
+    "acnh-app",
+    "acnh-app.exe",
+    "acnh-universal",
+    "acnh-universal.exe",
+    "acnhrecomp.png",
+    "acnhrecomp.ico",
+];
+
 /// The files at the top of an install that one device writes while it runs, named so that no
 /// build ever carries them (#835): the player's log (on Linux and Windows `NX_LOG` is unset and
 /// it writes `<install>/nx.log`, beside the data root) and the older names for it, and what
@@ -333,7 +347,9 @@ fn old_dir_of(install_dir: &Path) -> PathBuf {
 ///   is kept as `<entry>.recovered-N` in `install_dir`, never deleted. The device's runtime files
 ///   at the top of `.old` (`is_device_runtime_file`, its logs) are moved over the same way: one
 ///   the new install already has is a newer run's, so the old one is kept beside it as
-///   `<name>.recovered-N`.
+///   `<name>.recovered-N`. Each `LAUNCHER_FILES` entry in `.old` that `install_dir` lacks is
+///   moved over too; one `install_dir` has (the new build carried it) is left in `.old` and
+///   deleted with it.
 ///
 /// Without a `.old` this does nothing.
 pub fn recover_install(install_dir: &Path) -> Result<()> {
@@ -366,6 +382,15 @@ pub fn recover_install(install_dir: &Path) -> Result<()> {
             to = install_dir.join(format!("{entry}.recovered-{n}"));
         }
         fs::rename(&from, &to)?;
+    }
+    for &entry in LAUNCHER_FILES {
+        let (from, to) = (old_dir.join(entry), install_dir.join(entry));
+        // `symlink_metadata`: a launcher linked into the install moves as the link it is.
+        if fs::symlink_metadata(&from).is_ok() && fs::symlink_metadata(&to).is_err() {
+            // A rename, not a copy: a running launcher keeps running (Windows allows moving a
+            // running exe within its volume, and Unix keeps the same inode).
+            fs::rename(&from, &to)?;
+        }
     }
     fs::remove_dir_all(&old_dir)?;
     Ok(())
@@ -414,7 +439,9 @@ fn set_modes(_staged: &Path, _files: &[BundleFile]) -> Result<()> {
 /// drop from `staged` any device runtime file a hub from before #835 still bundled (its own
 /// logs, `is_device_runtime_file`), so the device's own are never replaced; then recover an interrupted earlier install (`recover_install`), rename `install_dir` to
 /// `<install_dir>.old`, rename `staged` to `install_dir`, move each `DEVICE_OWNED` entry from
-/// the old install into the new one (and the device's runtime files at its top, its logs), and delete `<install_dir>.old`. With no old
+/// the old install into the new one (and the device's runtime files at its top, its logs), then
+/// each `LAUNCHER_FILES` entry the new build lacks (so the launcher a Steam shortcut points at
+/// stays at its path), and delete `<install_dir>.old`. With no old
 /// `install_dir`, `staged` is just renamed. The island lives in `root/`, so it moves with it;
 /// the update flow backs it up before this runs (M7).
 /// The device-owned entries never leave the old install except into the new `install_dir`,
