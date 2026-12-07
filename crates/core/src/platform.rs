@@ -16,7 +16,9 @@ use std::path::PathBuf;
 #[cfg(all(test, feature = "hub", unix))]
 mod hub_file_tests {
     use super::*;
-    use crate::hub::{pair_in, read_peers, remove_peer, MemoryTransport, PairingSession};
+    use crate::hub::{
+        pair_device_in, pair_hub_in, read_peers, remove_peer, MemoryTransport, PairingSession,
+    };
     use std::fs;
 
     struct Folders(PathBuf);
@@ -44,28 +46,20 @@ mod hub_file_tests {
         }
     }
 
-    fn run_pair(
-        a: &AppDirs,
-        b: &AppDirs,
-        code: &str,
-    ) -> (Result<crate::hub::Peer>, Result<crate::hub::Peer>) {
+    // `a` is the hub (it records "client"), `b` the device (it records "hub").
+    fn run_pair(a: &AppDirs, b: &AppDirs) -> (Result<crate::hub::Peer>, Result<crate::hub::Peer>) {
         let (mut left, mut right) = MemoryTransport::pair();
+        let pairing = std::sync::Mutex::new(PairingSession::new());
         std::thread::scope(|scope| {
-            let first = scope.spawn(|| {
-                pair_in(
-                    &mut left,
-                    &mut PairingSession::new(code).unwrap(),
-                    "client",
-                    a,
-                )
-            });
-            let second = scope.spawn(|| {
-                pair_in(
-                    &mut right,
-                    &mut PairingSession::new(code).unwrap(),
-                    "hub",
-                    b,
-                )
+            let first = scope.spawn(|| pair_hub_in(&mut left, &pairing, "client", a));
+            let second = scope.spawn(|| pair_device_in(&mut right, "hub", b, &mut |_| true));
+            scope.spawn(|| loop {
+                let waiting = pairing.lock().unwrap().waiting();
+                if let Some(waiting) = waiting {
+                    pairing.lock().unwrap().answer(waiting.id, true);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
             });
             (first.join().unwrap(), second.join().unwrap())
         })
@@ -79,7 +73,7 @@ mod hub_file_tests {
         let folders = Folders::new();
         let (a, b) = (folders.dirs("a"), folders.dirs("b"));
         for _ in 0..2 {
-            let (left, right) = run_pair(&a, &b, "012345");
+            let (left, right) = run_pair(&a, &b);
             left.unwrap();
             right.unwrap();
             assert_eq!(read_peers(&a).unwrap().len(), 1);

@@ -125,32 +125,80 @@ pub extern "C" fn acnh_hub_android_paired(files: *const c_char) -> *mut c_char {
     })
 }
 
-/// Pair with a hub at `addr` (`ip:port`) using `code` and save the peer under `<files>/hub/`.
-/// Returns `""` on success, or a human-readable error message.
+/// The pairing attempt waiting for the person's answer: the hub's digits are on screen.
+struct PendingPair {
+    pairing: hub::DevicePairing,
+    dirs: AppDirs,
+    hub_name: String,
+    addr: SocketAddr,
+}
+
+static PENDING_PAIR: std::sync::Mutex<Option<PendingPair>> = std::sync::Mutex::new(None);
+
+/// Start pairing with the hub at `addr` (`ip:port`): runs the key exchange and returns JSON
+/// `{"digits": "NNNNNN"}` to show beside Codes match and Back, or `{"error": "..."}`. Answer it
+/// with `acnh_hub_android_pair_finish`. Numeric comparison (#822): nothing is typed.
 #[no_mangle]
-pub extern "C" fn acnh_hub_android_pair(
+pub extern "C" fn acnh_hub_android_pair_start(
     files: *const c_char,
     addr: *const c_char,
     hub_name: *const c_char,
-    code: *const c_char,
 ) -> *mut c_char {
     catch(|| {
-        let res = (|| -> std::result::Result<(), String> {
+        let res = (|| -> std::result::Result<String, String> {
             let files = cstr(files)?;
             let addr_str = cstr(addr)?;
             let hub_name = cstr(hub_name)?;
-            let code = cstr(code)?;
             let sock: SocketAddr = addr_str
                 .trim()
                 .parse()
                 .map_err(|_| format!("invalid hub address: {addr_str}"))?;
             let dirs = hub_dirs(Path::new(&files));
             let id = device_id(&dirs).map_err(|e| e.to_string())?;
-            hub::pair_hub(sock, &dirs, &id, hub_name.trim(), code.trim(), Os::Android)
+            let pairing =
+                hub::DevicePairing::connect(sock, &dirs, &id, hub_name.trim(), Os::Android)
+                    .map_err(|e| e.to_string())?;
+            let digits = pairing.digits().to_owned();
+            let mut pending = PENDING_PAIR.lock().unwrap_or_else(|e| e.into_inner());
+            // An attempt left open (the dialog was never answered) ends here as a Back.
+            if let Some(old) = pending.take() {
+                let _ = old.pairing.finish(false, &|| false);
+            }
+            *pending = Some(PendingPair {
+                pairing,
+                dirs,
+                hub_name: hub_name.trim().to_owned(),
+                addr: sock,
+            });
+            Ok(digits)
+        })();
+        match res {
+            Ok(digits) => serde_json::json!({ "digits": digits }).to_string(),
+            Err(e) => serde_json::json!({ "error": e }).to_string(),
+        }
+    })
+}
+
+/// The person's answer to the digits from `acnh_hub_android_pair_start`: Codes match (`true`)
+/// waits for the hub's and saves the peer and the hub under `<files>/hub/`; Back (`false`) ends
+/// the attempt. Returns `""` on success, or a human-readable error message.
+#[no_mangle]
+pub extern "C" fn acnh_hub_android_pair_finish(accept: bool) -> *mut c_char {
+    catch(move || {
+        let pending = PENDING_PAIR
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some(pending) = pending else {
+            return "no pairing is waiting: start pairing again".into();
+        };
+        let res = (|| -> std::result::Result<(), String> {
+            pending
+                .pairing
+                .finish(accept, &|| false)
                 .map_err(|e| e.to_string())?;
-            save_hub_config(&dirs, hub_name.trim(), &sock.to_string())
-                .map_err(|e| e.to_string())?;
-            Ok(())
+            save_hub_config(&pending.dirs, &pending.hub_name, &pending.addr.to_string())
+                .map_err(|e| e.to_string())
         })();
         match res {
             Ok(()) => String::new(),

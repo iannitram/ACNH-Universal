@@ -10,7 +10,10 @@ The About page in the launcher credits the same projects (app/src/vm/about.rs).
 - `crates/core/src/hub.rs`, `crates/core/tests/hub_discover.rs`, `hub_pair.rs`, `hub_transfer.rs`: adapted from
   [iannitram/totk-universal](https://github.com/iannitram/totk-universal/tree/80148e16e60b5ca5d34ca87d3ef3360567490352),
   commit `80148e16e60b5ca5d34ca87d3ef3360567490352`, MIT. Private-file creation from `hub.rs` moved into
-  `crates/core/src/platform.rs`. The source files carry no separate conflicting licence header. Their repository
+  `crates/core/src/platform.rs`. The pairing exchange no longer follows it: totk-universal's six-digit SPAKE2 code
+  (typed on the device) was replaced by our own numeric comparison in `crates/core/src/hub/pair.rs` (#822), and
+  `hub_pair.rs` keeps only its adapted peers-file cases. The source files carry no separate conflicting licence
+  header. Their repository
   licence is:
 
 MIT License
