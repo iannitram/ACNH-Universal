@@ -93,6 +93,20 @@ SOFTWARE.
   under the LLVM licence (licences/capstone/). Through `acnh-core` -> `acnh-recomp` it is also built into
   `acnh-runtime`, the players' and the Android and iOS apps' Rust library (below).
 
+## Bundled into a shipped build
+
+- Noto Sans Regular and Bold, version 2.015, the launcher's one font (English only for 1.0):
+  `app/ui/fonts/NotoSans-Regular.ttf` and `app/ui/fonts/NotoSans-Bold.ttf`, the unhinted TrueType files of the
+  official release `NotoSans-v2.015.zip` from
+  [notofonts/latin-greek-cyrillic](https://github.com/notofonts/latin-greek-cyrillic)
+  (https://github.com/notofonts/latin-greek-cyrillic/releases/tag/NotoSans-v2.015), copied unchanged and embedded
+  into acnh-app by the Slint build. Copyright 2022 The Noto Project Authors, SIL Open Font License 1.1
+  (`app/ui/fonts/OFL.txt`; release copy licences/noto-sans/OFL.txt). SHA-256:
+  - `NotoSans-Regular.ttf`: `f3961a9cde016d41a4879aecda1474d3a36d6bf54fa0e4643de029cc2248b0e8`
+  - `NotoSans-Bold.ttf`: `87cb2d84472a7d66da659ee47b6cdb9552326e8c128245231f191b6ac72529d9`
+  - `OFL.txt`: `cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a`
+  - the release zip: `0c34df072a3fa7efbb7cbf34950e1f971a4447cffe365d3a359e2d4089b958f5`
+
 ## Shipped with the desktop preparation
 
 - `zig`, the compiler the desktop preparation runs (`tools/zig/` in the release):

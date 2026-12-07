@@ -36,3 +36,6 @@ save-relay = { git = "https://github.com/iannitram/save-relay", rev = "1bb84b888
 
 [dev-dependencies]
 acnh-app = { path = ".", features = ["test-support"] }
+# Slint's headless testing backend (same licence as slint), for the window fit test in
+# app/tests/launcher_layout.rs. Never in a shipped build.
+i-slint-backend-testing = { version = "1.13", features = ["renderer-software"] }

@@ -1,5 +1,6 @@
 import { InputHints } from "hints.slint";
-import { VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 import { PadButton } from "continue.slint";
 
 export struct CreditEntry {
@@ -26,97 +27,112 @@ export component AboutPage inherits Rectangle {
 
     background: #172821;
 
-    VerticalBox {
-        padding: 24px;
-        spacing: 12px;
+    VerticalLayout {
+        padding-left: Theme.margin-x;
+        padding-right: Theme.margin-x;
+        padding-top: Theme.margin-y;
+        padding-bottom: Theme.margin-y;
+        spacing: Theme.spacing * 0.8;
 
         Text {
             text: "About";
-            font-size: 28px;
+            font-size: Theme.title;
             color: #f4f0e8;
             font-weight: 700;
         }
 
         Text {
             text: root.version;
-            font-size: 16px;
+            font-size: Theme.body;
             color: #d2dfd5;
+            wrap: word-wrap;
         }
 
         Text {
             text: "Upstream: " + root.upstream-credit;
-            font-size: 16px;
+            font-size: Theme.body;
             color: #d2dfd5;
+            wrap: word-wrap;
         }
 
-        Rectangle {
-            background: #283d35;
-            height: 1px;
-        }
-
-        Text {
-            text: "Fixes Offered Upstream (M8)";
-            font-size: 18px;
-            color: #f4f0e8;
-        }
-
-        if root.offered-fixes.length == 0: Text {
-            text: "No fixes offered upstream yet";
-            color: #8da394;
-            font-size: 14px;
-        }
-
-        for fix in root.offered-fixes: HorizontalBox {
-            spacing: 8px;
-            Text {
-                text: "• " + fix.title;
-                color: #d2dfd5;
-                font-size: 14px;
-            }
-            Text {
-                text: "(" + fix.link + ")";
-                color: #8da394;
-                font-size: 12px;
-            }
-        }
-
-        Rectangle {
-            background: #283d35;
-            height: 1px;
-        }
-
-        Text {
-            text: "Credits & Licences";
-            font-size: 18px;
-            color: #f4f0e8;
-        }
-
-        for c in root.credits: HorizontalBox {
-            spacing: 8px;
-            Text {
-                text: c.name + " (" + c.licence + ") - " + c.role;
-                color: #b8c7bb;
-                font-size: 13px;
-            }
-        }
-
-        Rectangle {
-            background: #283d35;
-            height: 1px;
-        }
-
-        Text {
-            text: root.slint-notice;
-            font-size: 13px;
-            color: #8da394;
-        }
-
-        Rectangle {
+        // The fixes and the credits scroll; Back stays on screen at every text size.
+        ScrollView {
             vertical-stretch: 1;
+            min-height: 0px;
+
+            VerticalLayout {
+                spacing: Theme.spacing * 0.8;
+                alignment: start;
+
+                Rectangle {
+                    background: #283d35;
+                    height: 1px;
+                }
+
+                Text {
+                    text: "Fixes Offered Upstream (M8)";
+                    font-size: Theme.body * 1.15;
+                    color: #f4f0e8;
+                    font-weight: 700;
+                }
+
+                if root.offered-fixes.length == 0: Text {
+                    text: "No fixes offered upstream yet";
+                    color: #8da394;
+                    font-size: Theme.body;
+                }
+
+                for fix in root.offered-fixes: VerticalLayout {
+                    Text {
+                        text: "• " + fix.title;
+                        color: #d2dfd5;
+                        font-size: Theme.body;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: "(" + fix.link + ")";
+                        color: #8da394;
+                        font-size: Theme.small;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    background: #283d35;
+                    height: 1px;
+                }
+
+                Text {
+                    text: "Credits & Licences";
+                    font-size: Theme.body * 1.15;
+                    color: #f4f0e8;
+                    font-weight: 700;
+                }
+
+                for c in root.credits: Text {
+                    text: c.name + " (" + c.licence + ") - " + c.role;
+                    color: #b8c7bb;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    background: #283d35;
+                    height: 1px;
+                }
+
+                Text {
+                    text: root.slint-notice;
+                    font-size: Theme.small;
+                    color: #8da394;
+                    wrap: word-wrap;
+                }
+            }
         }
 
         PadButton {
             text: "Back";
+            height: Theme.page-button-height;
             focused: true;
             clicked => {
                 root.back();
@@ -126,6 +142,7 @@ export component AboutPage inherits Rectangle {
             device: root.input-device;
             move-label: "";
             select-label: "";
+            pages-label: "Pages";
         }
     }
 }
