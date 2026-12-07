@@ -105,10 +105,13 @@ for font in "${own_fonts[@]}"; do
   printf '%s\n' "ACNH-Universal-v1.0.0-windows-x64\\source\\${font//\//\\}" | bash "$release" >/dev/null \
     || fail "the release check refused the backslash form of $font"
 done
-# Every font the repo tracks is on the list: a new one must be added (and to NOTICE), or every release fails.
+# Every font the repo tracks is on the list: a new one must be added (and to NOTICE), or every release fails. A git
+# that cannot read the repo fails here rather than finding no fonts.
+tracked_fonts=$(git -C "$root" ls-files -- '*.ttf' '*.otf' '*.TTF' '*.OTF') || fail "git could not list the repo's fonts"
+[ -n "$tracked_fonts" ] || fail "git found none of the repo's fonts"
 while IFS= read -r font; do
   case " ${own_fonts[*]} " in *" $font "*) ;; *) fail "a tracked font is not on the release allow-list: $font" ;; esac
-done < <(git -C "$root" ls-files -- '*.ttf' '*.otf' '*.TTF' '*.OTF')
+done <<<"$tracked_fonts"
 pass "the repo's own fonts pass the release check in source/, and each is in NOTICE"
 
 # Every other font is still refused: game fonts, another name, case, folder or type, and an own font's name in a
