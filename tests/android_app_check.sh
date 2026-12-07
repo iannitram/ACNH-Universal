@@ -7,6 +7,8 @@
 # 4. Home takes nothing from outside beyond the icon (#364): NativeActivity is not exported, only SignInReturn holds the
 #    acnhrecomp filter, and no install_from extra is read or written. The on-phone Prepare is gone (#721).
 # 5. runtime/src/platform_android_wrapper.cpp (and the Rust platform module) does not reference data_root.txt or /storage/emulated/0/.
+# 6. Every native method Home declares has its JNI export in platform_android_wrapper.cpp (a missing one is an
+#    UnsatisfiedLinkError only on a device: nativeEndGameForHome for "Change game folder", #838).
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -164,4 +166,20 @@ if [ "$rc" -eq 0 ]; then
     exit 1
 fi
 
-printf 'android_app_check: private storage manifest, Home as launcher, no LauncherActivity, no outside install_from or sign-in filter on Home, no on-phone Prepare, rules, and platform_android_wrapper.cpp OK\n'
+python3 - "$root/android/java/io/github/acnhrecomp/Home.java" "$plat" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    home = f.read()
+with open(sys.argv[2], encoding="utf-8") as f:
+    plat = f.read()
+natives = re.findall(r"\bnative\s+\w+\s+(\w+)\s*\(", home)
+if "nativeEndGameForHome" not in natives:
+    sys.exit("Home.java: nativeEndGameForHome (Change game folder ends the running game, #838) is not declared")
+for name in natives:
+    if not re.search(r"\bJava_io_github_acnhrecomp_Home_" + name + r"\s*\(", plat):
+        sys.exit(f"platform_android_wrapper.cpp: no JNI export for Home.{name}")
+PY
+
+printf 'android_app_check: private storage manifest, Home as launcher, no LauncherActivity, no outside install_from or sign-in filter on Home, no on-phone Prepare, rules, platform_android_wrapper.cpp, and the JNI exports of Home OK\n'

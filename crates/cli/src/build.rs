@@ -57,14 +57,18 @@ pub(crate) fn build(options: &BuildOptions) -> Result<i32> {
         None => Os::current(),
     };
     let vars = Vars::from_lookup(Os::current(), |name| std::env::var(name).ok())?;
-    // Every build holds the recompiled game: by default it is made in the data root's
-    // `prepared/` folder (not at a path baked in at compile time). Prepare's pre-flight refuses
-    // any folder inside a git work tree, `--out` or default, for every target (SPEC M14).
-    let out = options
-        .out
-        .clone()
-        .unwrap_or_else(|| default_build_out(Os::current(), &vars));
+    // Every build holds the recompiled game: by default it is made in the launcher's prepared
+    // folder (not at a path baked in at compile time), where Share this build finds it (#834).
+    // Prepare's pre-flight refuses any folder inside a git work tree, `--out` or default, for
+    // every target (SPEC M14).
     let dirs = AppDirs::new(&vars);
+    let out = match options.out.clone() {
+        Some(out) => out,
+        None => {
+            prepare::adopt_old_build_folder(Os::current(), &dirs)?;
+            default_build_out(Os::current(), &vars)
+        }
+    };
     let request = prepare::local_request(
         &dirs,
         &vars.home,
@@ -99,17 +103,39 @@ pub(crate) fn build(options: &BuildOptions) -> Result<i32> {
     Ok(0)
 }
 
-/// Where `build` makes its output without `--out`: the data root's `prepared/` folder.
+/// Where `build` makes its output without `--out`: the launcher's prepared folder
+/// (`prepare::prepared_folder`), the one the launcher's Prepare, Share this build and
+/// `hub serve` use too (#834).
 pub(crate) fn default_build_out(os: Os, vars: &Vars) -> PathBuf {
-    AppDirs::for_os(os, vars).data_root().join("prepared")
+    prepare::prepared_folder(os, &AppDirs::for_os(os, vars))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// `build`'s default is the launcher's prepared folder for a contained install on each
+    /// OS, so the launcher's hub finds what `build` made (#834).
     #[test]
-    fn the_default_build_folder_is_under_the_data_root() {
+    fn the_default_build_folder_is_the_launcher_s_prepared_folder_on_each_os() {
+        for os in [Os::Linux, Os::Windows, Os::Mac] {
+            let vars = Vars::from_lookup(os, |name| match name {
+                "HOME" | "USERPROFILE" => Some("/home/player".to_owned()),
+                "LOCALAPPDATA" | "APPDATA" => Some("/home/player/AppData".to_owned()),
+                _ => None,
+            })
+            .unwrap();
+            let dirs = AppDirs::for_os(os, &vars);
+            assert_eq!(
+                default_build_out(os, &vars),
+                prepare::prepared_folder(os, &dirs),
+                "{os:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_build_folder_is_under_the_launcher_s_data() {
         let vars = Vars::from_lookup(Os::current(), |name| match name {
             "HOME" | "USERPROFILE" => Some("/home/player".to_owned()),
             "LOCALAPPDATA" | "APPDATA" => Some("/home/player/AppData".to_owned()),
@@ -118,10 +144,9 @@ mod tests {
         .unwrap();
         let out = default_build_out(Os::current(), &vars);
         assert!(
-            out.starts_with(AppDirs::for_os(Os::current(), &vars).data_root()),
+            out.starts_with(AppDirs::for_os(Os::current(), &vars).data),
             "{out:?}"
         );
-        assert!(out.ends_with("prepared"));
         assert!(!out.starts_with(env!("CARGO_MANIFEST_DIR")));
     }
 }

@@ -75,7 +75,9 @@ Prepare from a copy of the game folder.
    the player only, so a pull from it ends with "Player received. … Prepare the game on this device to finish setup."
    A satellite starts the command line's hub instead: `acnh-universal hub serve --address <ip:port> --name
    strix-halo --hub strix-halo --out ~/.local/share/acnh-universal/builds --pair --prepared <folder>`, where
-   `<folder>/linux/` holds the prepared game (`analysis/`, `romfs.pak`, `spirv.pak`, `fonts/`, `aoc/`). Today the
+   `<folder>/linux/` holds the prepared game (`analysis/`, `romfs.pak`, `spirv.pak`, `fonts/`, `aoc/`). Without
+   `--prepared` it shares the game `acnh-universal build` made on the hub, in the launcher's prepared folder
+   (`~/.local/share/acnh-universal/prepare`, the one the launcher's **Share this build** uses too, #834). Today the
    copy must have its links resolved: a prepared folder with links in it is refused (#666). When a device asks to
    pair, the hub prints `<device> wants to pair: <six digits>` and asks `y/n`: answer `y` only when the device shows
    the same digits. Pairing stays open 5 minutes and allows 3 refused tries; each try waits 2 minutes for both
@@ -151,7 +153,8 @@ both in your Dropbox. The tablet or phone downloads the game into the app.
      access to all files, copies the game into its private storage, then offers to delete the copy.
    The app never prepares the game itself: a folder with only `exefs/` and `romfs/` is refused.
 4. Once the game is in, opening the app goes straight into the game. Long-press the icon and choose **Change game
-   folder** to come back to the first screen.
+   folder** to come back to the first screen: while the game runs, this closes it first (your island is saved, as
+   when the app is closed) and then shows the first screen, where a new download waits.
 
 ## Save sync
 

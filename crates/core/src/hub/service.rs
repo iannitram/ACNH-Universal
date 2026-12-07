@@ -173,11 +173,23 @@ fn save_record(dirs: &AppDirs, mut record: DeviceRecord, build_only: bool) -> Re
 
 /// The folder a hub serves prepared data for `target` from: Android's is the prepared folder
 /// itself (as it always was), Linux's and Windows's are the `linux` and `windows` folders in it,
-/// since each target is prepared on its own.
+/// since each target is prepared on its own. A Linux or Windows hub's own prepared folder
+/// (`prepare::prepared_folder`, with the game at its top and no `linux` or `windows` in it),
+/// which the launcher's Share this build and `hub serve` without `--prepared` hand the hub,
+/// is served as it is (#834): a hub's role serves only one of the two, and an Android tree (its
+/// game library at the top) is never served to a PC.
 pub fn prepared_root(root: &Path, target: Os) -> PathBuf {
     match target {
         Os::Android => root.to_path_buf(),
-        other => root.join(other.key()),
+        other => {
+            let folder = root.join(other.key());
+            let own =
+                root.join("analysis/main.bin").is_file() && !root.join("libacnh_game.so").exists();
+            if !folder.is_dir() && own {
+                return root.to_path_buf();
+            }
+            folder
+        }
     }
 }
 
@@ -478,6 +490,34 @@ fn send_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hub's own flat prepared folder is served to a PC of its target; the `<data>/linux`
+    /// layout of `hub serve --prepared <data>` and an Android tree keep their meaning (#834).
+    #[test]
+    fn a_hub_s_own_prepared_folder_is_served_as_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let flat = root.path().join("prepare");
+        std::fs::create_dir_all(flat.join("analysis")).unwrap();
+        std::fs::write(flat.join("analysis/main.bin"), b"synthetic").unwrap();
+        assert_eq!(prepared_root(&flat, Os::Linux), flat);
+        assert_eq!(prepared_root(&flat, Os::Windows), flat);
+        assert_eq!(prepared_root(&flat, Os::Android), flat);
+
+        let split = root.path().join("split");
+        std::fs::create_dir_all(split.join("analysis")).unwrap();
+        std::fs::write(split.join("analysis/main.bin"), b"synthetic").unwrap();
+        std::fs::create_dir_all(split.join("linux")).unwrap();
+        assert_eq!(prepared_root(&split, Os::Linux), split.join("linux"));
+
+        let android = root.path().join("android");
+        std::fs::create_dir_all(android.join("analysis")).unwrap();
+        std::fs::write(android.join("analysis/main.bin"), b"synthetic").unwrap();
+        std::fs::write(android.join("libacnh_game.so"), b"synthetic").unwrap();
+        assert_eq!(prepared_root(&android, Os::Linux), android.join("linux"));
+
+        let empty = root.path().join("empty");
+        assert_eq!(prepared_root(&empty, Os::Windows), empty.join("windows"));
+    }
 
     #[test]
     fn pairing_context_rejects_changed_label_or_target_without_remembering() {

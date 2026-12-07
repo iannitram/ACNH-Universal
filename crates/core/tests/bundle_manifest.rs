@@ -177,3 +177,23 @@ fn verify_reports_the_first_bad_file_in_order() {
     fs::remove_dir_all(&d).unwrap();
     assert_eq!(err, "Build hub: b.txt does not match the bundle");
 }
+
+#[test]
+fn manifest_leaves_out_the_devices_logs_at_the_top_only() {
+    let d = tmp("man-logs");
+    put(&d, "a.txt", b"abc");
+    for log in [
+        "nx.log",
+        "nx.log.prev",
+        "nx_play.log",
+        "nx-20261207-101500-4242.log",
+        "nx.tmp-4242",
+        "desktop.ini",
+    ] {
+        put(&d, log, b"the hub's own run");
+    }
+    put(&d, "sub/nx.log", b"hello\n");
+    let b = manifest(&d, Os::Linux, "3.0.3", "c").unwrap();
+    fs::remove_dir_all(&d).unwrap();
+    assert_eq!(b.files, [f("a.txt", 3, ABC), f("sub/nx.log", 6, HELLO)]);
+}

@@ -60,6 +60,47 @@ pub const LAUNCHER_FILES: &[&str] = &[
     "acnhrecomp.ico",
 ];
 
+/// The files at the top of an install that one device writes while it runs, named so that no
+/// build ever carries them (#835): the player's log (on Linux and Windows `NX_LOG` is unset and
+/// it writes `<install>/nx.log`, beside the data root) and the older names for it, and what
+/// Finder and Explorer leave in a folder. Each run's own log beside them,
+/// `nx-YYYYMMDD-HHMMSS-<pid>.log` (or `nx_play-...`), and the `nx.tmp-<pid>` a run leaves when it
+/// could not link `nx.log`, are matched by pattern in `is_device_runtime_file`.
+pub const DEVICE_RUNTIME_FILES: &[&str] = &[
+    "nx.log",
+    "nx.log.prev",
+    "nx_play.log",
+    "nx_play.log.prev",
+    ".ds_store",
+    "desktop.ini",
+];
+
+/// True when `rel_path` (relative, with `/`) is a file one device wrote at the top of its
+/// install while running: a name in `DEVICE_RUNTIME_FILES` (in any case), a run log
+/// (`nx-` or `nx_play-`, then `YYYYMMDD-HHMMSS-<pid>.log`) or `nx.tmp-<pid>`. Only the top
+/// level counts: a file of that name deeper in the build is the build's. `manifest` leaves
+/// these out, `install` keeps the device's own and never the ones a bundle brings, and the
+/// prepared-set serve refuses them.
+pub fn is_device_runtime_file(rel_path: &str) -> bool {
+    if rel_path.contains('/') {
+        return false;
+    }
+    let name = rel_path.to_ascii_lowercase();
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let run_log = ["nx-", "nx_play-"].iter().any(|stem| {
+        name.strip_prefix(stem)
+            .and_then(|rest| rest.strip_suffix(".log"))
+            .is_some_and(|rest| {
+                let parts: Vec<_> = rest.split('-').collect();
+                matches!(parts.as_slice(), [day, time, pid]
+                    if day.len() == 8 && digits(day) && time.len() == 6 && digits(time) && digits(pid))
+            })
+    });
+    DEVICE_RUNTIME_FILES.contains(&name.as_str())
+        || run_log
+        || name.strip_prefix("nx.tmp-").is_some_and(digits)
+}
+
 /// True when a path (relative, with `/`) must never be in a bundle: a file name ending, in any
 /// case, in `.nsp`, `.xci`, `.nca`, `.nsz`, `.xcz`, `.nso`, `.pak` or `.keys`; a file whose
 /// name starts with `lib` and contains `_game.` (the game library); any path with a part
@@ -195,7 +236,8 @@ pub fn from_text(text: &str) -> Result<Bundle> {
 }
 
 /// The bundle of a build folder: every file under `dir` (recursively; folders themselves are
-/// not listed), skipping anything in `DEVICE_OWNED`; a forbidden file is the `from_text`
+/// not listed), skipping anything in `DEVICE_OWNED` and the device's runtime files
+/// (`is_device_runtime_file`: the hub's own logs never go to another device); a forbidden file is the `from_text`
 /// refusal error. `build_id` is the first 16 hex digits of the SHA-256 of all the
 /// `file <size> <sha256> <path>\n` lines joined in order.
 pub fn manifest(dir: &Path, target: Os, version: &str, commit: &str) -> Result<Bundle> {
@@ -209,7 +251,10 @@ pub fn manifest(dir: &Path, target: Os, version: &str, commit: &str) -> Result<B
                 .map(|part| part.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            if relative.components().count() == 1 && DEVICE_OWNED.contains(&rel_path.as_str()) {
+            if relative.components().count() == 1
+                && (DEVICE_OWNED.contains(&rel_path.as_str())
+                    || (is_device_runtime_file(&rel_path) && !entry.file_type()?.is_dir()))
+            {
                 continue;
             }
             if entry.file_type()?.is_dir() {
@@ -269,9 +314,10 @@ pub fn verify(b: &Bundle, dir: &Path) -> Result<()> {
 
 /// A cheap `verify`: every file of `b` in `dir` exists with the listed size, with no file read
 /// or hashed. The first that is missing or differs is `Error::Hub("<path> does not match the
-/// bundle")`.
+/// bundle")`. The device's runtime files (`is_device_runtime_file`) are not checked: a bundle
+/// published before #835 may list the hub's `nx.log`, and the installed one is the device's own.
 pub fn check_sizes(b: &Bundle, dir: &Path) -> Result<()> {
-    for file in &b.files {
+    for file in b.files.iter().filter(|f| !is_device_runtime_file(&f.path)) {
         let matches = fs::metadata(dir.join(&file.path))
             .ok()
             .is_some_and(|meta| meta.is_file() && meta.len() == file.size);
@@ -298,9 +344,12 @@ fn old_dir_of(install_dir: &Path) -> PathBuf {
 /// - `<install_dir>.old` beside a new `install_dir` (killed while the device-owned entries
 ///   moved across): each `DEVICE_OWNED` entry still in `.old` and missing from `install_dir`
 ///   is moved over; `.old` is deleted only when none is left in it. An entry present in both
-///   is kept as `<entry>.recovered-N` in `install_dir`, never deleted. Each `LAUNCHER_FILES`
-///   entry in `.old` that `install_dir` lacks is moved over too; one `install_dir` has (the new
-///   build carried it) is left in `.old` and deleted with it.
+///   is kept as `<entry>.recovered-N` in `install_dir`, never deleted. The device's runtime files
+///   at the top of `.old` (`is_device_runtime_file`, its logs) are moved over the same way: one
+///   the new install already has is a newer run's, so the old one is kept beside it as
+///   `<name>.recovered-N`. Each `LAUNCHER_FILES` entry in `.old` that `install_dir` lacks is
+///   moved over too; one `install_dir` has (the new build carried it) is left in `.old` and
+///   deleted with it.
 ///
 /// Without a `.old` this does nothing.
 pub fn recover_install(install_dir: &Path) -> Result<()> {
@@ -312,7 +361,15 @@ pub fn recover_install(install_dir: &Path) -> Result<()> {
         fs::rename(&old_dir, install_dir)?;
         return Ok(());
     }
-    for &entry in KEPT_ON_INSTALL {
+    let mut kept: Vec<String> = KEPT_ON_INSTALL.iter().map(|&e| e.to_string()).collect();
+    for entry in fs::read_dir(&old_dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type()?.is_file() && is_device_runtime_file(&name) {
+            kept.push(name);
+        }
+    }
+    for entry in &kept {
         let from = old_dir.join(entry);
         if !from.exists() {
             continue;
@@ -379,11 +436,12 @@ fn set_modes(_staged: &Path, _files: &[BundleFile]) -> Result<()> {
 }
 
 /// Installs a checked build: `verify(b, staged)` first (nothing changes if it fails); then
-/// recover an interrupted earlier install (`recover_install`), rename `install_dir` to
+/// drop from `staged` any device runtime file a hub from before #835 still bundled (its own
+/// logs, `is_device_runtime_file`), so the device's own are never replaced; then recover an interrupted earlier install (`recover_install`), rename `install_dir` to
 /// `<install_dir>.old`, rename `staged` to `install_dir`, move each `DEVICE_OWNED` entry from
-/// the old install into the new one, then each `LAUNCHER_FILES` entry the new build lacks
-/// (so the launcher a Steam shortcut points at stays at its path), and delete
-/// `<install_dir>.old`. With no old
+/// the old install into the new one (and the device's runtime files at its top, its logs), then
+/// each `LAUNCHER_FILES` entry the new build lacks (so the launcher a Steam shortcut points at
+/// stays at its path), and delete `<install_dir>.old`. With no old
 /// `install_dir`, `staged` is just renamed. The island lives in `root/`, so it moves with it;
 /// the update flow backs it up before this runs (M7).
 /// The device-owned entries never leave the old install except into the new `install_dir`,
@@ -394,7 +452,15 @@ fn set_modes(_staged: &Path, _files: &[BundleFile]) -> Result<()> {
 /// old install after the swap is not reported, and the next install removes it.
 pub fn install(b: &Bundle, staged: &Path, install_dir: &Path) -> Result<()> {
     verify(b, staged)?;
-    set_modes(staged, &b.files)?;
+    let (hubs_own, build): (Vec<BundleFile>, Vec<BundleFile>) = b
+        .files
+        .iter()
+        .cloned()
+        .partition(|f| is_device_runtime_file(&f.path));
+    for file in &hubs_own {
+        fs::remove_file(staged.join(&file.path))?;
+    }
+    set_modes(staged, &build)?;
     recover_install(install_dir)?;
 
     if !install_dir.exists() {

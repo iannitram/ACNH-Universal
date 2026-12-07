@@ -606,3 +606,52 @@ fn a_hub_without_pairing_armed_tells_the_device_so() {
     );
     host.stop();
 }
+
+#[test]
+fn a_pull_never_brings_the_hubs_logs_or_replaces_the_devices() {
+    let folders = Folders::new();
+    let install = install_folder(&folders, "install", 1000, 3);
+    for (name, text) in [
+        ("nx.log", "the hub's log"),
+        ("nx.log.prev", "the hub's older log"),
+        ("nx-20261202-210604-1234.log", "the hub's run"),
+    ] {
+        fs::write(install.join(name), text).unwrap();
+    }
+    let builds = folders.path("builds");
+    let published = hub::publish_build(&builds, &install, Os::Linux, "3.0.3", "abc").unwrap();
+    let paths: Vec<_> = published.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["lib/big.bin", "player"]);
+    let served = builds.join(&published.build_id);
+    assert!(!served.join("nx.log").exists() && !served.join("nx.log.prev").exists());
+
+    let host = host(&folders, &builds);
+    let client = folders.dirs("client");
+    pair(&host, host.address(), &client, "handheld", Os::Linux, true)
+        .0
+        .unwrap();
+    let target = client.install();
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("nx.log"), "the handheld's log").unwrap();
+    fs::write(target.join("player"), "an older player").unwrap();
+    let staged = hub::resume_dir(&client).unwrap();
+    let pulled = hub::pull_hub(
+        host.address(),
+        &client,
+        "handheld",
+        "hub",
+        Os::Linux,
+        &staged,
+    )
+    .unwrap();
+    assert_eq!(pulled, published);
+    bundle::install(&pulled, &staged, &target).unwrap();
+    assert_eq!(fs::read(target.join("player")).unwrap(), vec![3; 1000]);
+    assert_eq!(
+        fs::read_to_string(target.join("nx.log")).unwrap(),
+        "the handheld's log"
+    );
+    assert!(!target.join("nx.log.prev").exists());
+    assert!(!target.join("nx-20261202-210604-1234.log").exists());
+    host.stop();
+}

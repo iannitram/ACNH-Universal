@@ -2,7 +2,8 @@
 // and starts the game (android.app.NativeActivity, lib<game>.so), with saves/settings/logs in <files>/root/.
 // The APK holds no game, and prepares none: the game comes prepared from the owner's own Dropbox (GameDownload),
 // a paired hub on the home network (HubPull), or a folder prepared on a computer and copied to the device. The
-// launcher icon's shortcut "Change game folder" (res/xml/shortcuts.xml) opens this screen again.
+// launcher icon's shortcut "Change game folder" (res/xml/shortcuts.xml) opens this screen again, ending the game
+// first when it runs (#838).
 // Save sync (issue #81, Relay): before the game starts, the island is pulled from the owner's Dropbox through
 // save-relay, with its dialogs here; "Set up save sync" signs in (the first start also offers it once).
 package io.github.acnhrecomp;
@@ -70,14 +71,35 @@ public class Home extends Activity {
     private static native String nativeLoadGame(String folder, String files);
     // platform_android.cpp: true once the game runs in this process (leaving the game ends the process).
     private static native boolean nativeGameRunning();
+    // platform_android.cpp: ends the running game as Android's destroy does (the island's bounded push, #354), which
+    // then asks for this screen again in a new process. False when no game runs here.
+    private static native boolean nativeEndGameForHome();
 
-    // Whatever brought this screen up while the game runs (a notification, the launcher, the sign-in return, the
-    // "Change game folder" shortcut), the game is the screen to go back to. Starting it again would put a second
-    // NativeActivity on its window and freeze the picture (#758). An error the game itself sends here is still shown.
-    private boolean backToGame(Intent intent) {
-        if (!CPU_MISSING.isEmpty() || (intent != null && intent.getStringExtra("error") != null)) return false;
-        if (!nativeGameRunning()) return false;
-        finish();
+    // Whatever brought this screen up while the game runs (a notification, the launcher, the sign-in return), the game
+    // is the screen to go back to. Starting it again would put a second NativeActivity on its window and freeze the
+    // picture (#758). An error the game itself sends here is still shown. "Change game folder" (pick) ends the game
+    // instead (#838): this screen says so while the island is pushed, and comes back with its own buttons.
+    // True when this screen has nothing more to do here.
+    private boolean gameFirst(Intent intent) {
+        boolean cpuOk = CPU_MISSING.isEmpty();
+        int what = HomeArrival.decide(cpuOk, intent != null && intent.getStringExtra("error") != null,
+                cpuOk && nativeGameRunning(), intent != null && intent.getBooleanExtra("pick", false));
+        if (what == HomeArrival.BACK_TO_GAME) {
+            finish();
+            return true;
+        }
+        if (what != HomeArrival.END_GAME) return false;
+        box = Screen.page(this, "ACNH Universal");
+        message = Screen.text(this, t("Closing the game and saving your island...",
+                "Fechando o jogo e salvando a sua ilha..."), 16, Screen.TEXT);
+        box.addView(message);
+        box.addView(new ProgressBar(this));
+        // After this screen's first frame: the push holds the main thread (about 3 s at most), with the text up.
+        getWindow().getDecorView().post(() -> {
+            if (nativeEndGameForHome()) return;
+            GameDownload.finished = false;  // the game ended meanwhile: this screen's own buttons
+            show(null);
+        });
         return true;
     }
 
@@ -110,7 +132,7 @@ public class Home extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        if (backToGame(getIntent())) return;
+        if (gameFirst(getIntent())) return;
         if (Relay.running()) {  // a pull is waiting (on a dialog, or the browser's sign-in): this screen shows it
             box = Screen.page(this, "ACNH Universal");
             box.addView(Screen.text(this, t("Syncing your island with Dropbox...", "Sincronizando a sua ilha com o Dropbox..."),
@@ -150,7 +172,7 @@ public class Home extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (backToGame(intent)) return;
+        if (gameFirst(intent)) return;
         if (!Relay.running() && intent != null && intent.getBooleanExtra("pick", false)) {
             GameDownload.finished = false;
             show(null);

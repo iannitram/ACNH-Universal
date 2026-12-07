@@ -13,6 +13,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let os = Os::current();
     let vars = Vars::from_lookup(os, |name| std::env::var(name).ok())?;
     let dirs = AppDirs::for_os(os, &vars);
+    // A game an older `acnh-universal build` left in its old folder moves into the prepared
+    // folder, where Prepare, Continue and Share this build look (#834).
+    if let Err(error) = acnh_core::prepare::adopt_old_build_folder(os, &dirs) {
+        eprintln!("could not move the game build made here into the prepared folder: {error}");
+    }
     let launcher = std::env::current_exe()?;
     let picture = acnh_core::steam::launcher_picture(&dirs);
     let config = ShellConfig {

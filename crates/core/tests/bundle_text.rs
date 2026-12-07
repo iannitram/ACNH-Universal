@@ -213,3 +213,33 @@ fn a_player_build_is_allowed() {
         false,
     );
 }
+
+#[test]
+fn a_devices_runtime_files_are_named_at_the_top_of_an_install_only() {
+    use acnh_core::bundle::{is_device_runtime_file, DEVICE_RUNTIME_FILES};
+    assert!(
+        DEVICE_RUNTIME_FILES.contains(&"nx.log") && DEVICE_RUNTIME_FILES.contains(&"nx.log.prev")
+    );
+    for (p, want) in [
+        ("nx.log", true),
+        ("NX.LOG", true),
+        ("nx.log.prev", true),
+        ("nx_play.log", true),
+        ("nx_play.log.prev", true),
+        ("nx-20261207-101500-4242.log", true),
+        ("nx_play-20261207-101500-1.log", true),
+        ("nx.tmp-4242", true),
+        ("desktop.ini", true),
+        (".DS_Store", true),
+        ("nx-2026127-101500-4242.log", false),
+        ("nx-20261207-101500-.log", false),
+        ("nx-20261207-101500-42a.log", false),
+        ("nx.tmp-", false),
+        ("nx.log.old", false),
+        ("acnh", false),
+        ("lib/nx.log", false),
+        ("mods/speedfix60/romfs/nx.log", false),
+    ] {
+        assert_eq!(is_device_runtime_file(p), want, "{p}");
+    }
+}
