@@ -1,15 +1,24 @@
 import { InputHints } from "hints.slint";
 import { Theme } from "theme.slint";
 
-export enum SettingsControl { profile, resolution, frame-cap, ptbr, speedfix, text-size, data-folder, relay-sign-in, relay-off, back }
+export enum SettingsControl { profile, resolution, frame-cap, ptbr, speedfix, text-size, data-folder, steam, hub-pair, hub-forget, hub-autostart, relay-sign-in, relay-off, back }
 
 // One row: its label, and its value on the right. Both wrap, so a long value at Larger text
-// takes a second line instead of pushing the row off the page.
+// takes a second line instead of pushing the row off the page. A message (Add to Steam's
+// reason) goes under them, inside the row, so scrolling to the row shows it too.
 export component SettingsRow inherits Rectangle {
     in property <string> label;
     in property <string> value;
+    in property <string> message;
     in property <bool> selected;
     callback activate();
+    // Selected: the page scrolls so the row is on screen (its top on the window, its height).
+    callback reveal(length, length);
+    changed selected => {
+        if (self.selected) {
+            self.reveal(self.absolute-position.y, self.height);
+        }
+    }
 
     accessible-role: button;
     accessible-label: root.label;
@@ -21,14 +30,18 @@ export component SettingsRow inherits Rectangle {
     border-radius: Theme.radius * 0.6;
     background: touch.has-hover ? #29453a : #22382e;
 
-    inner := HorizontalLayout {
+    inner := VerticalLayout {
         padding-left: Theme.spacing;
         padding-right: Theme.spacing;
         padding-top: Theme.spacing * 0.3;
         padding-bottom: Theme.spacing * 0.3;
-        spacing: Theme.spacing;
-        Text { text: root.label; color: white; font-size: Theme.body; vertical-alignment: center; horizontal-stretch: 3; wrap: word-wrap; }
-        if root.value != "": Text { text: root.value; color: #f7d681; font-size: Theme.body; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 2; wrap: word-wrap; }
+        alignment: center;
+        HorizontalLayout {
+            spacing: Theme.spacing;
+            Text { text: root.label; color: white; font-size: Theme.body; vertical-alignment: center; horizontal-stretch: 3; wrap: word-wrap; }
+            if root.value != "": Text { text: root.value; color: #f7d681; font-size: Theme.body; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 2; wrap: word-wrap; }
+        }
+        if root.message != "": Text { text: root.message; color: #f7d681; font-size: Theme.small; wrap: word-wrap; }
     }
 
     touch := TouchArea { clicked => { root.activate(); } }
@@ -45,6 +58,12 @@ component FolderRow inherits Rectangle {
     // Why opening it failed, under the folder.
     in property <string> message;
     callback activate();
+    callback reveal(length, length);
+    changed selected => {
+        if (self.selected) {
+            self.reveal(self.absolute-position.y, self.height);
+        }
+    }
 
     accessible-role: button;
     accessible-label: root.label;
@@ -73,8 +92,9 @@ component FolderRow inherits Rectangle {
 }
 
 // The Settings page: the device profile with its resolution and frame cap, the fan mod
-// switches and the text size on the left; the data folder, the save sync rows and Back on the
-// right. Rust owns the focus (`focused`) and every value; a click calls back and Rust saves it.
+// switches, the text size, the data folder and Add to Steam on the left; the hub rows, the save
+// sync rows and Back on the right, so the focus order reads down one column, then the other.
+// Rust owns the focus (`focused`) and every value; a click calls back and Rust saves it.
 export component SettingsPage inherits Rectangle {
     in property <int> input-device;
     in property <string> profile;
@@ -94,11 +114,34 @@ export component SettingsPage inherits Rectangle {
     in property <bool> relay-has-off;
     in property <string> relay-off;
     in property <string> relay-message;
+    // Add to Steam: shown where a Steam install is found.
+    in property <bool> steam-shown;
+    in property <string> steam-label;
+    in property <string> steam-value;
+    in property <string> steam-message;
+    // The hub rows: the paired hub, Forget this hub while one is paired, and Start the hub
+    // when the launcher opens on a device that can be a hub.
+    in property <string> hub-line;
+    in property <bool> hub-paired;
+    in property <string> hub-forget;
+    in property <bool> hub-capable;
+    in property <bool> hub-autostart;
+    in property <string> hub-message;
     callback activate(SettingsControl);
     callback set-ptbr(bool);
     callback set-speedfix(bool);
     callback relay-activate(SettingsControl);
     callback back();
+
+    // Scroll the rows so one at `top` (on the window) and `height` tall is in view.
+    function reveal-row(top: length, height: length) {
+        let shown = top - flick.absolute-position.y;
+        if (shown < 0px) {
+            flick.content-y = min(0px, flick.content-y - shown);
+        } else if (shown + height > flick.height) {
+            flick.content-y = max(flick.height - flick.content-height, flick.content-y - (shown + height - flick.height));
+        }
+    }
 
     background: #172821;
     clip: true;
@@ -110,87 +153,135 @@ export component SettingsPage inherits Rectangle {
         spacing: Theme.spacing * 0.6;
         Text { text: "Settings"; color: white; font-size: Theme.title; font-weight: 700; }
         Text { text: "The fan translation and SpeedFix apply when you Prepare again."; color: #d2dfd5; font-size: Theme.small; wrap: word-wrap; }
-        HorizontalLayout {
-            spacing: Theme.spacing;
-            // The left column is a little wider: its rows have a label and a value.
-            VerticalLayout {
-                horizontal-stretch: 1.25;
-                // Share the width by stretch alone: a long line of wrapping text would
-                // otherwise claim it all.
-                preferred-width: 0px;
-                alignment: start;
-                spacing: Theme.spacing * 0.5;
-                SettingsRow {
-                    label: "Device profile";
-                    value: root.profile;
-                    selected: root.focused == SettingsControl.profile;
-                    activate => { root.activate(SettingsControl.profile); }
+        // The rows scroll when they do not all fit (Larger text on a short screen); the focused
+        // row is always scrolled into view, so the D-pad reaches every row.
+        flick := Flickable {
+            vertical-stretch: 1;
+            min-height: 0px;
+            content-width: self.width;
+            content-height: max(self.height, columns.preferred-height);
+            columns := HorizontalLayout {
+                width: flick.width;
+                height: flick.content-height;
+                spacing: Theme.spacing;
+                // The left column is a little wider: its rows have a label and a value.
+                VerticalLayout {
+                    horizontal-stretch: 1.25;
+                    // Share the width by stretch alone: a long line of wrapping text would
+                    // otherwise claim it all.
+                    preferred-width: 0px;
+                    alignment: start;
+                    spacing: Theme.spacing * 0.5;
+                    SettingsRow {
+                        label: "Device profile";
+                        value: root.profile;
+                        selected: root.focused == SettingsControl.profile;
+                        activate => { root.activate(SettingsControl.profile); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    SettingsRow {
+                        label: "Resolution";
+                        value: root.resolution;
+                        selected: root.focused == SettingsControl.resolution;
+                        activate => { root.activate(SettingsControl.resolution); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    SettingsRow {
+                        label: "Frame cap";
+                        value: root.frame-cap;
+                        selected: root.focused == SettingsControl.frame-cap;
+                        activate => { root.activate(SettingsControl.frame-cap); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    SettingsRow {
+                        label: "Brazilian Portuguese fan translation";
+                        value: root.ptbr ? "On" : "Off";
+                        selected: root.focused == SettingsControl.ptbr;
+                        activate => { root.set-ptbr(!root.ptbr); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    SettingsRow {
+                        label: "60 FPS SpeedFix (3.0.2 and 3.0.3)";
+                        value: root.speedfix ? "On" : "Off";
+                        selected: root.focused == SettingsControl.speedfix;
+                        activate => { root.set-speedfix(!root.speedfix); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    SettingsRow {
+                        label: "Text size";
+                        value: root.text-size;
+                        selected: root.focused == SettingsControl.text-size;
+                        activate => { root.activate(SettingsControl.text-size); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    FolderRow {
+                        label: root.can-open-folder ? "Open data folder" : "Data folder";
+                        folder: root.data-folder;
+                        opens: root.can-open-folder;
+                        selected: root.focused == SettingsControl.data-folder;
+                        message: root.folder-message;
+                        activate => { root.activate(SettingsControl.data-folder); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    if root.steam-shown: SettingsRow {
+                        label: root.steam-label;
+                        value: root.steam-value;
+                        message: root.steam-message;
+                        selected: root.focused == SettingsControl.steam;
+                        activate => { root.activate(SettingsControl.steam); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
                 }
-                SettingsRow {
-                    label: "Resolution";
-                    value: root.resolution;
-                    selected: root.focused == SettingsControl.resolution;
-                    activate => { root.activate(SettingsControl.resolution); }
-                }
-                SettingsRow {
-                    label: "Frame cap";
-                    value: root.frame-cap;
-                    selected: root.focused == SettingsControl.frame-cap;
-                    activate => { root.activate(SettingsControl.frame-cap); }
-                }
-                SettingsRow {
-                    label: "Brazilian Portuguese fan translation";
-                    value: root.ptbr ? "On" : "Off";
-                    selected: root.focused == SettingsControl.ptbr;
-                    activate => { root.set-ptbr(!root.ptbr); }
-                }
-                SettingsRow {
-                    label: "60 FPS SpeedFix (3.0.2 and 3.0.3)";
-                    value: root.speedfix ? "On" : "Off";
-                    selected: root.focused == SettingsControl.speedfix;
-                    activate => { root.set-speedfix(!root.speedfix); }
-                }
-                SettingsRow {
-                    label: "Text size";
-                    value: root.text-size;
-                    selected: root.focused == SettingsControl.text-size;
-                    activate => { root.activate(SettingsControl.text-size); }
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                preferred-width: 0px;
-                alignment: start;
-                spacing: Theme.spacing * 0.5;
-                FolderRow {
-                    label: root.can-open-folder ? "Open data folder" : "Data folder";
-                    folder: root.data-folder;
-                    opens: root.can-open-folder;
-                    selected: root.focused == SettingsControl.data-folder;
-                    message: root.folder-message;
-                    activate => { root.activate(SettingsControl.data-folder); }
-                }
-                if root.relay-available: Text { text: root.relay-summary; color: white; font-size: Theme.body; wrap: word-wrap; }
-                if root.relay-available: SettingsRow {
-                    label: root.relay-sign-in;
-                    selected: root.focused == SettingsControl.relay-sign-in;
-                    activate => { root.relay-activate(SettingsControl.relay-sign-in); }
-                }
-                if root.relay-available && root.relay-has-off: SettingsRow {
-                    label: root.relay-off;
-                    selected: root.focused == SettingsControl.relay-off;
-                    activate => { root.relay-activate(SettingsControl.relay-off); }
-                }
-                if root.relay-message != "": Text { text: root.relay-message; color: #f7d681; font-size: Theme.body; wrap: word-wrap; }
-                SettingsRow {
-                    label: "Back";
-                    selected: root.focused == SettingsControl.back;
-                    activate => { root.back(); }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    alignment: start;
+                    spacing: Theme.spacing * 0.5;
+                    Text { text: root.hub-line; color: white; font-size: Theme.body; wrap: word-wrap; }
+                    SettingsRow {
+                        label: "Pair with a hub";
+                        selected: root.focused == SettingsControl.hub-pair;
+                        activate => { root.activate(SettingsControl.hub-pair); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    if root.hub-paired: SettingsRow {
+                        label: root.hub-forget;
+                        selected: root.focused == SettingsControl.hub-forget;
+                        activate => { root.activate(SettingsControl.hub-forget); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    if root.hub-message != "": Text { text: root.hub-message; color: #f7d681; font-size: Theme.small; wrap: word-wrap; }
+                    if root.hub-capable: SettingsRow {
+                        label: "Start the hub when the launcher opens";
+                        value: root.hub-autostart ? "On" : "Off";
+                        selected: root.focused == SettingsControl.hub-autostart;
+                        activate => { root.activate(SettingsControl.hub-autostart); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    if root.relay-available: Text { text: root.relay-summary; color: white; font-size: Theme.body; wrap: word-wrap; }
+                    if root.relay-available: SettingsRow {
+                        label: root.relay-sign-in;
+                        selected: root.focused == SettingsControl.relay-sign-in;
+                        activate => { root.relay-activate(SettingsControl.relay-sign-in); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    if root.relay-available && root.relay-has-off: SettingsRow {
+                        label: root.relay-off;
+                        selected: root.focused == SettingsControl.relay-off;
+                        activate => { root.relay-activate(SettingsControl.relay-off); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
+                    if root.relay-message != "": Text { text: root.relay-message; color: #f7d681; font-size: Theme.body; wrap: word-wrap; }
+                    SettingsRow {
+                        label: "Back";
+                        selected: root.focused == SettingsControl.back;
+                        activate => { root.back(); }
+                        reveal(top, height) => { root.reveal-row(top, height); }
+                    }
                 }
             }
         }
         if root.error != "": Text { text: root.error; color: #f7d681; font-size: Theme.body; wrap: word-wrap; }
-        Rectangle { vertical-stretch: 1; }
         InputHints { device: root.input-device; pages-label: "Pages"; }
     }
 }

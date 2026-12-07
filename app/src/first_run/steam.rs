@@ -1,11 +1,21 @@
+//! Add to Steam: the first run's step 6 and Settings' Add to Steam row write the same shortcut
+//! with artwork through this one call.
+
 use acnh_core::platform::{AppDirs, Os, Vars};
 use std::path::{Path, PathBuf};
 
-pub(super) fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core::Result<()> {
+/// Write the launcher's Steam shortcut with artwork (`steam::add_launcher`), the artwork from
+/// the game folder's icon when `folder` has one. Linux (SteamOS included) and Windows only;
+/// Steam must be closed (`steam::CLOSE_STEAM` otherwise).
+pub(crate) fn add_steam(
+    vars: &Vars,
+    dirs: &AppDirs,
+    folder: Option<&Path>,
+) -> acnh_core::Result<()> {
     use acnh_core::steam;
-    if Os::current() != Os::Linux {
+    if !matches!(Os::current(), Os::Linux | Os::Windows) {
         return Err(acnh_core::Error::Steam(
-            "Steam setup is available on Linux devices".into(),
+            "Steam setup is available on Linux and Windows devices".into(),
         ));
     }
     let exe = std::env::current_exe()?;
@@ -15,8 +25,8 @@ pub(super) fn add_steam(vars: &Vars, dirs: &AppDirs, folder: &Path) -> acnh_core
         dirs,
         &exe,
         appimage.as_deref(),
-        "Animal Crossing: New Horizons",
-        Some(folder),
+        crate::vm::settings::STEAM_NAME,
+        folder,
         &steam::steam_running,
     )?;
     Ok(())

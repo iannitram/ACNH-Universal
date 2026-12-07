@@ -1,19 +1,21 @@
 //! The Settings page: the device profile, resolution and frame cap, the fan mod switches, the
-//! text size, the data folder, the save sync rows and their sign-in pages, and the focus that
-//! moves between them.
+//! text size, the data folder, Add to Steam, the hub rows, the save sync rows and their sign-in
+//! pages, and the focus that moves between them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::first_run::FirstRun;
 use crate::play::Session;
 use crate::relay_setup::RelaySettings;
 use crate::vm::layout::WindowMode;
 use crate::vm::settings::{
-    file_manager, move_in, settings_rows, RelayRows, SettingsFocus, SettingsVm,
+    file_manager, move_in, settings_rows, LinkAction, LinkRows, RelayRows, SettingsFocus,
+    SettingsLinks, SettingsVm, SteamState,
 };
 use crate::vm::Nav;
 use crate::{MainWindow, SettingsControl};
-use acnh_core::platform::Os;
+use acnh_core::platform::{AppDirs, Os, Vars};
 use slint::{ComponentHandle, SharedString};
 
 fn to_focus(control: SettingsControl) -> SettingsFocus {
@@ -25,6 +27,10 @@ fn to_focus(control: SettingsControl) -> SettingsFocus {
         SettingsControl::Speedfix => SettingsFocus::Speedfix,
         SettingsControl::TextSize => SettingsFocus::TextSize,
         SettingsControl::DataFolder => SettingsFocus::DataFolder,
+        SettingsControl::Steam => SettingsFocus::Steam,
+        SettingsControl::HubPair => SettingsFocus::HubPair,
+        SettingsControl::HubForget => SettingsFocus::HubForget,
+        SettingsControl::HubAutostart => SettingsFocus::HubAutostart,
         SettingsControl::RelaySignIn => SettingsFocus::RelaySignIn,
         SettingsControl::RelayOff => SettingsFocus::RelayOff,
         SettingsControl::Back => SettingsFocus::Back,
@@ -40,6 +46,10 @@ fn to_control(focus: SettingsFocus) -> SettingsControl {
         SettingsFocus::Speedfix => SettingsControl::Speedfix,
         SettingsFocus::TextSize => SettingsControl::TextSize,
         SettingsFocus::DataFolder => SettingsControl::DataFolder,
+        SettingsFocus::Steam => SettingsControl::Steam,
+        SettingsFocus::HubPair => SettingsControl::HubPair,
+        SettingsFocus::HubForget => SettingsControl::HubForget,
+        SettingsFocus::HubAutostart => SettingsControl::HubAutostart,
         SettingsFocus::RelaySignIn => SettingsControl::RelaySignIn,
         SettingsFocus::RelayOff => SettingsControl::RelayOff,
         SettingsFocus::Back => SettingsControl::Back,
@@ -51,8 +61,64 @@ fn move_settings_focus(
     nav: Nav,
     relay: RelayRows,
     mode: WindowMode,
+    links: LinkRows,
 ) -> SettingsControl {
-    to_control(move_in(&settings_rows(relay, mode), to_focus(focus), nav))
+    to_control(move_in(
+        &settings_rows(relay, mode, links),
+        to_focus(focus),
+        nav,
+    ))
+}
+
+/// The Steam and hub rows with what their actions need: this device's folders and system.
+pub(super) struct Links {
+    pub vm: SettingsLinks,
+    vars: Vars,
+    dirs: AppDirs,
+    os: Os,
+}
+
+impl Links {
+    pub fn new(vars: Vars, dirs: AppDirs, os: Os) -> Self {
+        Self {
+            vm: SettingsLinks::load(&vars, &dirs, os),
+            vars,
+            dirs,
+            os,
+        }
+    }
+
+    /// Settings opened: the Steam folder and `launcher.ini` as they are now.
+    pub fn refresh(&mut self) {
+        self.vm = SettingsLinks::load(&self.vars, &self.dirs, self.os);
+    }
+
+    /// The pairing overlay closed: a pairing has written the hub into `launcher.ini`.
+    pub fn after_pairing(&mut self) {
+        self.vm.hub.reload(&self.dirs);
+    }
+}
+
+/// Show the Steam and hub rows. A row that went away (Forget this hub) does not keep the focus.
+pub(super) fn show_links(window: &MainWindow, links: &SettingsLinks) {
+    let steam = &links.steam;
+    window.set_settings_steam_shown(steam.shown());
+    window.set_settings_steam_label(steam.label().into());
+    window.set_settings_steam_value(steam.value().into());
+    window.set_settings_steam_message(steam.message().into());
+    let hub = &links.hub;
+    window.set_settings_hub_line(hub.line().into());
+    window.set_settings_hub_paired(hub.paired.is_some());
+    window.set_settings_hub_forget(hub.forget_label().into());
+    window.set_settings_hub_capable(hub.capable);
+    window.set_settings_hub_autostart(hub.autostart);
+    window.set_settings_hub_message(hub.message.as_str().into());
+    let focus = window.get_settings_focus();
+    if (focus == SettingsControl::HubForget && hub.paired.is_none())
+        || (focus == SettingsControl::Steam && !steam.shown())
+    {
+        window.set_settings_focus(SettingsControl::HubPair);
+    }
 }
 
 /// A window opens the data folder; full screen (Game Mode) only shows it.
@@ -79,6 +145,7 @@ pub(super) fn navigate(
     window: &MainWindow,
     session: &mut Session,
     relay: &mut RelaySettings,
+    links: &RefCell<Links>,
     nav: Nav,
 ) {
     if relay.flow_open() {
@@ -93,7 +160,11 @@ pub(super) fn navigate(
             | SettingsControl::Resolution
             | SettingsControl::FrameCap
             | SettingsControl::TextSize
-            | SettingsControl::DataFolder => window.invoke_settings_activate(focus),
+            | SettingsControl::DataFolder
+            | SettingsControl::Steam
+            | SettingsControl::HubPair
+            | SettingsControl::HubForget
+            | SettingsControl::HubAutostart => window.invoke_settings_activate(focus),
             SettingsControl::Ptbr => window.invoke_set_ptbr(!window.get_ptbr()),
             SettingsControl::Speedfix => window.invoke_set_speedfix(!window.get_speedfix()),
             SettingsControl::RelaySignIn => relay.press_sign_in(),
@@ -106,11 +177,15 @@ pub(super) fn navigate(
         session.nav(nav);
     } else {
         relay.cancel_confirm();
+        let mut links = links.borrow_mut();
+        links.vm.hub.cancel_confirm();
+        show_links(window, &links.vm);
         window.set_settings_focus(move_settings_focus(
             focus,
             nav,
             relay.vm.rows(),
             window_mode(window),
+            links.vm.rows(),
         ));
     }
 }
@@ -220,14 +295,66 @@ fn activate(window: &MainWindow, settings: &mut SettingsVm, control: SettingsCon
     show_settings(window, settings, window_mode(window));
 }
 
+/// Accept or a click on Add to Steam or a hub row. Any other row's press ends a pending Forget.
+fn activate_link(
+    window: &MainWindow,
+    links: &mut Links,
+    first: &RefCell<FirstRun>,
+    control: SettingsControl,
+) {
+    let action = to_focus(control).link_action();
+    if action != Some(LinkAction::ForgetHub) {
+        links.vm.hub.cancel_confirm();
+    }
+    let Some(action) = action else {
+        show_links(window, &links.vm);
+        return;
+    };
+    window.set_settings_error(SharedString::default());
+    match action {
+        LinkAction::AddToSteam => {
+            let builds = crate::build_actions::BuildActions {
+                dirs: links.dirs.clone(),
+                os: links.os,
+            };
+            let folder = builds.game_folder().ok().flatten();
+            let added =
+                crate::first_run::steam::add_steam(&links.vars, &links.dirs, folder.as_deref());
+            links.vm.steam = SteamState::after_add(added, &links.vars.home);
+        }
+        LinkAction::OpenPairing => super::fleet::open_pairing(window, &mut first.borrow_mut()),
+        LinkAction::ForgetHub => links.vm.hub.press_forget(&links.dirs),
+        LinkAction::ToggleAutostart => {
+            if links.vm.hub.toggle_autostart(&links.dirs).is_err() {
+                window.set_settings_error(
+                    "Could not save the setting. Check that launcher.ini is writable.".into(),
+                );
+            }
+        }
+    }
+    window.set_settings_focus(control);
+    show_links(window, &links.vm);
+}
+
 /// The rows' clicks (Accept comes through the same callback).
-pub(super) fn wire(window: &MainWindow, settings: &Rc<RefCell<SettingsVm>>, os: Os) {
+pub(super) fn wire(
+    window: &MainWindow,
+    settings: &Rc<RefCell<SettingsVm>>,
+    links: &Rc<RefCell<Links>>,
+    first: &Rc<RefCell<FirstRun>>,
+    os: Os,
+) {
     window.on_settings_activate({
         let settings = Rc::clone(settings);
+        let links = Rc::clone(links);
+        let first = Rc::clone(first);
         let weak = window.as_weak();
         move |control| {
             if let Some(window) = weak.upgrade() {
-                activate(&window, &mut settings.borrow_mut(), control, os);
+                activate_link(&window, &mut links.borrow_mut(), &first, control);
+                if to_focus(control).link_action().is_none() {
+                    activate(&window, &mut settings.borrow_mut(), control, os);
+                }
             }
         }
     });
@@ -287,67 +414,191 @@ mod tests {
     #[test]
     fn settings_focus_reaches_every_row_and_back() {
         use SettingsControl::{
-            Back, DataFolder, FrameCap, Profile, Ptbr, Resolution, Speedfix, TextSize,
+            Back, DataFolder, FrameCap, HubPair, Profile, Ptbr, Resolution, Speedfix, TextSize,
         };
 
         let none = RelayRows::Hidden;
+        let no = LinkRows::default();
         let full = WindowMode::FullScreen;
         let window = WindowMode::Window;
-        assert_eq!(move_settings_focus(Profile, Nav::Up, none, full), Profile);
         assert_eq!(
-            move_settings_focus(Profile, Nav::Down, none, full),
+            move_settings_focus(Profile, Nav::Up, none, full, no),
+            Profile
+        );
+        assert_eq!(
+            move_settings_focus(Profile, Nav::Down, none, full, no),
             Resolution
         );
         assert_eq!(
-            move_settings_focus(Resolution, Nav::Down, none, full),
+            move_settings_focus(Resolution, Nav::Down, none, full, no),
             FrameCap
         );
-        assert_eq!(move_settings_focus(FrameCap, Nav::Down, none, full), Ptbr);
-        assert_eq!(move_settings_focus(Ptbr, Nav::Down, none, full), Speedfix);
         assert_eq!(
-            move_settings_focus(Speedfix, Nav::Down, none, full),
+            move_settings_focus(FrameCap, Nav::Down, none, full, no),
+            Ptbr
+        );
+        assert_eq!(
+            move_settings_focus(Ptbr, Nav::Down, none, full, no),
+            Speedfix
+        );
+        assert_eq!(
+            move_settings_focus(Speedfix, Nav::Down, none, full, no),
             TextSize
         );
         // Full screen shows the data folder without a row; a window has Open data folder.
-        assert_eq!(move_settings_focus(TextSize, Nav::Down, none, full), Back);
+        // Pair with a hub is on every device.
         assert_eq!(
-            move_settings_focus(TextSize, Nav::Down, none, window),
+            move_settings_focus(TextSize, Nav::Down, none, full, no),
+            HubPair
+        );
+        assert_eq!(
+            move_settings_focus(TextSize, Nav::Down, none, window, no),
             DataFolder
         );
         assert_eq!(
-            move_settings_focus(DataFolder, Nav::Down, none, window),
+            move_settings_focus(DataFolder, Nav::Down, none, window, no),
+            HubPair
+        );
+        assert_eq!(
+            move_settings_focus(HubPair, Nav::Down, none, full, no),
             Back
         );
-        assert_eq!(move_settings_focus(Back, Nav::Down, none, full), Back);
-        assert_eq!(move_settings_focus(Back, Nav::Up, none, full), TextSize);
-        assert_eq!(move_settings_focus(Speedfix, Nav::Up, none, full), Ptbr);
+        assert_eq!(move_settings_focus(Back, Nav::Down, none, full, no), Back);
+        assert_eq!(move_settings_focus(Back, Nav::Up, none, full, no), HubPair);
+        assert_eq!(move_settings_focus(Speedfix, Nav::Up, none, full, no), Ptbr);
     }
 
     #[test]
     fn settings_focus_reaches_the_save_sync_rows() {
-        use SettingsControl::{Back, DataFolder, RelayOff, RelaySignIn, TextSize};
+        use SettingsControl::{Back, DataFolder, HubPair, RelayOff, RelaySignIn, TextSize};
 
         let set_up = RelayRows::SignInAndOff;
+        let no = LinkRows::default();
         let full = WindowMode::FullScreen;
         assert_eq!(
-            move_settings_focus(TextSize, Nav::Down, set_up, full),
+            move_settings_focus(TextSize, Nav::Down, set_up, full, no),
+            HubPair
+        );
+        assert_eq!(
+            move_settings_focus(DataFolder, Nav::Down, set_up, WindowMode::Window, no),
+            HubPair
+        );
+        assert_eq!(
+            move_settings_focus(HubPair, Nav::Down, set_up, full, no),
             RelaySignIn
         );
         assert_eq!(
-            move_settings_focus(DataFolder, Nav::Down, set_up, WindowMode::Window),
-            RelaySignIn
-        );
-        assert_eq!(
-            move_settings_focus(RelaySignIn, Nav::Down, set_up, full),
+            move_settings_focus(RelaySignIn, Nav::Down, set_up, full, no),
             RelayOff
         );
-        assert_eq!(move_settings_focus(RelayOff, Nav::Down, set_up, full), Back);
-        assert_eq!(move_settings_focus(Back, Nav::Up, set_up, full), RelayOff);
-        // Save sync off has no Turn off row.
         assert_eq!(
-            move_settings_focus(RelaySignIn, Nav::Down, RelayRows::SignIn, full),
+            move_settings_focus(RelayOff, Nav::Down, set_up, full, no),
             Back
         );
+        assert_eq!(
+            move_settings_focus(Back, Nav::Up, set_up, full, no),
+            RelayOff
+        );
+        // Save sync off has no Turn off row.
+        assert_eq!(
+            move_settings_focus(RelaySignIn, Nav::Down, RelayRows::SignIn, full, no),
+            Back
+        );
+    }
+
+    #[test]
+    fn settings_focus_reaches_the_steam_and_hub_rows() {
+        use SettingsControl::{
+            DataFolder, HubAutostart, HubForget, HubPair, RelaySignIn, Steam, TextSize,
+        };
+
+        let all = LinkRows {
+            steam: true,
+            hub_paired: true,
+            hub_capable: true,
+        };
+        let window = WindowMode::Window;
+        let full = WindowMode::FullScreen;
+        let relay = RelayRows::SignIn;
+        let walk = [
+            DataFolder,
+            Steam,
+            HubPair,
+            HubForget,
+            HubAutostart,
+            RelaySignIn,
+        ];
+        for pair in walk.windows(2) {
+            assert_eq!(
+                move_settings_focus(pair[0], Nav::Down, relay, window, all),
+                pair[1]
+            );
+            assert_eq!(
+                move_settings_focus(pair[1], Nav::Up, relay, window, all),
+                pair[0]
+            );
+        }
+        assert_eq!(
+            move_settings_focus(TextSize, Nav::Down, relay, full, all),
+            Steam
+        );
+        // No Steam, no paired hub, not a hub: only Pair with a hub.
+        let phone = LinkRows::default();
+        assert_eq!(
+            move_settings_focus(HubPair, Nav::Down, relay, full, phone),
+            RelaySignIn
+        );
+    }
+
+    #[test]
+    fn pair_with_a_hub_opens_the_overlay_and_back_returns_unchanged() {
+        use crate::vm::first_run::PairExit;
+
+        let root = tempfile::tempdir().unwrap();
+        let vars = Vars {
+            home: root.path().into(),
+            data: root.path().join("data"),
+            config: root.path().join("config"),
+        };
+        let dirs = AppDirs {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(
+            dirs.config.join("launcher.ini"),
+            "hub_name = desktop
+hub_address = 192.168.1.5:7000
+",
+        )
+        .unwrap();
+        let mut links = Links::new(vars.clone(), dirs.clone(), Os::Linux);
+        let before = links.vm.clone();
+        assert_eq!(
+            SettingsFocus::HubPair.link_action(),
+            Some(LinkAction::OpenPairing)
+        );
+
+        // The overlay opens at Choose a hub; Back leaves it with nothing paired.
+        let mut overlay = FirstRun::new(vars);
+        overlay.open_pairing();
+        assert_eq!(overlay.page().heading, "Pair with a hub");
+        overlay.nav(Nav::Back);
+        assert_eq!(overlay.take_pair_exit(), Some(PairExit::Back));
+        links.after_pairing();
+        assert_eq!(links.vm, before);
+        assert_eq!(links.vm.hub.line(), "Hub: desktop at 192.168.1.5:7000");
+
+        // A pairing that recorded another hub shows it once the overlay closes.
+        std::fs::write(
+            dirs.config.join("launcher.ini"),
+            "hub_name = tablet
+hub_address = 192.168.1.9:7000
+",
+        )
+        .unwrap();
+        links.after_pairing();
+        assert_eq!(links.vm.hub.line(), "Hub: tablet at 192.168.1.9:7000");
     }
 
     #[test]

@@ -13,6 +13,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod links;
+pub use links::{steam_folder, HubRows, SettingsLinks, SteamState, STEAM_NAME};
+
 /// A control on the launcher Settings page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsFocus {
@@ -28,6 +31,14 @@ pub enum SettingsFocus {
     TextSize,
     /// "Open data folder", only in a window: full screen shows the folder without a row.
     DataFolder,
+    /// Add to Steam (Try again while Steam runs), where a Steam install is found.
+    Steam,
+    /// Pair with a hub: opens the pairing overlay.
+    HubPair,
+    /// Forget this hub, only while a hub is paired; pressed twice.
+    HubForget,
+    /// Start the hub when the launcher opens, only on a device that can be a hub.
+    HubAutostart,
     /// "Change account" while save sync is on, or "Set up save sync" when it is off.
     RelaySignIn,
     /// "Turn off save sync", only while save sync is set up.
@@ -46,16 +57,63 @@ pub enum RelayRows {
     SignInAndOff,
 }
 
+/// What Accept on one of the Steam and hub rows does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkAction {
+    /// Write the shortcut with artwork (again when it is there, which refreshes the artwork).
+    AddToSteam,
+    /// Open the pairing overlay over Settings.
+    OpenPairing,
+    /// Forget this hub (its first press asks again).
+    ForgetHub,
+    ToggleAutostart,
+}
+
+impl SettingsFocus {
+    /// The Steam or hub action Accept on this row does; `None` for the other rows.
+    pub fn link_action(self) -> Option<LinkAction> {
+        match self {
+            Self::Steam => Some(LinkAction::AddToSteam),
+            Self::HubPair => Some(LinkAction::OpenPairing),
+            Self::HubForget => Some(LinkAction::ForgetHub),
+            Self::HubAutostart => Some(LinkAction::ToggleAutostart),
+            _ => None,
+        }
+    }
+}
+
+/// Which of the Steam and hub rows the page has (Pair with a hub is always there).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkRows {
+    /// A Steam install was found (`SteamState::shown`).
+    pub steam: bool,
+    /// A hub is paired: Forget this hub.
+    pub hub_paired: bool,
+    /// This device can be a hub: Start the hub when the launcher opens.
+    pub hub_capable: bool,
+}
+
 /// The controls in focus order. The data folder is a row only in a window, where it opens
-/// the system file manager; full screen (Game Mode) only shows the folder.
-pub fn settings_rows(relay: RelayRows, mode: WindowMode) -> Vec<SettingsFocus> {
+/// the system file manager; full screen (Game Mode) only shows the folder. Add to Steam and
+/// the hub rows come after it, before the save sync rows.
+pub fn settings_rows(relay: RelayRows, mode: WindowMode, links: LinkRows) -> Vec<SettingsFocus> {
     use SettingsFocus::{
-        Back, DataFolder, FrameCap, Profile, Ptbr, RelayOff, RelaySignIn, Resolution, Speedfix,
-        TextSize,
+        Back, DataFolder, FrameCap, HubAutostart, HubForget, HubPair, Profile, Ptbr, RelayOff,
+        RelaySignIn, Resolution, Speedfix, Steam, TextSize,
     };
     let mut rows = vec![Profile, Resolution, FrameCap, Ptbr, Speedfix, TextSize];
     if mode == WindowMode::Window {
         rows.push(DataFolder);
+    }
+    if links.steam {
+        rows.push(Steam);
+    }
+    rows.push(HubPair);
+    if links.hub_paired {
+        rows.push(HubForget);
+    }
+    if links.hub_capable {
+        rows.push(HubAutostart);
     }
     match relay {
         RelayRows::Hidden => {}
@@ -788,8 +846,9 @@ mod tests {
             RelayRows::SignIn,
             RelayRows::SignInAndOff,
         ] {
-            let window = settings_rows(relay, WindowMode::Window);
-            let full = settings_rows(relay, WindowMode::FullScreen);
+            let links = super::LinkRows::default();
+            let window = settings_rows(relay, WindowMode::Window, links);
+            let full = settings_rows(relay, WindowMode::FullScreen, links);
             assert!(window.contains(&SettingsFocus::DataFolder));
             assert!(!full.contains(&SettingsFocus::DataFolder));
             assert_eq!(window.len(), full.len() + 1);

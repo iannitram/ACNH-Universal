@@ -1,8 +1,11 @@
 //! The Settings page at the screens the launcher must fit (docs/design/continue-screen.md,
 //! *Window and layout*; the screens of `launcher_layout.rs`), on Slint's headless testing
 //! backend with its software renderer: with every text size, Larger included, and every row
-//! the page can have (a window's Open data folder, save sync set up, an error under each
-//! column), each row lies inside the window's safe margin and no two rows overlap.
+//! the page can have (a window's Open data folder, Add to Steam with its message, a paired hub
+//! with Forget and the hub autostart row, save sync set up, an error under each column), each
+//! row lies inside the window's safe margin once the D-pad has moved the focus to it (the rows
+//! scroll when they do not all fit, and the focused row is scrolled into view, both down and back
+//! up), and no two rows overlap.
 //!
 //! One test per process: the testing backend is set once. With `ACNH_LAYOUT_CAPTURES=<folder>`
 //! the test also writes a PNG of the page at each screen with Larger text.
@@ -10,7 +13,7 @@
 use acnh_app::shell::layout::set_text_size;
 use acnh_app::vm::layout::{Rect, TextSize};
 use acnh_app::vm::{ContinuePageVm, Nav};
-use acnh_app::MainWindow;
+use acnh_app::{MainWindow, SettingsControl};
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, TestingBackend, TestingBackendOptions,
 };
@@ -27,8 +30,9 @@ const SCREENS: [(u32, u32, f32, &str); 7] = [
     (2560, 1600, 2.0, "16x10-2x"),
 ];
 
-/// Every row of the page in a window with save sync set up, in focus order.
-const ROWS: [&str; 10] = [
+/// Every row of the page in a window with Steam found while it runs, a hub paired on a device
+/// that can be a hub and save sync set up, in focus order.
+const ROWS: [&str; 14] = [
     "Device profile",
     "Resolution",
     "Frame cap",
@@ -36,10 +40,46 @@ const ROWS: [&str; 10] = [
     "60 FPS SpeedFix (3.0.2 and 3.0.3)",
     "Text size",
     "Open data folder",
+    "Try again",
+    "Pair with a hub",
+    "Press again to forget this hub",
+    "Start the hub when the launcher opens",
     "Change account",
     "Turn off save sync",
     "Back",
 ];
+
+/// The control of each of `ROWS`, in the same order.
+const CONTROLS: [SettingsControl; 14] = [
+    SettingsControl::Profile,
+    SettingsControl::Resolution,
+    SettingsControl::FrameCap,
+    SettingsControl::Ptbr,
+    SettingsControl::Speedfix,
+    SettingsControl::TextSize,
+    SettingsControl::DataFolder,
+    SettingsControl::Steam,
+    SettingsControl::HubPair,
+    SettingsControl::HubForget,
+    SettingsControl::HubAutostart,
+    SettingsControl::RelaySignIn,
+    SettingsControl::RelayOff,
+    SettingsControl::Back,
+];
+
+/// The element with id `id` on the Settings page. The lookups only see what is on screen.
+fn element(window: &MainWindow, id: &str) -> Rect {
+    let found = ElementHandle::find_by_element_id(window, id).collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "one {id}");
+    let position = found[0].absolute_position();
+    let size = found[0].size();
+    Rect {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+    }
+}
 
 fn row(window: &MainWindow, label: &str) -> Rect {
     // The page's own rows: Continue, under it, has a Back button too.
@@ -106,6 +146,17 @@ fn settings_fit_every_screen_at_every_text_size() {
     window.set_settings_relay_sign_in("Change account".into());
     window.set_settings_relay_has_off(true);
     window.set_settings_relay_off("Turn off save sync".into());
+    window.set_settings_steam_shown(true);
+    window.set_settings_steam_label("Try again".into());
+    window.set_settings_steam_value("Close Steam first".into());
+    window.set_settings_steam_message(
+        "To add this to Steam, switch to Desktop Mode, quit Steam (Steam menu, Exit), then run Add to Steam from there. The launcher never stops Steam for you.".into(),
+    );
+    window.set_settings_hub_line("Hub: strix-halo-tablet at 192.168.100.200:47865".into());
+    window.set_settings_hub_paired(true);
+    window.set_settings_hub_forget("Press again to forget this hub".into());
+    window.set_settings_hub_capable(true);
+    window.set_settings_hub_autostart(true);
     window.show().unwrap();
 
     for (width, height, scale_factor, name) in SCREENS {
@@ -121,16 +172,32 @@ fn settings_fit_every_screen_at_every_text_size() {
             let chosen = set_text_size(&window, size);
             let what = format!("{name} {size:?}");
             let safe = chosen.safe_area();
-            let rows: Vec<Rect> = ROWS.iter().map(|label| row(&window, label)).collect();
-            for (label, rect) in ROWS.iter().zip(&rows) {
+            // The part of the page the rows scroll in.
+            let area = element(&window, "SettingsPage::flick");
+            assert!(area.inside(&safe), "{what}: {area:?} outside {safe:?}");
+            // Down through every row, then Up back to the first: the focused row is on screen.
+            // Each row is kept where it lies in the scrolled columns, for the overlap check.
+            let mut rows = Vec::new();
+            let down = CONTROLS.iter().zip(ROWS);
+            for (step, (control, label)) in down.clone().chain(down.rev()).enumerate() {
+                window.set_settings_focus(*control);
+                slint::platform::update_timers_and_animations();
+                let rect = row(&window, label);
                 assert!(
-                    rect.inside(&safe),
-                    "{what}: {label} {rect:?} outside {safe:?}"
+                    rect.inside(&area),
+                    "{what}: focused {label} {rect:?} outside {area:?}"
                 );
                 assert!(
                     rect.height >= chosen.page_button_height() - 0.01,
                     "{what}: {label} {rect:?}"
                 );
+                if step < ROWS.len() {
+                    let columns = element(&window, "SettingsPage::columns");
+                    rows.push(Rect {
+                        y: rect.y - columns.y,
+                        ..rect
+                    });
+                }
             }
             for (i, a) in rows.iter().enumerate() {
                 for (j, b) in rows.iter().enumerate().skip(i + 1) {

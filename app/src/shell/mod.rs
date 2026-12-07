@@ -30,7 +30,7 @@ mod settings;
 
 use first_run::render_first_run;
 use fleet::{close_pairing, show_hub};
-use settings::show_relay_settings;
+use settings::{show_links, show_relay_settings, Links};
 
 /// Platform-resolved configuration needed to start the Slint launcher shell.
 #[derive(Debug, Clone)]
@@ -130,23 +130,33 @@ fn route(page: Page, relay_flow_open: bool, nav: Nav) -> Route {
     }
 }
 
+/// What the Settings page's presses act on besides the session: its save sync rows, and its
+/// Steam and hub rows.
+struct SettingsParts<'a> {
+    relay: &'a mut RelaySettings,
+    links: &'a RefCell<Links>,
+}
+
 /// Hand a key or pad press to the open page: Saves, Fleet or Settings, else Continue.
 fn navigate(
     window: &Weak<MainWindow>,
     session: &mut Session,
-    relay: &mut RelaySettings,
+    settings: SettingsParts<'_>,
     hub: &mut HubController,
     first: &RefCell<FirstRun>,
     dirs: &AppDirs,
     nav: Nav,
 ) {
+    let SettingsParts { relay, links } = settings;
     match (
         route(session.vm().page(), relay.flow_open(), nav),
         window.upgrade(),
     ) {
         (Route::Saves, _) => saves::navigate(session, dirs, nav),
         (Route::Fleet, Some(window)) => fleet::navigate(&window, session, hub, first, nav),
-        (Route::Settings, Some(window)) => settings::navigate(&window, session, relay, nav),
+        (Route::Settings, Some(window)) => {
+            settings::navigate(&window, session, relay, links, nav);
+        }
         _ => {
             session.nav(nav);
         }
@@ -165,6 +175,15 @@ fn settings_vm(
         detected,
         &config.vars.home,
     )
+}
+
+/// Start the hub when the launcher opens (`hub_autostart = 1` in `launcher.ini`), on a device
+/// that can be a hub. True when the hub is on.
+fn start_hub_if_asked(hub: &mut HubController, dirs: &AppDirs) -> bool {
+    if hub.available() && !hub.is_on() && crate::hub_host::load_autostart(dirs) {
+        hub.toggle();
+    }
+    hub.is_on()
 }
 
 fn window_mode(config: &ShellConfig) -> crate::vm::layout::WindowMode {
@@ -203,15 +222,22 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     window.set_speedfix(speedfix);
     settings::show_settings(&window, &settings.borrow(), window_mode(&config));
     settings::wire_switches(&window, &settings);
-    settings::wire(&window, &settings, config.os);
+    let first = Rc::new(RefCell::new(FirstRun::new(config.vars.clone())));
+    let links = Rc::new(RefCell::new(Links::new(
+        config.vars.clone(),
+        config.dirs.clone(),
+        config.os,
+    )));
+    show_links(&window, &links.borrow().vm);
+    settings::wire(&window, &settings, &links, &first, config.os);
     let relay = Rc::new(RefCell::new(RelaySettings::new(system_relay_setup())));
     settings::wire_relay(&window, &relay);
     let hub = Rc::new(RefCell::new(HubController::new(
         config.dirs.clone(),
         config.os,
     )));
+    start_hub_if_asked(&mut hub.borrow_mut(), &config.dirs);
     show_hub(&window, &hub.borrow());
-    let first = Rc::new(RefCell::new(FirstRun::new(config.vars.clone())));
     window.set_first_run_open(first.borrow().needed());
     render_first_run(&window.as_weak(), &mut first.borrow_mut());
     first_run::wire(&window, &first, &relay);
@@ -253,6 +279,7 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
         let weak = window.as_weak();
         let first = Rc::clone(&first);
         let relay = Rc::clone(&relay);
+        let links = Rc::clone(&links);
         let hub = Rc::clone(&hub);
         let session = Rc::clone(&session);
         let dirs = dirs.clone();
@@ -297,7 +324,10 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
             navigate(
                 &weak,
                 &mut session,
-                &mut relay,
+                SettingsParts {
+                    relay: &mut relay,
+                    links: &links,
+                },
                 &mut hub.borrow_mut(),
                 &first,
                 &dirs,
@@ -351,6 +381,13 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
         // Pairing opened from a page (Fleet's Pair a device) ended: the page shows again. It is
         // not the end of the first run, so nothing is refreshed for it.
         let pairing_closed = close_pairing(&weak, &mut first.borrow_mut(), &hub.borrow());
+        if pairing_closed {
+            // Settings' Pair with a hub: the page shows the hub the pairing recorded.
+            links.borrow_mut().after_pairing();
+            if let Some(window) = weak.upgrade() {
+                show_links(&window, &links.borrow().vm);
+            }
+        }
         let mut session = session.borrow_mut();
         let now_open = weak.upgrade().is_some_and(|w| w.get_first_run_open());
         if was_first_open && !now_open && !pairing_closed {
@@ -363,7 +400,10 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
                 navigate(
                     &weak,
                     &mut session,
-                    &mut relay,
+                    SettingsParts {
+                        relay: &mut relay,
+                        links: &links,
+                    },
                     &mut hub.borrow_mut(),
                     &first,
                     &dirs,
@@ -374,6 +414,10 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
         let settings_open = session.vm().settings_open();
         if settings_open && !was_settings_open {
             relay.refresh();
+            links.borrow_mut().refresh();
+            if let Some(window) = weak.upgrade() {
+                show_links(&window, &links.borrow().vm);
+            }
         }
         let relay_changed = relay.pump();
         // Settings set save sync up or turned it off: Continue checks it again once Settings
@@ -475,6 +519,40 @@ text_size = larger
             window_mode(&config),
             crate::vm::layout::WindowMode::FullScreen
         );
+    }
+
+    #[test]
+    fn the_hub_starts_with_the_launcher_only_when_asked() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AppDirs {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        let loopback = |os| {
+            HubController::with(
+                dirs.clone(),
+                os,
+                Box::new(|| Some("127.0.0.1".parse().unwrap())),
+                Box::new(|| None),
+                false,
+            )
+        };
+        // Off by default.
+        let mut hub = loopback(Os::Mac);
+        assert!(!start_hub_if_asked(&mut hub, &dirs));
+        std::fs::create_dir_all(&dirs.config).unwrap();
+        std::fs::write(
+            dirs.config.join("launcher.ini"),
+            "hub_autostart = 1
+",
+        )
+        .unwrap();
+        assert!(start_hub_if_asked(&mut hub, &dirs));
+        assert!(hub.is_on());
+        hub.toggle();
+        // A device that cannot be a hub never starts one.
+        let mut phone = loopback(Os::Android);
+        assert!(!start_hub_if_asked(&mut phone, &dirs));
     }
 
     #[test]

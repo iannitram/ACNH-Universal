@@ -280,7 +280,7 @@ pub(super) fn run(
                 // Settings starts with this profile from now on.
                 save_launcher_values(dirs, &[(PROFILE_KEY, selected.id)])?;
                 if let Some(folder) = steam {
-                    add_steam(vars, dirs, &folder)?;
+                    add_steam(vars, dirs, Some(&folder))?;
                 }
                 Ok(())
             })()

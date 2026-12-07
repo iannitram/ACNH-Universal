@@ -97,6 +97,16 @@ export component MainWindow inherits Window {
     in property <bool> settings-relay-has-off;
     in property <string> settings-relay-off;
     in property <string> settings-relay-message;
+    in property <bool> settings-steam-shown;
+    in property <string> settings-steam-label;
+    in property <string> settings-steam-value;
+    in property <string> settings-steam-message;
+    in property <string> settings-hub-line;
+    in property <bool> settings-hub-paired;
+    in property <string> settings-hub-forget;
+    in property <bool> settings-hub-capable;
+    in property <bool> settings-hub-autostart;
+    in property <string> settings-hub-message;
     callback settings-relay-activate(SettingsControl);
     callback set-ptbr(bool);
     callback set-speedfix(bool);
@@ -154,6 +164,16 @@ export component MainWindow inherits Window {
             relay-has-off: root.settings-relay-has-off;
             relay-off: root.settings-relay-off;
             relay-message: root.settings-relay-message;
+            steam-shown: root.settings-steam-shown;
+            steam-label: root.settings-steam-label;
+            steam-value: root.settings-steam-value;
+            steam-message: root.settings-steam-message;
+            hub-line: root.settings-hub-line;
+            hub-paired: root.settings-hub-paired;
+            hub-forget: root.settings-hub-forget;
+            hub-capable: root.settings-hub-capable;
+            hub-autostart: root.settings-hub-autostart;
+            hub-message: root.settings-hub-message;
             activate(control) => { root.pointer-used(); root.settings-activate(control); }
             set-ptbr(value) => { root.pointer-used(); root.set-ptbr(value); }
             set-speedfix(value) => { root.pointer-used(); root.set-speedfix(value); }

@@ -2,7 +2,7 @@
 mod cloud_install;
 mod folder_picker;
 mod runner;
-mod steam;
+pub(crate) mod steam;
 
 use crate::relay_setup::{PageView, RelayRunner, RelaySettings, RelaySetup};
 use crate::vm::first_run::{Event, FirstRunVm, PairExit, Request, Step};
