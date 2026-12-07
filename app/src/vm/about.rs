@@ -155,6 +155,21 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
         role: "Noto Sans, the launcher's font",
     },
     ProjectCredit {
+        name: "hafontia/Fredoka-One",
+        licence: "SIL OFL 1.1",
+        role: "Fredoka, a font of the players' menus",
+    },
+    ProjectCredit {
+        name: "googlefonts/nunito",
+        licence: "SIL OFL 1.1",
+        role: "Nunito, a font of the players' menus",
+    },
+    ProjectCredit {
+        name: "Lucide",
+        licence: "ISC (icons from Feather: MIT)",
+        role: "Icons of the players' menus",
+    },
+    ProjectCredit {
         name: "Rust crates",
         licence: "see licences/rust-crates.txt",
         role: "Libraries linked into the launcher and command line",
