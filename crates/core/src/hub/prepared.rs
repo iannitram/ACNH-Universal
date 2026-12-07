@@ -61,11 +61,14 @@ struct Entry {
     hash: String,
 }
 
-// Accept the prepared layout of `layout` and the RomFS overlays produced by Prepare.
+// Accept the prepared layout of `layout` and the RomFS overlays produced by Prepare. No part
+// may be one of a device's runtime files (`bundle::is_device_runtime_file`: its logs), at any
+// depth: the hub's own logs never go to another device (#835).
 fn allowed(path: &str, layout: &Layout) -> bool {
     let parts: Vec<_> = path.split('/').collect();
     if parts.iter().any(|p| {
         p.is_empty()
+            || bundle::is_device_runtime_file(p)
             || *p == "."
             || *p == ".."
             || p.ends_with(['.', ' '])
@@ -1154,6 +1157,50 @@ mod tests {
             &ANDROID
         ));
         assert!(allowed("romfs.pak", &WINDOWS) && !allowed("libacnh_game.so", &WINDOWS));
+    }
+
+    #[test]
+    fn the_prepared_set_never_serves_a_devices_logs() {
+        let root = tempfile::tempdir().unwrap();
+        let put = |rel: &str| {
+            let path = root.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, rel).unwrap();
+        };
+        for rel in [
+            "romfs.pak",
+            "spirv.pak",
+            "analysis/main.bin",
+            "mods/speedfix60/romfs/System/a.bin",
+            "nx.log",
+            "nx.log.prev",
+            "nx-20261207-101500-4242.log",
+            "analysis/nx.log",
+            "analysis/desktop.ini",
+            "mods/speedfix60/romfs/nx_play.log.prev",
+            "mods/speedfix60/romfs/System/.DS_Store",
+        ] {
+            put(rel);
+        }
+        for layout in [&LINUX, &WINDOWS] {
+            let (manifest, _) = make_manifest(root.path(), layout).unwrap();
+            let served: Vec<_> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(
+                served,
+                [
+                    "analysis/main.bin",
+                    "mods/speedfix60/romfs/System/a.bin",
+                    "romfs.pak",
+                    "spirv.pak"
+                ]
+            );
+        }
+        for path in [
+            "analysis/nx.log.prev",
+            "mods/x/romfs/nx-20261207-101500-1.log",
+        ] {
+            assert!(!allowed(path, &LINUX), "{path}");
+        }
     }
 
     #[test]

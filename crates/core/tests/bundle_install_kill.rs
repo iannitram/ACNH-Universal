@@ -165,3 +165,34 @@ fn recover_without_an_old_folder_does_nothing() {
     fs::remove_dir_all(&base).unwrap();
     assert_eq!(got.as_deref(), Some("x"));
 }
+
+#[test]
+fn recover_install_carries_the_devices_logs_into_the_new_install() {
+    let base = tmp("rec-logs");
+    let dir = killed_after(&base, 2);
+    let old = base.join("install.old");
+    put(&old, "nx.log", "my log");
+    put(&old, "nx-20261207-101500-4242.log", "my run");
+    put(&old, "stale.bin", "old build file");
+    // A run since the kill already made its own nx.log in the new install.
+    put(&dir, "nx.log", "a newer run");
+    recover_install(&dir).unwrap();
+    let seen = (
+        get(&dir, "nx.log"),
+        get(&dir, "nx.log.recovered-1"),
+        get(&dir, "nx-20261207-101500-4242.log"),
+        get(&dir, SAVE),
+        dir.join("stale.bin").exists(),
+        old.exists(),
+    );
+    fs::remove_dir_all(&base).unwrap();
+    let want = (
+        Some("a newer run".to_string()),
+        Some("my log".to_string()),
+        Some("my run".to_string()),
+        Some("island".to_string()),
+        false,
+        false,
+    );
+    assert_eq!(seen, want);
+}

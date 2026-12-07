@@ -188,3 +188,64 @@ fn a_failed_verify_changes_nothing() {
     );
     assert!(!old_left);
 }
+
+#[test]
+fn a_pull_keeps_the_devices_own_logs_and_drops_any_a_hub_still_bundles() {
+    use sha2::{Digest, Sha256};
+    let base = tmp("inst-logs");
+    let (staged, dir) = (base.join("staged"), base.join("install"));
+    put(&staged, &["acnh"], "abc");
+    // A hub from before #835 published its own log in the bundle.
+    put(&staged, &["nx.log"], "the hub's log");
+    let mut b = bundle();
+    b.files.push(BundleFile {
+        path: "nx.log".into(),
+        size: 13,
+        sha256: format!("{:x}", Sha256::digest(b"the hub's log")),
+    });
+    put(&dir, &["acnh"], "old build");
+    put(&dir, &["nx.log"], "my log");
+    put(&dir, &["nx.log.prev"], "my older log");
+    put(&dir, &["nx-20261207-101500-4242.log"], "my run");
+    let r = install(&b, &staged, &dir);
+    let seen = [
+        get(&dir, &["acnh"]),
+        get(&dir, &["nx.log"]),
+        get(&dir, &["nx.log.prev"]),
+        get(&dir, &["nx-20261207-101500-4242.log"]),
+    ];
+    let old_left = base.join("install.old").exists();
+    let sizes = acnh_core::bundle::check_sizes(&b, &dir);
+    fs::remove_dir_all(&base).unwrap();
+    assert!(r.is_ok(), "{r:?}");
+    let want = [
+        Some("abc"),
+        Some("my log"),
+        Some("my older log"),
+        Some("my run"),
+    ];
+    assert_eq!(seen.each_ref().map(|s| s.as_deref()), want);
+    assert!(!old_left);
+    // The installed build still counts as whole: the log in it is the device's own.
+    assert!(sizes.is_ok(), "{sizes:?}");
+}
+
+#[test]
+fn a_device_without_logs_gets_none_from_the_bundle() {
+    use sha2::{Digest, Sha256};
+    let base = tmp("inst-nologs");
+    let (staged, dir) = (base.join("staged"), base.join("install"));
+    put(&staged, &["acnh"], "abc");
+    put(&staged, &["nx.log.prev"], "the hub's log");
+    let mut b = bundle();
+    b.files.push(BundleFile {
+        path: "nx.log.prev".into(),
+        size: 13,
+        sha256: format!("{:x}", Sha256::digest(b"the hub's log")),
+    });
+    let r = install(&b, &staged, &dir);
+    let got = (get(&dir, &["acnh"]), dir.join("nx.log.prev").exists());
+    fs::remove_dir_all(&base).unwrap();
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(got, (Some("abc".into()), false));
+}
