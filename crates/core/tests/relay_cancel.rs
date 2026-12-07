@@ -47,7 +47,15 @@ fn a_cancelled_device_flow_poll_ends_with_an_error_and_writes_nothing() {
         polls: AtomicUsize::new(0),
         cancel: cancel.clone(),
     });
-    start_sign_in_with_mode(Service::Gdrive, &dirs, &creds, transport.clone(), true).unwrap();
+    start_sign_in_with_mode(
+        Service::Gdrive,
+        &dirs,
+        &creds,
+        transport.clone(),
+        true,
+        "http://127.0.0.1:53710/",
+    )
+    .unwrap();
     assert!(creds
         .get(&service::pending_account(Service::Gdrive))
         .unwrap()

@@ -5,7 +5,7 @@
 #[path = "support/fake_dav.rs"]
 mod fake_dav;
 
-use acnh_cli::sync::SyncEnv;
+use acnh_cli::sync::{browser_redirect_on, StartSignIn, SyncEnv};
 use acnh_cli::{run, Context, RelaySource};
 use acnh_core::launch::{Game, Relay};
 use acnh_core::platform::Os;
@@ -105,7 +105,7 @@ impl Machine {
         let home = self.root.join("home").display().to_string();
         let var = move |name: &str| (name == "HOME").then(|| home.clone());
         let transport: Arc<dyn Transport> = self.dav.clone();
-        let no_browser = |_: &str, _: &mut dyn std::io::Write| {
+        let no_browser = |_: &mut StartSignIn<'_>, _: &mut dyn std::io::Write| {
             Err(acnh_core::Error::Saves("no browser in this test".into()))
         };
         let mut input = Cursor::new(stdin.as_bytes().to_vec());
@@ -429,36 +429,37 @@ fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
         _ => None,
     };
 
-    let run_with = |var: &dyn Fn(&str) -> Option<String>,
-                    transport: Arc<dyn Transport>,
-                    redirect: &dyn Fn(&str, &mut dyn std::io::Write) -> Result<String>,
-                    args: &[&str],
-                    stdin: &str| {
-        let mut input = Cursor::new(stdin.as_bytes().to_vec());
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut cx = Context {
-            os: Os::Linux,
-            var,
-            game: Some(&machine.player),
-            relay: RelaySource::Open,
-            stdin: &mut input,
-            out: &mut out,
-            err: &mut err,
-            sync: SyncEnv {
-                dirs: Ok(machine.dirs.clone()),
-                creds: &machine.creds,
-                transport,
-                redirect,
-            },
+    let run_with =
+        |var: &dyn Fn(&str) -> Option<String>,
+         transport: Arc<dyn Transport>,
+         redirect: &dyn Fn(&mut StartSignIn<'_>, &mut dyn std::io::Write) -> Result<String>,
+         args: &[&str],
+         stdin: &str| {
+            let mut input = Cursor::new(stdin.as_bytes().to_vec());
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut cx = Context {
+                os: Os::Linux,
+                var,
+                game: Some(&machine.player),
+                relay: RelaySource::Open,
+                stdin: &mut input,
+                out: &mut out,
+                err: &mut err,
+                sync: SyncEnv {
+                    dirs: Ok(machine.dirs.clone()),
+                    creds: &machine.creds,
+                    transport,
+                    redirect,
+                },
+            };
+            let code = run(args.iter().map(|arg| arg.to_string()).collect(), &mut cx);
+            (
+                code,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(err).unwrap(),
+            )
         };
-        let code = run(args.iter().map(|arg| arg.to_string()).collect(), &mut cx);
-        (
-            code,
-            String::from_utf8(out).unwrap(),
-            String::from_utf8(err).unwrap(),
-        )
-    };
-    let never = |_: &str, _: &mut dyn std::io::Write| -> Result<String> {
+    let never = |_: &mut StartSignIn<'_>, _: &mut dyn std::io::Write| -> Result<String> {
         panic!("Game Mode has no browser to wait for")
     };
 
@@ -482,8 +483,9 @@ fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
         .unwrap()
         .is_some());
 
-    let browser = |url: &str, _: &mut dyn std::io::Write| -> Result<String> {
-        let state = query_param(url, "state").unwrap();
+    let browser = |start: &mut StartSignIn<'_>, _: &mut dyn std::io::Write| -> Result<String> {
+        let url = start("http://127.0.0.1:53710/")?;
+        let state = query_param(&url, "state").unwrap();
         Ok(format!("/?code={SIGN_IN_CODE}&state={state}"))
     };
     let (code, out, err) = run_with(
@@ -510,6 +512,66 @@ fn sign_in_prints_the_code_in_game_mode_and_follows_the_browser_on_a_desktop() {
     assert_eq!(code, 1);
 }
 
+/// #818: `sync sign-in` listens before it starts the sign-in; with every sign-in port busy it
+/// names each one, starts nothing and sets nothing up.
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn sign_in_with_both_ports_busy_names_both_and_starts_nothing() {
+    let machine = Machine::new("sign-in-ports-busy");
+    let home = machine.root.join("home").display().to_string();
+    let var = move |name: &str| (name == "HOME").then(|| home.clone());
+    let first = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let backup = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let ports = [
+        first.local_addr().unwrap().port(),
+        backup.local_addr().unwrap().port(),
+    ];
+    let started = std::cell::Cell::new(false);
+    let browser = |start: &mut StartSignIn<'_>, out: &mut dyn std::io::Write| -> Result<String> {
+        let mut watched = |uri: &str| {
+            started.set(true);
+            start(uri)
+        };
+        browser_redirect_on(&ports, &mut watched, out)
+    };
+    let mut input = Cursor::new(Vec::new());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut cx = Context {
+        os: Os::Linux,
+        var: &var,
+        game: Some(&machine.player),
+        relay: RelaySource::Open,
+        stdin: &mut input,
+        out: &mut out,
+        err: &mut err,
+        sync: SyncEnv {
+            dirs: Ok(machine.dirs.clone()),
+            creds: &machine.creds,
+            transport: Arc::new(FakeDropbox::new()),
+            redirect: &browser,
+        },
+    };
+    let code = run(
+        ["sync", "sign-in", "dropbox"].map(String::from).to_vec(),
+        &mut cx,
+    );
+    let (out, err) = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    );
+    assert_ne!(code, 0, "{out}{err}");
+    let named = format!(
+        "ports {} and {} are in use: close what holds them and try again",
+        ports[0], ports[1]
+    );
+    assert!(err.contains(&named), "{out}{err}");
+    assert!(!started.get(), "the sign-in started without a listener");
+    assert!(LocalStore::new(machine.dirs.clone())
+        .load_config()
+        .unwrap()
+        .is_none());
+}
+
 /// #678: a desktop sign-in waits in the browser between `start_sign_in` and `finish_sign_in`.
 /// Another machine's `sync off` in that gap (another test on another thread, in CI) must not
 /// throw this one's waiting sign-in away.
@@ -520,10 +582,11 @@ fn a_desktop_sign_in_survives_another_machine_turning_sync_off_meanwhile() {
     let other = Machine::new("sign-in-other-off");
     let home = machine.root.join("home").display().to_string();
     let var = move |name: &str| (name == "HOME").then(|| home.clone());
-    let browser = |url: &str, _: &mut dyn std::io::Write| -> Result<String> {
+    let browser = |start: &mut StartSignIn<'_>, _: &mut dyn std::io::Write| -> Result<String> {
+        let url = start("http://127.0.0.1:53710/")?;
         let (code, out, err) = other.exec(&["sync", "off"], "", RelaySource::Open);
         assert_eq!(code, 0, "{out}{err}");
-        let state = query_param(url, "state").unwrap();
+        let state = query_param(&url, "state").unwrap();
         Ok(format!("/?code={SIGN_IN_CODE}&state={state}"))
     };
     let mut input = Cursor::new(Vec::new());

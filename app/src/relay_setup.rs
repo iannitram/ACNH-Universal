@@ -209,6 +209,9 @@ mod system {
         open_browser: Arc<dyn Fn(&str) -> bool + Send + Sync>,
         device: String,
         listener: Mutex<Option<Loopback>>,
+        /// The loopback ports a desktop sign-in tries, in order: `loopback::PORTS` (53710, then
+        /// 28710), or ports a test holds.
+        ports: Vec<u16>,
     }
 
     impl SystemSetup {
@@ -251,7 +254,15 @@ mod system {
                 open_browser,
                 device,
                 listener: Mutex::new(None),
+                ports: loopback::PORTS.to_vec(),
             }
+        }
+
+        /// The same setup trying `ports` for the sign-in's loopback listener instead of 53710
+        /// and 28710: for tests, which hold ports of their own.
+        pub fn with_ports(mut self, ports: Vec<u16>) -> Self {
+            self.ports = ports;
+            self
         }
 
         fn account_of(&self) -> Option<Account> {
@@ -303,6 +314,22 @@ mod system {
         }
     }
 
+    /// What the page says when the sign-in cannot listen for the browser: the ports by number
+    /// when every one is busy (#818), so the person knows what to close.
+    fn bind_error(error: &LoopbackError) -> String {
+        match error {
+            LoopbackError::PortInUse(ports) if ports.len() == 1 => format!(
+                "Another program is using the sign-in port {}. Close it and try again.",
+                ports[0]
+            ),
+            LoopbackError::PortInUse(ports) => format!(
+                "Other programs are using the sign-in ports {}. Close them and try again.",
+                loopback::join_ports(ports)
+            ),
+            _ => "The sign-in could not listen for the browser. Try again.".into(),
+        }
+    }
+
     const PAGE: &str = "<!doctype html><title>Signed in</title><p>You are signed in. You can close this tab and go back to ACNH Universal.</p>";
 
     impl RelaySetup for SystemSetup {
@@ -346,10 +373,14 @@ mod system {
             let listener = if game_mode {
                 None
             } else {
-                Some(Loopback::bind().map_err(|_| {
-                    "Another program is using the sign-in port. Close it and try again.".to_owned()
-                })?)
+                // 53710, or 28710 when that is busy (#818).
+                Some(Loopback::bind_first(&self.ports).map_err(|error| bind_error(&error))?)
             };
+            // The sign-in names the port actually bound; the code flow has none.
+            let redirect_uri = listener
+                .as_ref()
+                .map(Loopback::redirect_uri)
+                .unwrap_or_default();
             // The flow follows the Game Mode just decided, not a second read of the environment.
             let prompt = acnh_core::relay::start_sign_in_with_mode(
                 relay_service(service),
@@ -357,6 +388,7 @@ mod system {
                 &*creds,
                 transport,
                 game_mode,
+                &redirect_uri,
             )
             .map_err(|error| plain_error(&error))?;
             // Keep the listener only if nobody backed out: check under the lock, so a Cancel
@@ -417,7 +449,7 @@ mod system {
                                 "The sign-in could not wait for the browser.".to_owned()
                             }
                         })?;
-                    loopback::redirect_url(&target)
+                    listener.redirect_url(&target)
                 }
                 None => answer.to_owned(),
             };

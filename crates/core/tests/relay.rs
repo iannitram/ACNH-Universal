@@ -1,6 +1,7 @@
 #![cfg(feature = "relay")]
 
 use acnh_core::launch::{Keep, Relay, Sync};
+use acnh_core::relay::loopback::{self, BACKUP_PORT};
 use acnh_core::relay::{
     finish_sign_in, forget, map_sync, open, setup_nextcloud, start_sign_in_with_mode, SaveRelay,
 };
@@ -588,12 +589,20 @@ fn a_config_written_by_save_relay_setup_opens_the_same_way() {
 #[test]
 #[allow(clippy::arc_with_non_send_sync)]
 fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
+    let _turn = DESKTOP_SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
     let (root, dirs) = temp_dirs("sign-in");
     let creds = MemoryStore::new();
 
     let drive = Arc::new(FakeDrive::new());
-    let prompt =
-        start_sign_in_with_mode(Service::Gdrive, &dirs, &creds, drive.clone(), true).unwrap();
+    let prompt = start_sign_in_with_mode(
+        Service::Gdrive,
+        &dirs,
+        &creds,
+        drive.clone(),
+        true,
+        DROPBOX_REDIRECT,
+    )
+    .unwrap();
     assert!(prompt.code.is_some());
     assert!(prompt.url.contains("google.com/device"), "{}", prompt.url);
     finish_sign_in(Service::Gdrive, &dirs, &creds, drive, "").unwrap();
@@ -605,8 +614,15 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
         .is_some());
 
     let dropbox = Arc::new(FakeDropbox::new());
-    let prompt =
-        start_sign_in_with_mode(Service::Dropbox, &dirs, &creds, dropbox.clone(), false).unwrap();
+    let prompt = start_sign_in_with_mode(
+        Service::Dropbox,
+        &dirs,
+        &creds,
+        dropbox.clone(),
+        false,
+        DROPBOX_REDIRECT,
+    )
+    .unwrap();
     assert!(prompt.code.is_none());
     assert!(prompt.url.contains("redirect_uri"), "{}", prompt.url);
     let state = query_param(&prompt.url, "state").unwrap();
@@ -621,17 +637,97 @@ fn sign_in_uses_a_code_prompt_in_game_mode_and_a_browser_url_on_desktop() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The waiting desktop sign-in is one per process: tests that start one take turns.
+static DESKTOP_SIGN_IN: Mutex<()> = Mutex::new(());
+
+/// Every token-endpoint request body that passes through, then the fake Dropbox's answer.
+struct RecordingDropbox {
+    inner: FakeDropbox,
+    token_bodies: Mutex<Vec<String>>,
+}
+
+impl Transport for RecordingDropbox {
+    fn send(&self, request: &Request) -> save_relay::Result<Response> {
+        if request.url.contains("oauth2/token") {
+            self.token_bodies
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request.body).into_owned());
+        }
+        self.inner.send(request)
+    }
+}
+
+/// #818: a sign-in started on the backup port names it in the authorize URL, and the waiting
+/// sign-in finishes with that same redirect URI in the code exchange.
+#[test]
+#[allow(clippy::arc_with_non_send_sync)]
+fn a_sign_in_on_the_backup_port_names_28710_from_start_to_finish() {
+    let _turn = DESKTOP_SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+    let (root, dirs) = temp_dirs("sign-in-backup-port");
+    let creds = MemoryStore::new();
+    let dropbox = Arc::new(RecordingDropbox {
+        inner: FakeDropbox::new(),
+        token_bodies: Mutex::new(Vec::new()),
+    });
+    let redirect_uri = loopback::redirect_uri(BACKUP_PORT);
+    assert_eq!(redirect_uri, "http://127.0.0.1:28710/");
+    let prompt = start_sign_in_with_mode(
+        Service::Dropbox,
+        &dirs,
+        &creds,
+        dropbox.clone(),
+        false,
+        &redirect_uri,
+    )
+    .unwrap();
+    assert!(
+        prompt
+            .url
+            .contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A28710%2F"),
+        "{}",
+        prompt.url
+    );
+    assert!(!prompt.url.contains("53710"), "{}", prompt.url);
+    let state = query_param(&prompt.url, "state").unwrap();
+    let redirect = format!("{redirect_uri}?code={SIGN_IN_CODE}&state={state}");
+    finish_sign_in(Service::Dropbox, &dirs, &creds, dropbox.clone(), &redirect).unwrap();
+    let bodies = dropbox.token_bodies.lock().unwrap().clone();
+    let exchange = bodies
+        .iter()
+        .find(|body| body.contains("grant_type=authorization_code"))
+        .unwrap_or_else(|| panic!("no code exchange in {bodies:?}"));
+    assert!(
+        exchange.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A28710%2F"),
+        "{exchange}"
+    );
+    let account = service::token_account(Service::Dropbox, "fake@example.com").unwrap();
+    assert_eq!(
+        creds.get(&account).unwrap().unwrap().expose(),
+        REFRESH_TOKEN
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// #678: the waiting desktop sign-in is held in the process. `forget` for another save-relay
 /// folder (another machine in a test, another test on another thread) must leave it alone.
 #[test]
 #[allow(clippy::arc_with_non_send_sync)]
 fn forget_for_another_folder_keeps_a_waiting_desktop_sign_in() {
+    let _turn = DESKTOP_SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
     let (root, dirs) = temp_dirs("sign-in-kept");
     let (other_root, other) = temp_dirs("sign-in-other");
     let creds = MemoryStore::new();
     let dropbox = Arc::new(FakeDropbox::new());
-    let prompt =
-        start_sign_in_with_mode(Service::Dropbox, &dirs, &creds, dropbox.clone(), false).unwrap();
+    let prompt = start_sign_in_with_mode(
+        Service::Dropbox,
+        &dirs,
+        &creds,
+        dropbox.clone(),
+        false,
+        DROPBOX_REDIRECT,
+    )
+    .unwrap();
     forget(&other, &MemoryStore::new()).unwrap();
     let state = query_param(&prompt.url, "state").unwrap();
     let redirect = format!("{DROPBOX_REDIRECT}?code={SIGN_IN_CODE}&state={state}");
