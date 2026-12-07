@@ -151,7 +151,8 @@ both in your Dropbox. The tablet or phone downloads the game into the app.
      access to all files, copies the game into its private storage, then offers to delete the copy.
    The app never prepares the game itself: a folder with only `exefs/` and `romfs/` is refused.
 4. Once the game is in, opening the app goes straight into the game. Long-press the icon and choose **Change game
-   folder** to come back to the first screen.
+   folder** to come back to the first screen: while the game runs, this closes it first (your island is saved, as
+   when the app is closed) and then shows the first screen, where a new download waits.
 
 ## Save sync
 

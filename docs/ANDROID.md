@@ -116,7 +116,9 @@ The first time, **Project Dodo** shows its home screen:
   own storage.
 
 The game runs directly from `<files>/game/` (no second copy of `libacnh_game.so`), and saves, `config.ini`, and logs
-live beside it in `<files>/root/`. To install another folder later: long press on the app icon > *Change game folder*.
+live beside it in `<files>/root/`. To install another folder later: long press on the app icon > *Change game folder*. While the game runs, that
+closes the game first (its destroy: the island's bounded push, #354) and shows the home screen in a new process; no
+second game screen is started (#758, #838). Tapping the icon itself still goes back to the running game.
 
 If the app was updated and the folder was prepared by an older version, the home screen says so: prepare the game
 again on a computer, or run `tools/android_install.sh` again (it rebuilds `libacnh_game.so` for the new app).

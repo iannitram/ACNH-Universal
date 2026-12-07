@@ -260,6 +260,16 @@ if(NX_TESTS AND NOT ANDROID)
     # Android's driver import (Java without Android's classes), where there is a JDK.
     find_program(NX_JAVAC javac)
     find_program(NX_JAVA java)
+    if(NX_JAVAC AND NX_JAVA)  # the home screen's choice while the game runs (#758, #838)
+        set(_home_classes "${CMAKE_BINARY_DIR}/home_arrival_classes")
+        file(MAKE_DIRECTORY "${_home_classes}")
+        add_test(NAME home_arrival_build COMMAND "${NX_JAVAC}" -encoding UTF-8 -nowarn -d "${_home_classes}"
+                 "${CMAKE_SOURCE_DIR}/android/java/io/github/acnhrecomp/HomeArrival.java"
+                 "${CMAKE_SOURCE_DIR}/tests/HomeArrivalTest.java")
+        add_test(NAME home_arrival COMMAND "${NX_JAVA}" -cp "${_home_classes}" io.github.acnhrecomp.HomeArrivalTest)
+        set_tests_properties(home_arrival_build PROPERTIES FIXTURES_SETUP home_arrival_classes)
+        set_tests_properties(home_arrival PROPERTIES FIXTURES_REQUIRED home_arrival_classes)
+    endif()
     if(NX_JAVAC AND NX_JAVA AND NOT WIN32)  # Android's rename replaces a file; Java's on Windows refuses to (renameTo)
         set(_driver_classes "${CMAKE_BINARY_DIR}/driver_file_classes")
         file(MAKE_DIRECTORY "${_driver_classes}")

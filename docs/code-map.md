@@ -261,10 +261,11 @@ The APK shell, no Gradle; Java in `java/io/github/acnhrecomp/` and `java/org/sav
 
 | File | Whose | Owns |
 |---|---|---|
-| `Home.java`, `Screen.java`, `Picker.java`, `TextInput.java` | upstream's, extended | the start screen and the icon's activity (#363; two device passes on the S12+, 2026-12-03 and 2026-12-05): folder picker, hub pull, Dropbox download, the save-sync step, start. An intent to `Home` while the game is on screen no longer freezes the picture (#758). Exported for the icon only, and takes no game folder from an intent extra (#364). `<files>/game/` and `<files>/root/` (#192) |
+| `Home.java`, `Screen.java`, `Picker.java`, `TextInput.java` | upstream's, extended | the start screen and the icon's activity (#363; two device passes on the S12+, 2026-12-03 and 2026-12-05): folder picker, hub pull, Dropbox download, the save-sync step, start. An intent to `Home` while the game is on screen no longer freezes the picture (#758); "Change game folder" then ends the game (its destroy's bounded push) and shows `Home` in a new process (#838). Exported for the icon only, and takes no game folder from an intent extra (#364). `<files>/game/` and `<files>/root/` (#192) |
 | `SignInReturn.java` | ours (#364) | the way back from the Dropbox sign-in page: holds the `acnhrecomp://signed-in` VIEW/BROWSABLE filter, is exported for that link only, and forwards just the Uri to `Home` |
 | `HubPull.java` | ours (#80 / PR #296) | a paired hub pull into `<files>/game/` |
 | `GameDownload.java`, `GameDownloadJob.java` | ours (#230 / PRs #233, #298) | the in-app download: a user-initiated `JobService` on API 34+ or a `dataSync` foreground service; its own manifest parse, HTTP Range resume, SHA-256 and move-in, no Rust; refuses a list with no build id or with another NX_GAME_ABI (`nativeGameAbi` in `platform_android_wrapper.cpp`) before fetching, removes the files the new list dropped, and a start while a stopped worker winds down starts a fresh one (#367) |
+| `HomeArrival.java` | ours | what `Home` does when it comes up while the game runs: back to the game (#758), or end it for "Change game folder" (#838), tested on a PC by `tests/HomeArrivalTest.java` (ctest `home_arrival`) |
 | `DriverFile.java` | ours | which imported GPU driver in `drivers/` the game loads (case rules of shared storage and the app's folder), tested on a PC by `tests/DriverFileTest.java` |
 | `DropboxAuth.java` | ours | OAuth 2 with PKCE through save-relay's Dropbox app (#261, #262) |
 | `Relay.java`, `org.saverelay.*`, `third_party/save-relay/save_relay_jni.c` | ours and save-relay's | save sync (#81 / PR #259) |
@@ -323,7 +324,7 @@ Upstream's own preparation, ported from ACNHRecomp-Importer v1.0.7 (MIT). Our hu
 | `tests/shader_cache_test.cpp` (needs another game's folder), `prepare_e2e_zig` (needs zig), upstream's `nookkit_test` (needs the game's RomFS; not built) | **no** (`tests/nookkit_synthetic_test.cpp` runs NookKit's patches on synthetic data in its place, #772) |
 | `tests/no_game_data_test.sh`, `check_pins_test.sh`, `adrenotools_patches_test.sh`, `user_facing_name_test.sh`, `boot_gate_test.sh`, `game_root_check.sh`, `package_source_test.sh`, `build_version_test.sh`, `release_tag_test.sh`, `release_tag_probe_test.sh`, `upstream_behind_test.sh`, `no_retired_python_refs.sh`, `android_app_check.sh`, `tests/data/pad_kinds.tsv` (read by the launcher, runtime and C++ pad tests) | Linux |
 | `tests/package_mac_test.sh`, `package_ios_test.sh`, `build_common_test.sh`, `tests/ios_stub_gen/`; `stage_dropbox_game_test.sh` (with `race_rm.sh`) | macOS; the staging test also on Linux |
-| `tests/metal_shader_check.mm`, `tests/recomplauncher_test.py`, `tests/DriverFileTest.java` | no, by hand |
+| `tests/metal_shader_check.mm`, `tests/recomplauncher_test.py`, `tests/DriverFileTest.java`, `tests/HomeArrivalTest.java` | no, by hand |
 | `tools/build_android.sh --no-game` and the APK contents check (in `check.yml`, #783): fails on a link error in `libacnh.so`, a Java compile error in `android/java/` or a missing packaged file | Linux (`android-apk`) |
 
 ## Build and test
