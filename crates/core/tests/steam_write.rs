@@ -277,3 +277,133 @@ mod running {
         }
     }
 }
+
+/// A shortcuts.vdf as #68's handheld had it: an unrelated game, then the launcher added from
+/// `old_exe` (the hub install folder), written as Steam stores it.
+fn shortcuts_with_old_entry(user: &std::path::Path, name: &str, old_exes: &[&str]) {
+    let entry = |name: &str, exe: &str| {
+        let quoted = format!("\"{exe}\"");
+        Value::Map(vec![
+            (
+                "appid".into(),
+                Value::Int(acnh_core::steam::shortcut_app_id(&quoted, name)),
+            ),
+            ("AppName".into(), Value::Str(name.into())),
+            ("Exe".into(), Value::Str(quoted)),
+            ("StartDir".into(), Value::Str("\"/home/u\"".into())),
+            ("LaunchOptions".into(), Value::Str("--fullscreen".into())),
+            ("tags".into(), Value::Map(vec![])),
+        ])
+    };
+    let mut entries = vec![("0".to_string(), entry("Other game", "/opt/other/game"))];
+    for exe in old_exes {
+        entries.push((entries.len().to_string(), entry(name, exe)));
+    }
+    let doc = vec![("shortcuts".to_string(), Value::Map(entries))];
+    std::fs::write(user.join("config/shortcuts.vdf"), vdf::write(&doc).unwrap()).unwrap();
+}
+
+/// (AppName, Exe) of each entry, in order.
+fn names_and_exes(file: &std::path::Path) -> Vec<(String, String)> {
+    let doc = vdf::read(&std::fs::read(file).unwrap()).unwrap();
+    let Value::Map(entries) = &doc[0].1 else {
+        panic!("no shortcuts map")
+    };
+    entries
+        .iter()
+        .map(|(_, entry)| {
+            let Value::Map(fields) = entry else {
+                panic!("entry is not a map")
+            };
+            let text = |key: &str| {
+                fields
+                    .iter()
+                    .find_map(|(k, v)| match v {
+                        Value::Str(s) if k == key => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            (text("AppName"), text("Exe"))
+        })
+        .collect()
+}
+
+fn re_add_from_a_new_folder_leaves_one(old_exes: &[&str], new_exe: &str) {
+    const NAME: &str = "Animal Crossing: New Horizons";
+    let (root, user) = setup();
+    let file = user.join("config/shortcuts.vdf");
+    shortcuts_with_old_entry(&user, NAME, old_exes);
+    for old in old_exes {
+        let id = acnh_core::steam::shortcut_app_id(&format!("\"{old}\""), NAME);
+        std::fs::create_dir_all(artwork::grid_dir(&user)).unwrap();
+        for (_, path) in artwork::paths(&user, id) {
+            std::fs::write(path, [1u8]).unwrap();
+        }
+    }
+    let new = Shortcut {
+        name: NAME.into(),
+        exe: new_exe.into(),
+        start_dir: "/home/u".into(),
+        launch_options: "--fullscreen".into(),
+        icon: String::new(),
+    };
+
+    // Twice: a second run from the same place changes nothing.
+    for _ in 0..2 {
+        write_shortcut(&root, &new, &images(), &|| false).unwrap();
+        assert_eq!(
+            names_and_exes(&file),
+            vec![
+                ("Other game".to_string(), "\"/opt/other/game\"".to_string()),
+                (NAME.to_string(), format!("\"{new_exe}\"")),
+            ]
+        );
+    }
+    for old in old_exes {
+        let id = acnh_core::steam::shortcut_app_id(&format!("\"{old}\""), NAME);
+        for (_, path) in artwork::paths(&user, id) {
+            assert!(!path.exists(), "{}", path.display());
+        }
+    }
+    for (_, path) in artwork::paths(&user, new.app_id()) {
+        assert!(path.is_file(), "{}", path.display());
+    }
+}
+
+#[test]
+fn re_adding_from_a_new_install_path_replaces_the_old_path_entry_linux() {
+    // #68: the shortcut on the hub install folder, steam-add run again from ~/Applications.
+    re_add_from_a_new_folder_leaves_one(
+        &["/home/u/.local/share/acnh-universal/install/acnh-app"],
+        "/home/u/Applications/ACNH-Universal/acnh-app",
+    );
+}
+
+#[test]
+fn re_adding_from_a_new_install_path_replaces_the_old_path_entry_windows() {
+    re_add_from_a_new_folder_leaves_one(
+        &[r"C:\Users\u\Downloads\acnh\acnh-app.exe"],
+        r"C:\Users\u\AppData\Local\Programs\ACNH-Universal\acnh-app.exe",
+    );
+}
+
+#[test]
+fn re_adding_from_a_new_install_path_replaces_the_old_path_entry_macos() {
+    re_add_from_a_new_folder_leaves_one(
+        &["/Users/u/Downloads/ACNH Universal.app/Contents/MacOS/acnh-app"],
+        "/Applications/ACNH Universal.app/Contents/MacOS/acnh-app",
+    );
+}
+
+#[test]
+fn every_older_launcher_entry_goes_so_exactly_one_is_left() {
+    re_add_from_a_new_folder_leaves_one(
+        &[
+            "/home/u/Applications/ACNH.AppImage",
+            "/home/u/.local/share/acnh-universal/install/acnh-app",
+            "/home/u/build/target/release/acnh-app",
+        ],
+        "/home/u/Applications/ACNH-Universal/acnh-app",
+    );
+}
