@@ -84,6 +84,9 @@ void boot();
 // out (restart_app, open_start_screen): that new Home may begin in this process before _exit, and must not give way
 // to a game that is ending.
 static std::atomic<bool> g_game_running{false};
+// Set when the home screen's "Change game folder" ends the running game (Home.nativeEndGameForHome, #838): the game
+// activity's destroy then asks for the start screen after the island's push, before _exit.
+static std::atomic<bool> g_home_after_quit{false};
 
 // Save sync (issue #81; crates/runtime relay_android.rs, the JNI side in relay_android.cpp): the home screen pulls the
 // island before it starts the game; the game pushes it when it quits (synchronously, before the process ends) and
@@ -274,34 +277,53 @@ void restart_app() {
     exit_process(0);
 }
 
+// The home screen asked for afresh, with its own screen (pick: no automatic start), in a new task: this one gone.
+// `context`: the game activity, or the application when the activity is already being destroyed.
+static void ask_for_start_screen(JNIEnv* env, jobject context) {
+    jclass ctxc = env->GetObjectClass(context);
+    jclass ic = env->FindClass("android/content/Intent");
+    if (ic && !env->ExceptionCheck()) {
+        jobject intent = env->NewObject(ic, env->GetMethodID(ic, "<init>", "()V"));
+        jobject pkg = env->CallObjectMethod(context, env->GetMethodID(ctxc, "getPackageName", "()Ljava/lang/String;"));
+        if (intent && pkg && !env->ExceptionCheck()) {
+            env->CallObjectMethod(intent, env->GetMethodID(ic, "setClassName",
+                                                           "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
+                                  pkg, env->NewStringUTF("io.github.acnhrecomp.Home"));
+            env->CallObjectMethod(intent, env->GetMethodID(ic, "putExtra",
+                                                           "(Ljava/lang/String;Z)Landroid/content/Intent;"),
+                                  env->NewStringUTF("pick"), jboolean(JNI_TRUE));
+            // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK: a new task, this one gone.
+            env->CallObjectMethod(intent, env->GetMethodID(ic, "addFlags", "(I)Landroid/content/Intent;"), 0x10000000 | 0x8000);
+            env->CallVoidMethod(context, env->GetMethodID(ctxc, "startActivity", "(Landroid/content/Intent;)V"), intent);
+        }
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
 void open_start_screen() {
     nx::log("relay: pushing the island before returning to the start screen");
     relay_after_game(true);  // bounded, as the restart (#677)
     g_game_running.store(false);  // the Home asked for below shows the start screen (#758)
     JNIEnv* env = nullptr;
     if (g_app && g_app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
-        jobject act = g_app->activity->clazz;
-        jclass actc = env->GetObjectClass(act);
-        jclass ic = env->FindClass("android/content/Intent");
-        if (ic && !env->ExceptionCheck()) {
-            jobject intent = env->NewObject(ic, env->GetMethodID(ic, "<init>", "()V"));
-            jobject pkg = env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageName", "()Ljava/lang/String;"));
-            if (intent && pkg && !env->ExceptionCheck()) {
-                env->CallObjectMethod(intent, env->GetMethodID(ic, "setClassName",
-                                                               "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-                                      pkg, env->NewStringUTF("io.github.acnhrecomp.Home"));
-                env->CallObjectMethod(intent, env->GetMethodID(ic, "putExtra",
-                                                               "(Ljava/lang/String;Z)Landroid/content/Intent;"),
-                                      env->NewStringUTF("pick"), jboolean(JNI_TRUE));
-                // FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK: a new task, this one gone.
-                env->CallObjectMethod(intent, env->GetMethodID(ic, "addFlags", "(I)Landroid/content/Intent;"), 0x10000000 | 0x8000);
-                env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
-            }
-        }
-        if (env->ExceptionCheck()) env->ExceptionClear();
+        ask_for_start_screen(env, g_app->activity->clazz);
         nx::log("app: returning to the start screen");
     }
     exit_process(0);
+}
+
+// The game activity's destroy after the home screen's "Change game folder" (#838), once the island's push is done:
+// the start screen, asked for through the application (the activity is on its way out).
+static void start_screen_after_quit() {
+    g_game_running.store(false);  // the Home asked for below shows the start screen (#758)
+    JNIEnv* env = nullptr;
+    if (!g_app || g_app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    jobject act = g_app->activity->clazz;
+    jobject app = env->CallObjectMethod(act, env->GetMethodID(env->GetObjectClass(act), "getApplicationContext",
+                                                              "()Landroid/content/Context;"));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    ask_for_start_screen(env, app ? app : act);
+    nx::log("app: the game ended for the start screen (Change game folder)");
 }
 
 bool open_url_in_app(const std::string& url, const char* package) {
@@ -1658,6 +1680,18 @@ extern "C" JNIEXPORT jboolean JNICALL Java_io_github_acnhrecomp_Home_nativeGameR
     return g_game_running.load() ? JNI_TRUE : JNI_FALSE;
 }
 
+// The home screen's "Change game folder" while the game runs (Home.java, HomeArrival.END_GAME, #838): the game activity
+// finishes, and its destroy (android_main) ends the game as any destroy does (the bounded push, #354), then asks for
+// the start screen before _exit. No second NativeActivity is started (#758). False when no game runs here to end.
+extern "C" JNIEXPORT jboolean JNICALL Java_io_github_acnhrecomp_Home_nativeEndGameForHome(JNIEnv*, jclass) {
+    if (!g_game_running.load() || !g_activity) return JNI_FALSE;
+    if (!g_home_after_quit.exchange(true)) {  // asked again while it ends: once is enough
+        nx::log("app: Change game folder: ending the game for the start screen");
+        ANativeActivity_finish(g_activity);  // from any thread: Android finishes it on the main thread
+    }
+    return JNI_TRUE;
+}
+
 // The in-app download (android/java/.../GameDownload.java) refuses a game whose file list names another NX_GAME_ABI
 // before fetching it (#367): the same check load_game makes on the game library.
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_acnhrecomp_GameDownload_nativeGameAbi(JNIEnv* env, jclass) {
@@ -2019,7 +2053,13 @@ extern "C" void android_main(android_app* app) {
         android_poll_source* src;
         while (ALooper_pollOnce(started ? 0 : 50, nullptr, &events, reinterpret_cast<void**>(&src)) >= 0) {
             if (src) src->process(app, src);
-            if (app->destroyRequested) audio_shutdown(), relay_after_game(true), nx::log_flush(), _exit(0);  // the island first
+            if (app->destroyRequested) {
+                audio_shutdown();
+                relay_after_game(true);  // the island first
+                if (g_home_after_quit.load()) start_screen_after_quit();  // "Change game folder" ended it (#838)
+                nx::log_flush();
+                _exit(0);
+            }
         }
         if (!started && g_window) {
             started = true;
