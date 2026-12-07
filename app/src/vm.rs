@@ -292,15 +292,33 @@ mod tests {
             assert_eq!(vm.step, Step::FindGame, "{name}: Back must leave");
         }
 
-        // Settings with each set of save sync rows: Down visits every row, ending on Back,
-        // and Up returns to the first.
+        // Settings with each set of save sync rows, in a window and full screen: Down visits
+        // every row in the brief's order, ending on Back, and Up returns to the first.
+        use super::layout::WindowMode;
         use super::settings::{move_in, settings_rows, RelayRows};
-        for relay in [
+        for (relay, mode) in [
             RelayRows::Hidden,
             RelayRows::SignIn,
             RelayRows::SignInAndOff,
-        ] {
-            let rows = settings_rows(relay);
+        ]
+        .into_iter()
+        .flat_map(|relay| [(relay, WindowMode::Window), (relay, WindowMode::FullScreen)])
+        {
+            let rows = settings_rows(relay, mode);
+            {
+                use SettingsFocus::*;
+                let mut expected = vec![Profile, Resolution, FrameCap, Ptbr, Speedfix, TextSize];
+                if mode == WindowMode::Window {
+                    expected.push(DataFolder);
+                }
+                match relay {
+                    RelayRows::Hidden => {}
+                    RelayRows::SignIn => expected.push(RelaySignIn),
+                    RelayRows::SignInAndOff => expected.extend([RelaySignIn, RelayOff]),
+                }
+                expected.push(Back);
+                assert_eq!(rows, expected, "{relay:?} {mode:?}");
+            }
             let mut at = rows[0];
             let mut seen = vec![at];
             for _ in 0..rows.len() {

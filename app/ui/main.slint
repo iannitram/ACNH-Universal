@@ -81,7 +81,15 @@ export component MainWindow inherits Window {
     callback saves-sync-now();
     in property <bool> ptbr;
     in property <bool> speedfix;
-    in property <SettingsControl> settings-focus: SettingsControl.ptbr;
+    in property <string> settings-profile;
+    in property <string> settings-resolution;
+    in property <string> settings-frame-cap;
+    in property <string> settings-text-size;
+    in property <string> settings-data-folder;
+    in property <bool> settings-can-open-folder;
+    in property <string> settings-folder-message;
+    callback settings-activate(SettingsControl);
+    in property <SettingsControl> settings-focus: SettingsControl.profile;
     in property <string> settings-error;
     in property <bool> settings-relay-available;
     in property <string> settings-relay-summary;
@@ -129,8 +137,15 @@ export component MainWindow inherits Window {
 
         if root.view.settings-open: SettingsPage {
             input-device: root.input-device;
+            profile: root.settings-profile;
+            resolution: root.settings-resolution;
+            frame-cap: root.settings-frame-cap;
             ptbr: root.ptbr;
             speedfix: root.speedfix;
+            text-size: root.settings-text-size;
+            data-folder: root.settings-data-folder;
+            can-open-folder: root.settings-can-open-folder;
+            folder-message: root.settings-folder-message;
             focused: root.settings-focus;
             error: root.settings-error;
             relay-available: root.settings-relay-available;
@@ -139,6 +154,7 @@ export component MainWindow inherits Window {
             relay-has-off: root.settings-relay-has-off;
             relay-off: root.settings-relay-off;
             relay-message: root.settings-relay-message;
+            activate(control) => { root.pointer-used(); root.settings-activate(control); }
             set-ptbr(value) => { root.pointer-used(); root.set-ptbr(value); }
             set-speedfix(value) => { root.pointer-used(); root.set-speedfix(value); }
             relay-activate(control) => { root.pointer-used(); root.settings-relay-activate(control); }
