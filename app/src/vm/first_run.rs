@@ -48,6 +48,14 @@ pub enum PairFailed {
     Other(String),
 }
 
+/// How the device side of pairing, opened from a page (Fleet's Pair a device, Settings' Pair
+/// with a hub), ended: Back without a change, or paired with the named hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairExit {
+    Back,
+    Paired(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Folders(PathBuf),
@@ -146,6 +154,10 @@ pub struct FirstRunVm {
     address_return: Step,
     address_unreachable: bool,
     pair_from_address: bool,
+    /// Opened from a page for pairing only (`open_pairing`): Back from the hub list and a
+    /// finished pairing return to that page instead of going on with setup.
+    pub pair_only: bool,
+    pair_exit: Option<PairExit>,
 }
 
 impl FirstRunVm {
@@ -189,7 +201,36 @@ impl FirstRunVm {
             address_return: Step::NoHubFound,
             address_unreachable: false,
             pair_from_address: false,
+            pair_only: false,
+            pair_exit: None,
         }
+    }
+
+    /// The device side of pairing on its own, for a page to open over itself: it starts at
+    /// Find hub (with Enter address and Pair as in the first run) and ends with `PairExit`.
+    pub fn open_pairing(&mut self) {
+        self.pair_only = true;
+        self.pair_exit = None;
+        self.hubs.clear();
+        self.endpoint = None;
+        self.pending_endpoint = None;
+        self.hub_name.clear();
+        self.code.clear();
+        self.pair_live = false;
+        self.pair_accepted = false;
+        self.pulling = false;
+        self.go(Step::FindHub);
+        self.request(Request::Discover);
+    }
+
+    /// How the pairing opened by `open_pairing` ended, once: the page that opened it closes it.
+    pub fn take_pair_exit(&mut self) -> Option<PairExit> {
+        let exit = self.pair_exit.take();
+        if exit.is_some() {
+            self.pair_only = false;
+            self.busy = false;
+        }
+        exit
     }
     pub fn take_request(&mut self) -> Option<Request> {
         self.request.take()
@@ -721,6 +762,9 @@ impl FirstRunVm {
             self.request = Some(Request::PairAnswer(false));
         }
         match self.step {
+            Step::FindHub | Step::NoHubFound | Step::BuildFailed(_) if self.pair_only => {
+                self.pair_exit = Some(PairExit::Back);
+            }
             Step::FindGame => self.go(Step::Welcome),
             Step::PickFolder => self.go(Step::FindGame),
             Step::FolderRejected(_) => self.go(Step::PickFolder),
@@ -810,6 +854,12 @@ impl FirstRunVm {
                 self.pair_status = PairStatus::Waiting;
                 self.pair_accepted = false;
                 self.focus = 0;
+            }
+            Event::Paired(Ok(())) if self.pair_only => {
+                self.pair_status = PairStatus::Matched;
+                self.pair_live = false;
+                self.message.clear();
+                self.pair_exit = Some(PairExit::Paired(self.hub_name.clone()));
             }
             Event::Paired(Ok(())) => {
                 self.pair_status = PairStatus::Matched;
@@ -1054,6 +1104,80 @@ mod tests {
         });
         assert_eq!(vm.step, Step::Done);
     }
+    fn one_hub() -> Vec<Found> {
+        vec![Found {
+            hub: "desktop".into(),
+            addr: "127.0.0.1".parse().unwrap(),
+            port: 1234,
+            targets: vec![Os::Linux],
+        }]
+    }
+
+    #[test]
+    fn pairing_opened_from_a_page_starts_at_find_hub_and_returns_paired_without_a_pull() {
+        let mut vm = vm();
+        vm.open_pairing();
+        assert_eq!(vm.step, Step::FindHub);
+        assert!(matches!(vm.take_request(), Some(Request::Discover)));
+        vm.event(Event::Hubs(Ok(one_hub())));
+        vm.activate(0);
+        assert!(matches!(vm.take_request(), Some(Request::Pair(..))));
+        vm.event(Event::PairDigits("012345".into()));
+        assert_eq!(vm.title(), "Check that the hub shows 012345");
+        vm.activate(0);
+        assert!(matches!(vm.take_request(), Some(Request::PairAnswer(true))));
+        assert_eq!(vm.take_pair_exit(), None, "still waiting for the hub");
+        vm.event(Event::Paired(Ok(())));
+        assert_eq!(vm.take_request(), None, "no pull: the page gets its answer");
+        assert_eq!(
+            vm.take_pair_exit(),
+            Some(PairExit::Paired("desktop".into()))
+        );
+        assert!(!vm.pair_only);
+        assert_eq!(vm.take_pair_exit(), None, "told once");
+    }
+
+    #[test]
+    fn back_from_pairing_opened_from_a_page_returns_with_nothing_changed() {
+        // Back from the hub list.
+        let mut vm = vm();
+        vm.open_pairing();
+        vm.take_request();
+        vm.event(Event::Hubs(Ok(one_hub())));
+        vm.handle(Nav::Back);
+        assert_eq!(vm.take_pair_exit(), Some(PairExit::Back));
+        assert_eq!(vm.endpoint, None);
+        // From the digits: Back answers no, goes to the hub list; Back again leaves.
+        let mut vm = self::vm();
+        vm.open_pairing();
+        vm.take_request();
+        vm.event(Event::Hubs(Ok(one_hub())));
+        vm.activate(0);
+        vm.take_request();
+        vm.event(Event::PairDigits("012345".into()));
+        vm.handle(Nav::Back);
+        assert!(matches!(
+            vm.take_request(),
+            Some(Request::PairAnswer(false))
+        ));
+        assert_eq!(vm.step, Step::FindHub);
+        assert_eq!(vm.take_pair_exit(), None);
+        vm.handle(Nav::Back);
+        assert_eq!(vm.take_pair_exit(), Some(PairExit::Back));
+        // No hub found, and Enter address, lead back the same way.
+        let mut vm = self::vm();
+        vm.open_pairing();
+        vm.take_request();
+        vm.event(Event::Hubs(Ok(vec![])));
+        assert_eq!(vm.step, Step::NoHubFound);
+        vm.activate(1);
+        assert_eq!(vm.step, Step::EnterAddress);
+        vm.handle(Nav::Back);
+        assert_eq!(vm.step, Step::NoHubFound);
+        vm.handle(Nav::Back);
+        assert_eq!(vm.take_pair_exit(), Some(PairExit::Back));
+    }
+
     #[test]
     fn client_pulls_player_and_prepared_game_and_finishes() {
         let mut vm = vm();

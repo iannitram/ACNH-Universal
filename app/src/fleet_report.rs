@@ -15,7 +15,7 @@ pub type Sender<'a> = dyn Fn(SocketAddr, &AppDirs, &str, &DeviceRecord) -> Resul
 /// The game version and build id this device runs: the installed bundle's when it was pulled
 /// from a hub, else the version of the game folder a local prepare used, with this launcher's
 /// own version as the build. `None` when neither is known (the page then warns of nothing).
-fn installed_build(dirs: &AppDirs, os: Os) -> Option<(String, String)> {
+pub(crate) fn installed_build(dirs: &AppDirs, os: Os) -> Option<(String, String)> {
     let manifest = std::fs::read_to_string(dirs.config.join("installed-bundle.txt"))
         .ok()
         .and_then(|text| bundle::from_text(&text).ok())

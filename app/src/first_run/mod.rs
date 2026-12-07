@@ -5,7 +5,7 @@ mod runner;
 mod steam;
 
 use crate::relay_setup::{PageView, RelayRunner, RelaySettings, RelaySetup};
-use crate::vm::first_run::{Event, FirstRunVm, Request, Step};
+use crate::vm::first_run::{Event, FirstRunVm, PairExit, Request, Step};
 use crate::vm::Nav;
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::profile;
@@ -255,9 +255,17 @@ impl FirstRun {
         } else {
             -1
         };
+        let (heading, title) = if self.vm.pair_only {
+            ("Pair with a hub".into(), self.vm.title())
+        } else {
+            (
+                "Guided setup".into(),
+                format!("Step {} of 6\n{}", self.vm.step_number(), self.vm.title()),
+            )
+        };
         PageView {
-            heading: "Guided setup".into(),
-            title: format!("Step {} of 6\n{}", self.vm.step_number(), self.vm.title()),
+            heading,
+            title,
             options: self.vm.options(),
             focus: self.vm.focus_index(),
             busy: self.vm.busy,
@@ -276,6 +284,30 @@ impl FirstRun {
 
     pub fn done(&self) -> bool {
         self.vm.step == Step::Done
+    }
+
+    /// Opens the device side of pairing for a page (Fleet's Pair a device, and Settings' Pair
+    /// with a hub): Find hub, Enter address and Pair, drawn with the first run's page over the
+    /// page that opened it. Any earlier attempt is dropped.
+    pub fn open_pairing(&mut self) {
+        self.generation += 1;
+        self.active = None;
+        self.cancelling_build = false;
+        self.pair_answer = None;
+        self.vm.open_pairing();
+        self.dispatch();
+    }
+
+    /// How the pairing `open_pairing` opened ended, once: Back, or paired with a hub (which
+    /// the attempt has recorded in `launcher.ini`). A running attempt is dropped.
+    pub fn take_pair_exit(&mut self) -> Option<PairExit> {
+        let exit = self.vm.take_pair_exit()?;
+        if self.active.is_some() {
+            self.cancelled.store(1, Ordering::SeqCst);
+            self.generation += 1;
+            self.active = None;
+        }
+        Some(exit)
     }
     fn dispatch(&mut self) {
         self.relay.dispatch(&mut self.vm.relay);
@@ -462,6 +494,44 @@ mod tests {
         first.sender.send((0, Event::Paired(Ok(())))).unwrap();
         first.pump();
         assert_eq!(first.vm.step, Step::FindHub);
+    }
+
+    #[test]
+    fn pairing_opened_from_a_page_has_its_own_heading_and_back_leaves_it() {
+        let mut first = fake();
+        first.open_pairing();
+        assert!(matches!(first.active, Some(Request::Discover)));
+        assert_eq!(first.page().heading, "Pair with a hub");
+        assert_eq!(first.page().title, "Choose a hub");
+        // Back while it looks for hubs drops the search and leaves, once.
+        first.nav(Nav::Back);
+        assert!(first.active.is_none());
+        assert_eq!(first.take_pair_exit(), Some(PairExit::Back));
+        assert_eq!(first.take_pair_exit(), None);
+        assert_eq!(first.page().heading, "Guided setup");
+    }
+
+    #[test]
+    fn pairing_opened_from_a_page_reports_the_hub_it_paired_with() {
+        let mut first = fake();
+        first.vm.open_pairing();
+        first.vm.take_request();
+        first.vm.busy = false;
+        first.vm.event(Event::Hubs(Ok(vec![acnh_core::hub::Found {
+            hub: "desktop".into(),
+            addr: "192.168.1.20".parse().unwrap(),
+            port: 47865,
+            targets: vec![Os::current()],
+        }])));
+        first.vm.activate(0);
+        first.active = first.vm.take_request();
+        first.sender.send((0, Event::Paired(Ok(())))).unwrap();
+        first.pump();
+        assert!(first.active.is_none(), "no pull follows");
+        assert_eq!(
+            first.take_pair_exit(),
+            Some(PairExit::Paired("desktop".into()))
+        );
     }
 
     #[test]

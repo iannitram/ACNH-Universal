@@ -98,10 +98,89 @@ mod tests {
         assert!(!page.about_open());
         assert_eq!(page.focus(), FocusTarget::About);
 
-        let (offset, closed) = super::fleet::navigate(0, 5, Nav::Down);
-        assert_eq!((offset, closed), (1, false));
-        assert_eq!(super::fleet::navigate(offset, 5, Nav::Next), (1, false));
-        assert_eq!(super::fleet::navigate(offset, 5, Nav::Back), (1, true));
+        // Fleet: on a hub with a build to share and more devices than fit, then with a device
+        // waiting to pair, then on a device that cannot be a hub. Down walks every control on
+        // screen and Accept presses the focused one.
+        {
+            use super::fleet::{Action, Control, FleetState, FleetVm, HubRole, HubState, ShareRow};
+            let paired: Vec<String> = (1..=5).map(|n| format!("device-{n}")).collect();
+            let list = FleetVm::from_records(&[], None, 0).with_paired(&paired);
+            let hub = HubState {
+                available: true,
+                share: Some(ShareRow {
+                    on: false,
+                    version: Some("3.0.2".into()),
+                }),
+                ..HubState::default()
+            };
+            let waiting = HubState {
+                role: HubRole::Pairing {
+                    device: "deck".into(),
+                    digits: "123456".into(),
+                },
+                ..hub.clone()
+            };
+            let cases = [
+                (
+                    hub.clone(),
+                    vec![
+                        (Control::Pair, Action::PairDevice),
+                        (Control::Hub, Action::ToggleHub),
+                        (Control::Share, Action::ToggleShare),
+                        (Control::Next, Action::None),
+                        (Control::Back, Action::Close),
+                    ],
+                ),
+                (
+                    waiting,
+                    vec![
+                        (Control::CodesMatch, Action::Answer(true)),
+                        (Control::NotMine, Action::Answer(false)),
+                        (Control::Next, Action::None),
+                        (Control::Back, Action::Close),
+                    ],
+                ),
+                (
+                    HubState::default(),
+                    vec![
+                        (Control::Pair, Action::PairDevice),
+                        (Control::Next, Action::None),
+                        (Control::Back, Action::Close),
+                    ],
+                ),
+            ];
+            for (hub, expected) in cases {
+                let state = FleetState::new(list.clone(), hub);
+                let controls: Vec<Control> = expected.iter().map(|(c, _)| *c).collect();
+                assert_eq!(state.controls(), controls);
+                for (steps, (control, action)) in expected.iter().enumerate() {
+                    let mut state = state.clone();
+                    for _ in 0..steps {
+                        state.handle(Nav::Down);
+                    }
+                    assert_eq!(state.focus, *control);
+                    assert_eq!(state.handle(Nav::Accept), *action, "{control:?}");
+                }
+            }
+            // Next showed the next device; Previous is then on screen and reachable.
+            let mut state = FleetState::new(list, hub);
+            for _ in 0..3 {
+                state.handle(Nav::Down);
+            }
+            state.handle(Nav::Accept);
+            assert_eq!(state.offset, 1);
+            assert!(state.controls().contains(&Control::Previous));
+            state.handle(Nav::Up);
+            assert_eq!(state.focus, Control::Previous);
+            state.handle(Nav::Accept);
+            assert_eq!(state.offset, 0);
+            assert_eq!(
+                state.handle(Nav::Next),
+                Action::None,
+                "Prev/Next switch pages"
+            );
+            assert_eq!(state.handle(Nav::Back), Action::Close);
+        }
 
         let mut first = FirstRunVm::new(std::path::PathBuf::new());
         for step in [

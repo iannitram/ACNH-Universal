@@ -45,19 +45,25 @@ export component MainWindow inherits Window {
     in property <string> about-slint-notice;
     in property <[CreditEntry]> about-credits;
     in property <[FixEntry]> about-fixes;
+    // The Fleet page (`FleetState`, app/src/shell/fleet.rs).
     in property <[FleetEntry]> fleet-rows;
     in property <string> fleet-message;
     in property <string> fleet-comparison;
     in property <string> fleet-position;
-    in-out property <int> fleet-offset;
     in property <bool> fleet-has-previous;
     in property <bool> fleet-has-next;
+    in property <int> fleet-focus;
     in property <bool> hub-available;
+    in property <bool> hub-on;
     in property <string> hub-line;
-    in property <string> hub-pairing;
-    in property <string> hub-button;
-    callback hub-toggle();
-    callback hub-answer(bool);
+    in property <string> hub-waiting;
+    in property <string> fleet-pairing;
+    in property <bool> share-available;
+    in property <bool> share-enabled;
+    in property <string> share-line;
+    in property <string> share-button;
+    // A Fleet control clicked or tapped (`Control::index`).
+    callback fleet-press(int);
     in property <string> saves-island;
     in property <[string]> saves-backups;
     in property <string> saves-message;
@@ -84,7 +90,6 @@ export component MainWindow inherits Window {
     in property <string> settings-relay-off;
     in property <string> settings-relay-message;
     callback settings-relay-activate(SettingsControl);
-    callback fleet-scroll(int);
     callback set-ptbr(bool);
     callback set-speedfix(bool);
     callback clicked(PadTarget);
@@ -170,15 +175,17 @@ export component MainWindow inherits Window {
             position: root.fleet-position;
             has-previous: root.fleet-has-previous;
             has-next: root.fleet-has-next;
+            focused-control: root.fleet-focus;
             hub-available: root.hub-available;
+            hub-on: root.hub-on;
             hub-line: root.hub-line;
-            hub-pairing: root.hub-pairing;
-            hub-button: root.hub-button;
-            hub-toggle => { root.pointer-used(); root.hub-toggle(); }
-            hub-answer(accept) => { root.pointer-used(); root.hub-answer(accept); }
-            back => { root.pointer-used(); root.clicked(PadTarget.back); }
-            previous => { root.pointer-used(); root.fleet-scroll(-1); }
-            next => { root.pointer-used(); root.fleet-scroll(1); }
+            waiting: root.hub-waiting;
+            pairing: root.fleet-pairing;
+            share-available: root.share-available;
+            share-enabled: root.share-enabled;
+            share-line: root.share-line;
+            share-button: root.share-button;
+            press(control) => { root.pointer-used(); root.fleet-press(control); }
         }
 
         if root.view.saves-open && !root.first-run-open: SavesPage {
