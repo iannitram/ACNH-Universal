@@ -1,81 +1,137 @@
-//! A small AArch64 decoder: only what the Analyse pass reads (branches, address
-//! materialisation, jump-table shapes, and which general register an instruction
-//! writes). It stands in for a full disassembly in the analysis.
-//! Words in reserved encoding space decode to `None`, like Capstone's skipdata.
+//! Lightweight, zero-allocation AArch64 bitfield decoder used by whole-module control-flow analysis.
+//!
+//! # Purpose & Why It Exists
+//! Why does `acnh-recomp` have both this module *and* Capstone (`emit/`)?
+//! During [`crate::analyse`], the recompiler scans millions of instructions across multiple
+//! fixed-point passes to discover PLT trampolines, direct branch targets, PC-relative pointers, and
+//! jump-table bounds checks. Invoking Capstone's full string/detail allocator on every instruction
+//! during iterative fixed-point analysis would dominate runtime and allocate hundreds of megabytes.
+//!
+//! Instead, `decode` extracts **only** the structural properties [`crate::analyse`] needs directly
+//! from 32-bit ARMv8 instruction bitfields (`Copy` enum, zero heap allocations):
+//! - Control-flow transfers (`B`, `BL`, `B.cond`, `CBZ`/`CBNZ`/`TBZ`/`TBNZ`, `BR`),
+//! - Constant & address materialization (`ADR`, `ADRP`, `ADD #imm`, `ADD reg`, `MOV`, bitmask
+//!   immediates, zero/sign-extending copies),
+//! - Bounds comparisons (`CMP #imm`) and table loads (`LDR*` with scaled register index), and
+//! - Exact general-purpose register destination sets (`X0`–`X30`, including `LDP` pairs and
+//!   pre/post-index base writebacks) so backward def-use searches never miss a register clobber.
+//!
+//! Words falling in unallocated/reserved ARMv8 encoding space return `None` (matching Capstone's
+//! `skipdata` behavior) so inline data pools inside `.text` are never mistaken for code targets.
 
-/// A decoded instruction. Register number 31 (sp/zr) never matches a search.
+/// Reduced structural representation of a single 32-bit AArch64 instruction.
+///
+/// Register number `31` (`SP` or `XZR`/`WZR` depending on opcode context) is normalized out of
+/// general-register def-use searches because jump-table addresses and indices never flow through `XZR`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Insn {
+    /// Unconditional PC-relative branch (`b target`).
     B(u64),
+    /// Subroutine call with link (`bl target`).
     Bl(u64),
-    /// `b.cond` with its condition code (2 = hs, 8 = hi).
+    /// Conditional branch (`b.cond target`) carrying its 4-bit ARM condition code (`2` = `hs`, `8` = `hi`).
     BCond(u64, u8),
-    /// cbz / cbnz / tbz / tbnz, with the target.
+    /// Compare-and-branch (`cbz`, `cbnz`, `tbz`, `tbnz`) to `target`.
     CmpBranch(u64),
+    /// Indirect branch through general register `Xn` (`br xN`).
     Br(u32),
+    /// 4 KiB page-aligned PC-relative address calculation (`adrp xD, page`).
     Adrp {
+        /// Destination general register index (`0..=31`).
         rd: u32,
+        /// Resolved 4 KiB-aligned module-relative page address.
         page: u64,
     },
+    /// Byte-accurate PC-relative address calculation (`adr xD, target`).
     Adr {
+        /// Destination general register index (`0..=31`).
         rd: u32,
+        /// Resolved module-relative target address.
         target: u64,
     },
-    /// `add rd, rn, #imm`; the immediate already includes a `lsl #12`.
+    /// Immediate addition (`add rd, rn, #imm`), with optional `lsl #12` already applied to `imm`.
     AddImm {
+        /// Destination general register.
         rd: u32,
+        /// Source base register.
         rn: u32,
+        /// Pre-shifted immediate addend.
         imm: u64,
     },
-    /// `add rd, rn, rm{, lsl|uxtw|sxtw #shift}`; shift is 0 for other forms.
+    /// Shifted or extended register addition (`add rd, rn, rm{, lsl|uxtw|sxtw #shift}`).
     AddReg {
+        /// Destination general register.
         rd: u32,
+        /// First source register.
         rn: u32,
+        /// Second (optionally shifted/extended) source register.
         rm: u32,
+        /// Left-shift count (`0` for unshifted or unhandled extend forms).
         shift: u32,
     },
+    /// Register-to-register move (`mov rd, rm`, encoded in ARMv8 as `orr rd, xzr, rm`).
     Mov {
+        /// Destination register.
         rd: u32,
+        /// Source register.
         rm: u32,
     },
+    /// Immediate materialization via `movz`, `movn`, or `orr rd, xzr, #bitmask`.
     MovImm {
+        /// Destination register.
         rd: u32,
+        /// Resolved signed 64-bit value placed in `rd`.
         imm: i64,
     },
-    /// uxtw / sxtw / `and rd, rn, #0xffffffff`.
+    /// Value-preserving low-32-bit zero/sign extension (`uxtw`, `sxtw`, `and xD, xN, #0xffffffff`),
+    /// tracked so jump-table bounds checks on `wIdx` propagate through extensions into `xIdx`.
     Copy {
+        /// Destination register.
         rd: u32,
+        /// Source register whose 32-bit index range is preserved.
         rn: u32,
     },
+    /// Unsigned immediate comparison (`cmp rn, #imm`, encoded as `subs xzr, rn, #imm`).
     CmpImm {
+        /// Compared source register.
         rn: u32,
+        /// Unshifted 12-bit unsigned immediate bound.
         imm: u64,
     },
-    /// ldr family; `ldr_name` is false for ldur/ldtr, which `startswith("ldr")` rejects.
+    /// Non-writeback scalar load (`ldr`, `ldrb`, `ldrh`, `ldrsb`, `ldrsh`, `ldrsw`, `ldur`).
     Ldr {
+        /// Loaded target register.
         rt: u32,
+        /// Base address register.
         rn: u32,
-        /// Register-offset index.
+        /// Optional index register for `[rn, rm{, extend #shift}]` table loads.
         rm: Option<u32>,
-        /// Byte offset of the unsigned-immediate form.
+        /// Optional scaled byte offset for `[rn, #uoff]` GOT/PLT loads.
         uoff: Option<u64>,
+        /// `true` for 64-bit unsigned `ldr xT, ...` (used to verify PLT GOT loads).
         wide: bool,
+        /// Canonical load mnemonic (`"ldrb"`, `"ldrh"`, `"ldrsw"`, etc.) giving element width & sign.
         mnemonic: &'static str,
+        /// `false` for unscaled `ldur`/`ldtr` forms, which are never compiler jump-table loads.
         ldr_name: bool,
     },
-    /// A load or store that updates its base register (pre- or post-index): the registers it
-    /// writes are the loaded ones (`rt`, `rt2`) and the base `rn`.
+    /// Pre-indexed or post-indexed load/store (`[rn, #off]!` or `[rn], #off`) that mutates base `rn`
+    /// in addition to any loaded target registers (`rt`, `rt2`).
     Wb {
+        /// Primary loaded general register (`None` for stores, SIMD loads, or `XZR`).
         rt: Option<u32>,
+        /// Secondary loaded general register for `ldp` (`None` for single-register transfers).
         rt2: Option<u32>,
+        /// Base address register updated by pre/post-indexing (`None` if `SP`).
         rn: Option<u32>,
     },
-    /// Anything else, with the (up to two) general registers it writes.
+    /// Any other valid ARMv8 instruction, recording up to two general registers (`0..31`) it writes.
     Other(Option<u32>, Option<u32>),
 }
 
 impl Insn {
-    /// The registers written (first, second), as Python's operand-0 / ldp-operand-1 rule.
+    /// Returns the primary and secondary general-purpose registers (`0..31`) written by `self`
+    /// (excluding base-register writeback, which [`Self::writes`] checks separately).
     pub fn dests(&self) -> (Option<u32>, Option<u32>) {
         let r = |x: u32| if x < 31 { Some(x) } else { None };
         match *self {
@@ -98,8 +154,9 @@ impl Insn {
         }
     }
 
-    /// True when the instruction writes general register `reg`. Besides the first destination this
-    /// counts the second one of a pair and the base register of a write-back access.
+    /// Returns `true` if executing this instruction modifies general-purpose register `reg`
+    /// (`0..31`), accounting for single destinations, `ldp` register pairs, and pre/post-index
+    /// base-register writebacks.
     pub fn writes(&self, reg: u32) -> bool {
         let (d1, d2) = self.dests();
         d1 == Some(reg)
@@ -108,11 +165,13 @@ impl Insn {
     }
 }
 
+/// Sign-extends the low `bits` of `v` to a 64-bit signed integer (`i64`).
 fn sext(v: u32, bits: u32) -> i64 {
     let s = 64 - bits;
     (i64::from(v) << s) >> s
 }
 
+/// Filters out register index `31` (`SP` / `XZR`), returning `Some(r)` only for `X0`–`X30`.
 fn reg(r: u32) -> Option<u32> {
     if r < 31 {
         Some(r)
@@ -121,11 +180,16 @@ fn reg(r: u32) -> Option<u32> {
     }
 }
 
+/// Wraps a single general-register write into [`Insn::Other`].
 fn other(rd: u32) -> Option<Insn> {
     Some(Insn::Other(reg(rd), None))
 }
 
-/// DecodeBitMasks for logical immediates; None for reserved encodings.
+/// Implements ARMv8's `DecodeBitMasks(N, imms, immr)` pseudocode for logical-immediate instructions
+/// (`AND`, `ORR`, `EOR`, `TST`), returning `None` for reserved bit combinations.
+///
+/// ARMv8 packs repeating power-of-two bit runs (`2`, `4`, `8`, `16`, `32`, or `64` bits wide) into
+/// 13 bits `(N:imms:immr)` by specifying the run length of `1`s (`s + 1`) and a right-rotation `r`.
 fn bitmask(sf: bool, n: u32, imms: u32, immr: u32) -> Option<u64> {
     let x = (n << 6) | ((!imms) & 0x3F);
     if x == 0 {
@@ -161,6 +225,7 @@ fn bitmask(sf: bool, n: u32, imms: u32, immr: u32) -> Option<u64> {
     Some(if sf { out } else { out & 0xFFFF_FFFF })
 }
 
+/// Maps ARMv8 load `(size, opc)` fields onto the canonical scalar load mnemonic.
 fn ldr_name(size: u32, opc: u32) -> &'static str {
     match (opc, size) {
         (1, 0) => "ldrb",
@@ -172,13 +237,15 @@ fn ldr_name(size: u32, opc: u32) -> &'static str {
     }
 }
 
+/// Decodes the AArch64 Load/Store encoding group (exclusives, PC-relative literals, pairs, atomics,
+/// and immediate/register-indexed single-register transfers).
 fn decode_loadstore(w: u32) -> Option<Insn> {
     let (rt, rn, rm) = (w & 31, (w >> 5) & 31, (w >> 16) & 31);
     let v = (w >> 26) & 1;
     let top = (w >> 27) & 7; // bits 29:27
     match top {
         0b001 => {
-            // exclusive / ordered
+            // Load/store exclusive or ordered (`ldxr`, `stxr`, `ldar`, `stlr`, `ldxp`, `stxp`).
             if v == 1 || (w >> 24) & 3 != 0 {
                 return Some(Insn::Other(None, None));
             }
@@ -190,11 +257,12 @@ fn decode_loadstore(w: u32) -> Option<Insn> {
                 };
                 Some(Insn::Other(reg(rt), t2))
             } else {
+                // Exclusive stores write their 0/1 status result into `Rs` (`rm`).
                 Some(Insn::Other(reg(rm), None))
             }
         }
         0b011 if (w >> 24) & 3 == 0 => {
-            // literal
+            // PC-relative literal load (`ldr xT, label`).
             if v == 1 || ((w >> 30) & 3 == 3) {
                 Some(Insn::Other(None, None))
             } else {
@@ -202,7 +270,7 @@ fn decode_loadstore(w: u32) -> Option<Insn> {
             }
         }
         0b101 => {
-            // pair; bits 24:23 are 01 post-index, 11 pre-index
+            // Register pair (`ldp` / `stp`); bits 24:23 == 01 (post-index) or 11 (pre-index).
             let load = v == 0 && (w >> 22) & 1 == 1;
             let (d1, d2) = if load {
                 (reg(rt), reg((w >> 10) & 31))
@@ -225,7 +293,7 @@ fn decode_loadstore(w: u32) -> Option<Insn> {
             let unsigned = (w >> 24) & 1 == 1;
             let b21 = (w >> 21) & 1;
             let b1110 = (w >> 10) & 3;
-            // Pre- and post-index forms write the base register back.
+            // Pre- and post-index forms write the updated address back into `rn`.
             let writeback = !unsigned && b21 == 0 && matches!(b1110, 1 | 3);
             if v == 1 {
                 return Some(if writeback {
@@ -239,7 +307,7 @@ fn decode_loadstore(w: u32) -> Option<Insn> {
                 });
             }
             if !unsigned && b21 == 1 && b1110 == 0 {
-                return other(rt); // atomics
+                return other(rt); // ARMv8.1 LSE atomic memory operations.
             }
             if opc == 0 || (size == 3 && opc == 2) {
                 return Some(if writeback && opc == 0 {
@@ -266,7 +334,7 @@ fn decode_loadstore(w: u32) -> Option<Insn> {
             } else if b21 == 1 && b1110 == 2 {
                 (Some(rm), None, true)
             } else if b21 == 0 && b1110 == 0 {
-                (None, None, false) // ldur / ldtr
+                (None, None, false) // `ldur` / `ldtr`
             } else {
                 (None, None, true)
             };
@@ -284,6 +352,8 @@ fn decode_loadstore(w: u32) -> Option<Insn> {
     }
 }
 
+/// Decodes the Data Processing — Immediate group (`ADR`, `ADRP`, `ADD`/`CMP`, logical bitmasks,
+/// `MOVZ`/`MOVN`, and `UBFM`/`SBFM` 32-bit extensions).
 fn decode_dp_imm(w: u32, pc: u64) -> Option<Insn> {
     let (rd, rn) = (w & 31, (w >> 5) & 31);
     let sf = (w >> 31) & 1 == 1;
@@ -367,14 +437,17 @@ fn decode_dp_imm(w: u32, pc: u64) -> Option<Insn> {
     }
 }
 
+/// Decodes the Data Processing — Register group, recognizing `MOV` (`ORR` from `XZR`), shifted or
+/// extended `ADD` (used in jump-table target computation `anchor + entry << 2`), and flag-only
+/// `CCMP`/`CCMN` instructions.
 fn decode_dp_reg(w: u32) -> Option<Insn> {
     let (rd, rn, rm) = (w & 31, (w >> 5) & 31, (w >> 16) & 31);
     if (w >> 21) & 0xFF == 0xD2 {
-        return Some(Insn::Other(None, None)); // ccmp / ccmn
+        return Some(Insn::Other(None, None)); // `ccmp` / `ccmn` write only NZCV flags.
     }
     if (w >> 28) & 1 == 0 {
         if (w >> 24) & 1 == 0 {
-            // logical, shifted register
+            // Logical (shifted register): `orr rd, xzr, rm` with zero shift is `mov rd, rm`.
             let (opc, n, imm6) = ((w >> 29) & 3, (w >> 21) & 1, (w >> 10) & 0x3F);
             if opc == 1 && n == 0 && rn == 31 && imm6 == 0 && ((w >> 22) & 3) == 0 && rd != 31 {
                 return Some(Insn::Mov { rd, rm });
@@ -403,10 +476,12 @@ fn decode_dp_reg(w: u32) -> Option<Insn> {
     other(rd)
 }
 
+/// Decodes the Scalar FP & AdvSIMD encoding group solely to catch cross-bank transfers (`fcvtzs`,
+/// `fcvtzu`, `fmov`, `umov`, `smov`) whose destination is a *general-purpose* register `Rd`.
 fn decode_simd(w: u32) -> Option<Insn> {
     let rd = w & 31;
     if w & 0x7F20_0000 == 0x1E00_0000 && (w >> 19) & 3 == 3 && matches!((w >> 16) & 7, 0 | 1) {
-        // fcvtzs / fcvtzu, fixed-point: the result goes to a general register.
+        // Fixed-point `fcvtzs` / `fcvtzu` writing into a general register.
         return other(rd);
     }
     if w & 0x7F20_FC00 == 0x1E20_0000 {
@@ -415,17 +490,20 @@ fn decode_simd(w: u32) -> Option<Insn> {
             return other(rd);
         }
     } else if w & 0xBFE0_8400 == 0x0E00_0400 && matches!((w >> 11) & 15, 5 | 7) {
-        return other(rd);
+        return other(rd); // `smov` / `umov` from SIMD lane to general register.
     }
     Some(Insn::Other(None, None))
 }
 
-/// Decode the word at `pc`; None when it is not an instruction.
+/// Decodes the 32-bit little-endian ARMv8 word `w` located at module-relative address `pc`.
+///
+/// Dispatches on bits `[28:25]` (the top-level ARMv8 encoding class selector) and returns `None`
+/// for unallocated encodings so inline data tables are skipped cleanly.
 pub fn decode(w: u32, pc: u64) -> Option<Insn> {
     let rd = w & 31;
     match (w >> 25) & 0xF {
-        0b0000 => (w >> 16 == 0).then_some(Insn::Other(None, None)),
-        0b0001 | 0b0011 => None,
+        0b0000 => (w >> 16 == 0).then_some(Insn::Other(None, None)), // `udf`
+        0b0001 | 0b0011 => None,                                     // Reserved / SVE
         0b0010 => Some(Insn::Other(None, None)),
         0b1000 | 0b1001 => decode_dp_imm(w, pc),
         0b1010 | 0b1011 => {
@@ -448,7 +526,7 @@ pub fn decode(w: u32, pc: u64) -> Option<Insn> {
             } else if w & 0xFFFF_FC1F == 0xD61F_0000 {
                 Insn::Br((w >> 5) & 31)
             } else if w & 0xFFF0_0000 == 0xD530_0000 {
-                Insn::Other(reg(rd), None)
+                Insn::Other(reg(rd), None) // `mrs` writes `Xt`.
             } else {
                 Insn::Other(None, None)
             })

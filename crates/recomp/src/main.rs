@@ -1,4 +1,12 @@
-//! Command-line driver for `acnh-recompiler` (replaces `python3 -m recomp` and `recomp.stats`).
+//! Standalone CLI wrapper (`acnh-recompiler`) for the `acnh-recomp` library.
+//!
+//! # Purpose & Why It Exists
+//! In normal desktop preparation (`acnh-app` and `acnh-universal`), `acnh_core` invokes
+//! [`acnh_recomp::recompile`] directly in-process as a Rust library call. This standalone binary
+//! provides a thin command-line front door for developer diagnostics, single-function inspection
+//! (`--only 0x...`), `.pchtxt` variant testing (`--variant`), and module instruction histograms
+//! (`acnh-recompiler stats <nso>`), preserving flag compatibility with upstream's retired
+//! `python3 -m recomp` CLI.
 
 use acnh_recomp::driver::{parse_hex, recompile, DriverError, RecompileOptions};
 use acnh_recomp::stats::stats;
@@ -6,8 +14,13 @@ use std::collections::BTreeSet;
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
+/// Parses command-line arguments and dispatches either the `stats` subcommand or a full/filtered
+/// [`recompile`] run.
 fn run() -> Result<(), DriverError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Subcommand mode: `acnh-recompiler stats <module.nso> [out.txt]` dumps segment sizes, symbol
+    // counts, relocation histograms, and mnemonic frequencies without generating C++.
     if args.first().map(String::as_str) == Some("stats") {
         let nso = args.get(1).ok_or_else(|| {
             DriverError::Message("usage: acnh-recompiler stats <nso> [out.txt]".into())
@@ -69,6 +82,8 @@ fn run() -> Result<(), DriverError> {
                 opts.variant = Some(PathBuf::from(val));
             }
             "--only" => {
+                // `--only` accepts one or more space-separated hex offsets until the next flag,
+                // enabling rapid iteration on individual guest functions during debugging.
                 let mut set = opts.only.take().unwrap_or_default();
                 while i + 1 < args.len() && !args[i + 1].starts_with("--") {
                     i += 1;
@@ -101,6 +116,7 @@ fn run() -> Result<(), DriverError> {
     Ok(())
 }
 
+/// Process entrypoint: runs [`run`] and maps any [`DriverError`] to stderr and exit status `1`.
 fn main() {
     if let Err(err) = run() {
         eprintln!("{err}");
