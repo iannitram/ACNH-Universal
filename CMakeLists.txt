@@ -125,13 +125,13 @@ function(nx_add_cpu_guard target)
     endif()
     target_sources(${target} PRIVATE $<TARGET_OBJECTS:${target}_cpu_guard>)
 endfunction()
-# Generated code built here at x86-64-v2 rather than by gamelib.cpp: its std::fma is prepare/gamelib/soft_fma.c's exact
+# Generated code built here at x86-64-v2: its std::fma is runtime/src/soft_fma/soft_fma.c's exact
 # one, as in the game folder's libraries, whatever C runtime it is linked with. soft_fma.h, included first in the
 # code (nx_use_soft_fma), has it call nx_fma and nx_fmaf, which what it is linked into carries (nx_add_soft_fma): it
 # does not link without them.
 function(nx_use_soft_fma target)
     if(NX_X86_LEVEL STREQUAL "v2" AND NOT ANDROID AND NOT APPLE)
-        set(header "${CMAKE_SOURCE_DIR}/prepare/gamelib/soft_fma.h")
+        set(header "${CMAKE_SOURCE_DIR}/runtime/src/soft_fma/soft_fma.h")
         if(MSVC)
             target_compile_options(${target} PRIVATE "/FI${header}")
         else()
@@ -141,7 +141,7 @@ function(nx_use_soft_fma target)
 endfunction()
 function(nx_add_soft_fma target)
     if(NX_X86_LEVEL STREQUAL "v2")
-        add_library(${target}_soft_fma OBJECT prepare/gamelib/soft_fma.c)
+        add_library(${target}_soft_fma OBJECT runtime/src/soft_fma/soft_fma.c)
         if(MSVC)
             target_compile_options(${target}_soft_fma PRIVATE /clang:-march=${NX_X86_MARCH} /clang:-ffp-contract=off)
         else()
@@ -349,8 +349,8 @@ if(NX_TESTS AND NOT ANDROID)
     target_include_directories(finger_queue_test PRIVATE runtime/src)
     add_test(NAME finger_queue COMMAND finger_queue_test)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$" AND NOT MSVC)  # the fma of x86-64-v2 game libraries
-        add_executable(soft_fma_test tests/soft_fma_test.cpp prepare/gamelib/soft_fma.c)
-        target_include_directories(soft_fma_test PRIVATE runtime/src prepare/gamelib)
+        add_executable(soft_fma_test tests/soft_fma_test.cpp runtime/src/soft_fma/soft_fma.c)
+        target_include_directories(soft_fma_test PRIVATE runtime/src runtime/src/soft_fma)
         target_compile_options(soft_fma_test PRIVATE -ffp-contract=off)
         add_test(NAME soft_fma COMMAND soft_fma_test)
     endif()
@@ -406,8 +406,7 @@ target_include_directories(nx_save_storage PUBLIC ${CMAKE_SOURCE_DIR}/runtime/sr
 
 # What the player and lib<game>_game must agree on (the CPU context, the module tables, the runtime's calls): a game
 # library built from other headers is refused at start, asking for the game folder to be prepared again. Computed
-# before the game's targets and the preparation (prepare/prepare.cmake), which compiles the game folder's libraries
-# with it.
+# before the game's targets.
 set(NX_ABI_TEXT "")
 foreach(h cpu.h module.h runtime.h)
     file(READ "${CMAKE_SOURCE_DIR}/runtime/include/nx/${h}" t)
@@ -417,19 +416,8 @@ endforeach()
 string(SHA1 NX_GAME_ABI "${NX_ABI_TEXT}")
 string(SUBSTRING "${NX_GAME_ABI}" 0 12 NX_GAME_ABI)
 
-if(NOT ANDROID AND NOT IOS)
-    include(prepare/io/io.cmake)  # preparing the game folder: the player's ExeFS and RomFS, the packs
-endif()
-
-# The game folder's preparation (prepare/README.md): the recompiler (nx_recomp, acnh_recomp), the game library's build
-# and the stages (nx_gamelib, nx_prepare) and the command line acnh_prepare, on desktop only: the APK carries no
-# on-phone preparation (#721). Not in a desktop build with the generated code (NX_GEN_PROBE, used below too: made by
-# the Rust recompiler (crates/recomp)).
+# Generated C++ chunks emitted by the Rust recompiler (crates/recomp) when building a hub player.
 file(GLOB NX_GEN_PROBE "${NX_GEN_DIR}/main/*.cpp")
-if(NOT ANDROID AND NOT NX_GEN_PROBE)
-    include(prepare/recomp/recomp.cmake)
-    include(prepare/prepare.cmake)  # the game library's build (gamelib), the stages, acnh_prepare
-endif()
 
 # Desktop: the game's code from the game folder (game/<platform>/lib<game>_game, which the preparation builds)
 # instead of linked into the executable: the player then only needs the folder.

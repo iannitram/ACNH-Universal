@@ -231,7 +231,7 @@ if [ -f "$VPX/lib/libvpx.a" ]; then
   cp "$VPX/PATENTS" "$OUT/assets/licenses/PATENTS-libvpx.txt"
 fi
 # tmouh's SpeedFix (CC BY-NC 4.0: its attribution) can be in the recompiled game code: its notice
-cp prepare/recomp/acnh/SPEEDFIX.md "$OUT/assets/licenses/SPEEDFIX.txt"
+cp games/acnh/speedfix/SPEEDFIX.md "$OUT/assets/licenses/SPEEDFIX.txt"
 # The fonts built into libacnh.so (the menus'): their licences ask for their text in the package
 cp assets/fonts/*.txt "$OUT/assets/licenses/"
 # This project's and SuperMarioWonderRecomp's; Ryujinx's (a part of libacnh.so: the shaders' SupportBuffer layout);

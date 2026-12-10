@@ -136,7 +136,7 @@ fn pchtxt_offsets_count_the_nso_header_unless_shifted() {
 
 #[test]
 fn shipped_speedfix_headers_do_not_change_the_patch() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../prepare/recomp/acnh");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../games/acnh/speedfix");
     let header_prefixes = [
         "// ACNH 60 FPS + SpeedFix, tmouh's",
         "// Source: https://github.com/tmouh/acnh-60fps",

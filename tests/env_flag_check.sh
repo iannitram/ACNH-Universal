@@ -14,7 +14,7 @@ cpp=$(grep -rnE --include='*.cpp' --include='*.h' --include='*.mm' \
     -e 'getenv\("NX_[A-Z0-9_]+"\) *[!=]= *nullptr' \
     -e '!(std::)?getenv\("NX_' \
     -e 'getenv\("NX_[A-Z0-9_]+"\) *&& *(std::)?getenv\("NX_[A-Z0-9_]+"\)\[0\] *[!=]= *.[01].' \
-    "$root/runtime" "$root/games" "$root/prepare" | grep -vE "\"($values)\"" || true)
+    "$root/runtime" "$root/games" | grep -vE "\"($values)\"" || true)
 rust=$(grep -rnE --include='*.rs' \
     -e 'var_os\("NX_[A-Z0-9_]+"\)\.is_(some|none)\(\)' \
     -e 'var\("NX_[A-Z0-9_]+"\)\.(is_ok|is_err)\(\)' \

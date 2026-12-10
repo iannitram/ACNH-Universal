@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test for tools/package_source.sh, the source package release.yml puts in every launcher build (#323): the package
-# makes from HEAD, holds the folders a hub's Prepare configures from (prepare/, third_party/, android/), has the same
+# makes from HEAD, holds the folders a hub's Prepare configures from (runtime/, games/, third_party/, android/), has the same
 # BUILD_VERSION fields as on any OS, reports the same version as the checkout, and CMake configures from it.
 # No game file is read or written (SPEC.md M14). Runs on Linux, macOS and Windows (Git Bash).
 set -euo pipefail
@@ -16,7 +16,7 @@ for version in v0.12.0 dev-7; do
   src=$work/$version/source
   NX_RELEASE_VERSION=$version bash "$script" "$src" || fail "the package for $version was not made"
   for f in CMakeLists.txt SOURCE BUILD_VERSION Cargo.lock crates/core/Cargo.toml assets tools/build_version.sh \
-           prepare/prepare.cmake prepare/io/io.cmake prepare/recomp/recomp.cmake third_party/capstone \
+           runtime/src/soft_fma/soft_fma.c games/acnh/speedfix/SPEEDFIX.md third_party/capstone \
            third_party/save-relay android/AndroidManifest.xml android/java android/res; do
     [ -e "$src/$f" ] || fail "$f is missing from the package ($version)"
   done
@@ -31,7 +31,7 @@ for version in v0.12.0 dev-7; do
 done
 [ "$(sed -n 's/^BASE_VER=//p' "$work/v0.12.0/source/BUILD_VERSION")" = 0.12.0 ] || fail "a tag version is not BASE_VER"
 [ "$(sed -n 's/^VNAME=//p' "$work/v0.12.0/source/BUILD_VERSION")" = 0.12.0 ] || fail "a tag version is not VNAME"
-pass "package holds prepare/, third_party/, android/ and a BUILD_VERSION with four fields"
+pass "package holds runtime/, games/, third_party/, android/ and a BUILD_VERSION with four fields"
 
 # The packaged source (no .git) computes the same version as the checkout does.
 want=$(cd "$root" && NX_RELEASE_VERSION=v0.12.0 bash tools/build_version.sh | sed -n 's/^VCODE=//p')

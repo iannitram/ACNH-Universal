@@ -4,17 +4,10 @@ use super::media::ensure_linux_media;
 use super::*;
 
 /// The folders, and the top-level files, the player is built from. `crates/` holds the
-/// runtime crate and everything it depends on in the workspace; `prepare/` holds the C++
-/// player and the game library's build; `third_party/` holds the libraries they link.
-/// `assets/` holds the Windows player's icon, resource script and manifest.
-const PLAYER_DIRS: [&str; 6] = [
-    "runtime",
-    "crates",
-    "games",
-    "prepare",
-    "third_party",
-    "assets",
-];
+/// runtime crate and everything it depends on in the workspace; `runtime/` and `games/` hold
+/// the C++ player, renderer, and per-game hooks; `third_party/` holds the libraries they link.
+/// `assets/` holds the Windows player's icon, resource script, manifest, and UI fonts.
+const PLAYER_DIRS: [&str; 5] = ["runtime", "crates", "games", "third_party", "assets"];
 const PLAYER_FILES: [&str; 3] = ["CMakeLists.txt", "Cargo.toml", "Cargo.lock"];
 
 /// A build folder or a private folder: no input of the player, and slow to walk.

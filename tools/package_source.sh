@@ -15,10 +15,9 @@ cd "$root"
 commit=${ACNH_SOURCE_COMMIT:-$(git rev-parse HEAD)} || die "run it from a git checkout"
 
 # What CMakeLists.txt and the tools read from the source tree: the engine (runtime, games, assets), the launcher
-# (Cargo.*, crates, app), the preparation (prepare/, which includes prepare/recomp/recomp.cmake over
-# third_party/capstone), third_party/save-relay and android/ (the Android build), and tools/. ios/ is optional.
+# (Cargo.*, crates, app), third_party/ (save-relay and licence texts) and android/ (the Android build), and tools/. ios/ is optional.
 # git archive fails when a name here is not tracked, so a deleted folder cannot go unnoticed again.
-paths=(CMakeLists.txt runtime games prepare third_party android tools assets Cargo.toml Cargo.lock crates app)
+paths=(CMakeLists.txt runtime games third_party android tools assets Cargo.toml Cargo.lock crates app)
 if git cat-file -e "$commit:ios" 2>/dev/null; then paths+=(ios); fi
 
 mkdir -p "$dest"
@@ -35,7 +34,6 @@ base=$(sed -n 's/^BASE_VER=//p' <<<"$v")
 } > "$dest/BUILD_VERSION"
 
 for f in CMakeLists.txt SOURCE BUILD_VERSION Cargo.lock crates/core/Cargo.toml assets \
-         prepare/prepare.cmake prepare/io/io.cmake prepare/recomp/recomp.cmake \
          third_party/capstone third_party/save-relay android/AndroidManifest.xml tools/build_version.sh; do
   test -e "$dest/$f" || die "$f is missing from the package"
 done

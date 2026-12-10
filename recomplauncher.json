@@ -30,21 +30,22 @@
   ],
   "prepare": {
     "program": [
-      "acnh_prepare.exe",
-      "acnh_prepare",
-      "ACNHRecomp.app/Contents/MacOS/acnh_prepare"
+      "acnh-universal.exe",
+      "acnh-universal",
+      "ACNH-Universal.app/Contents/MacOS/acnh-universal"
     ],
     "args": [
+      "build",
+      "--game",
       "{input:game}",
-      "--dlc={input:dlc}",
       "--out",
-      "{data}/game",
-      "--progress"
+      "{data}/game"
     ],
     "label": "Building the game from your copy (this can take a while)",
     "done": [
-      "{data}/game/game.ini",
-      "{data}/game/.import/complete"
+      "{data}/game/analysis/main.bin",
+      "{data}/game/romfs.pak",
+      "{data}/game/spirv.pak"
     ],
     "keeps_copy": true
   },
@@ -52,7 +53,7 @@
     "program": [
       "acnh.exe",
       "acnh",
-      "ACNHRecomp.app/Contents/MacOS/acnh"
+      "ACNH-Universal.app/Contents/MacOS/acnh"
     ],
     "env": {
       "NX_DATA_ROOT": "{data}/game",
@@ -228,7 +229,7 @@
         }
       ],
       "defaults": {
-        "video/fullscreen": "0"
+        "video/fullscreen": "1"
       }
     },
     {
@@ -281,7 +282,7 @@
         }
       ],
       "defaults": {
-        "video/resolution": "native"
+        "video/resolution": "1080"
       }
     },
     {
@@ -304,7 +305,7 @@
         }
       ],
       "defaults": {
-        "video/frame_rate": "30"
+        "video/frame_rate": "60"
       }
     },
     {

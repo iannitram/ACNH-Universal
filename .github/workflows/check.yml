@@ -181,18 +181,15 @@ jobs:
       - name: Configure
         run: cmake -B build -G Ninja -DNX_TESTS=ON -DNX_GAME=acnh -DCMAKE_BUILD_TYPE=Release
       - name: Build
-        # Every *_test target ctest runs, ours and upstream's (ldn_net, recomp, prepare_io, prepare_e2e, ...),
-        # except shader_cache_test (its ctest entry needs another game's shader folder) and the zig run of the
-        # end-to-end prepare (prepare_e2e_zig), which needs a fetched tool chain.
+        # Every *_test target ctest runs, except shader_cache_test (needs another game's shader folder).
         run: |
           targets=$(ninja -C build -t targets all | sed -n 's/^[[:space:]]*\([A-Za-z0-9_]*_test\): .*/\1/p' |
                     grep -v '^cmake_' | grep -v -x -e shader_cache_test | sort -u || true)
           [ -n "$targets" ] || { echo "no *_test targets found"; exit 1; }
           echo "test targets: $targets"
-          # prepare_e2e runs acnh_prepare and fake_shader_tool: ctest does not build them.
-          cmake --build build --target acnh_prepare fake_shader_tool $targets
+          cmake --build build --target $targets
       - name: Test
-        run: ctest --test-dir build --output-on-failure -E '^prepare_e2e_zig$'
+        run: ctest --test-dir build --output-on-failure
       - name: Game reads stay on the game root
         run: bash tests/game_root_check.sh
       - name: Boolean NX_* switches share one parser (#752)
@@ -207,13 +204,11 @@ jobs:
         run: bash tests/release_tag_test.sh
       - name: Release tag probe (tag and wiring cases not in the locked test)
         run: bash tests/release_tag_probe_test.sh
-      - name: Upstream behind report
-        run: bash tests/upstream_behind_test.sh
       - name: No predefined macro names as identifiers (#531)
         # -std=gnu++20 predefines unix, linux and i386 as 1: a parameter with one of those names does not compile.
         # String literals and // comments are skipped; __linux__ is not matched (underscores are word characters).
         run: |
-          find runtime prepare -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.mm' -o -name '*.c' \) -print0 |
+          find runtime games -type f \( -name '*.cpp' -o -name '*.h' -o -name '*.mm' -o -name '*.c' \) -print0 |
             xargs -0 awk '{ line = $0; gsub(/"([^"\\]|\\.)*"/, "", line); sub(/\/\/.*/, "", line)
               if (line ~ /(^|[^A-Za-z0-9_])(unix|linux|i386)([^A-Za-z0-9_]|$)/) { print FILENAME ":" FNR ": " $0; bad = 1 } }
               END { exit bad }'
@@ -357,9 +352,9 @@ jobs:
                     grep -v '^cmake_' | grep -v -x -e shader_cache_test -e shader_cache_test.exe | sort -u || true)
           [ -n "$targets" ] || { echo "no *_test targets found"; exit 1; }
           echo "test targets: $targets"
-          cmake --build build --target acnh_recomp acnh_prepare fake_shader_tool $targets
+          cmake --build build --target $targets
       - name: Test (C++ unit tests)
-        run: ctest --test-dir build --output-on-failure -E '^prepare_e2e_zig$'
+        run: ctest --test-dir build --output-on-failure
       - name: Player (clang-cl, lld-link, x86_64-pc-windows-msvc)
         env:
           CC: clang-cl

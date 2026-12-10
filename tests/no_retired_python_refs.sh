@@ -27,9 +27,6 @@ forbid() {
 }
 
 forbid crates/runtime/src/loader/modules.rs "nso2bin.py"
-forbid prepare/io/io.cmake "find_package(Python3" "nso2bin.py" "pack_romfs.py" "pack_spirv.py"
-forbid prepare/io/prepare_io_test.cpp "nso2bin.py" "pack_romfs.py" "pack_spirv.py" "Python"
-forbid prepare/prepare.cmake "recomp/*.py"
 
 # recomp_imports <dir>...: print every line that imports the Python recompiler package `recomp`, at the start of a line
 # (after spaces), in any text file under the folders. Exit 0 with hits, 1 without, 2 or more when grep fails.

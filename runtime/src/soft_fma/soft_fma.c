@@ -1,32 +1,43 @@
-/* The fma and fmaf of generated code built at x86-64-v2, which has no instruction for the guest's fused multiply-adds
- * (std::fma: fmadd, fmla, ...): soft_fma.h sends them here. The C runtimes' are not all exact without FMA: zig's
- * compiler-rt (the Windows DLL) rounds fmaf twice, and glibc's software fma (2.43) rounds some ties to odd. These are,
- * in the round-to-nearest mode the runtime runs in: the results of the FMA instructions (tests/soft_fma_test.cpp),
- * except the sign and payload of a NaN. Those can differ where
- *   - the guest negates an operand that is a NaN (fmsub, fnmadd, fmls, ...): x86-64-v3's instructions with the negation
- *     in them (vfnmadd, ...) leave a NaN's sign as it is; here the negation is an operation of its own, and flips it;
- *   - an infinity times zero is added to a NaN: the instructions give that NaN, these the default one (negative);
- *   - more than one operand is a NaN: which one comes out depends on the form of the instruction (vfmadd132, 213, 231).
- * Hidden: the calls of the library or player it is linked into only. */
+/**
+ * @file soft_fma.c
+ * @brief Exact single-rounding IEEE-754 software `nx_fma` and `nx_fmaf` for `x86-64-v2` builds.
+ *
+ * Implements round-to-nearest-even fused multiply-add matching hardware FMA instructions across all
+ * finite, infinite, and zero inputs (`tests/soft_fma_test.cpp`) without relying on host C runtime
+ * `fma`/`fmaf` implementations (which suffer from double rounding in `compiler-rt` or tie-breaking
+ * bugs in older `glibc` versions). NaN sign and payload bits may differ from `x86-64-v3` `vfnmadd*`
+ * instructions when operands are negated before reaching `nx_fma` or when multiple NaNs interact.
+ *
+ * Compiled with `-ffp-contract=off` and hidden symbol visibility so calls resolve strictly inside
+ * the player or game library into which this object is linked.
+ */
 #include <stdint.h>
 
 typedef unsigned __int128 u128;
 
+/** @brief Reinterpret an IEEE-754 `double` as its raw 64-bit bit pattern. */
 static uint64_t bits(double d) {
     uint64_t u;
     __builtin_memcpy(&u, &d, 8);
     return u;
 }
+
+/** @brief Reinterpret a 64-bit IEEE-754 bit pattern as a `double`. */
 static double from_bits(uint64_t u) {
     double d;
     __builtin_memcpy(&d, &u, 8);
     return d;
 }
 
-/* The product is exact in double. Rounding their sum to double and then to float is wrong only when the double is
- * half-way between two floats: its low 29 bits, or others when the float is subnormal. Then the sum is rounded to odd
- * in double first (Boldo and Melquiond: the rounding error, from Knuth's TwoSum, moves an even inexact sum one step
- * towards the exact one), which rounds to float as the exact sum would: 53 bits are more than 2 * 24 + 2. */
+/**
+ * @brief Compute exact single-rounded `float` fused multiply-add `(x * y) + z`.
+ *
+ * Evaluates the exact 48-bit product `a = (double)x * y` in `double` (53-bit significand) and adds
+ * `b = (double)z`. Double rounding (`double -> float`) can only misround when `s = a + b` lands
+ * exactly halfway between two `float` values (or within the subnormal range); in those rare cases,
+ * Knuth's TwoSum recovers the exact residual `err` and nudges an even `s` by 1 ULP toward the true
+ * sum (Boldo-Melquiond round-to-odd in `double`, where `53 > 2 * 24 + 2`).
+ */
 __attribute__((visibility("hidden"))) float nx_fmaf(float x, float y, float z) {
     const double a = (double)x * y, b = z, s = a + b;
     uint64_t u = bits(s);
@@ -38,14 +49,22 @@ __attribute__((visibility("hidden"))) float nx_fmaf(float x, float y, float z) {
     return (float)from_bits(u);
 }
 
-/* x >> n, with a 1 at the bottom when a set bit is lost: what rounding needs to know of them */
+/**
+ * @brief Right-shift 128-bit unsigned integer `x` by `n` bits while jamming lost non-zero bits into bit 0.
+ *
+ * Preserves the sticky bit required for exact IEEE-754 round-to-nearest-even tie breaking.
+ */
 static inline u128 shift_jam(u128 x, unsigned n) {
     if (n == 0) return x;
     if (n >= 128) return x != 0;
     return x >> n | ((x << (128 - n)) != 0);
 }
 
-/* The significand of a finite nonzero number, as an integer with its top bit at bit 52, times 2^*e */
+/**
+ * @brief Extract the normalized 53-bit integer significand and base-2 exponent `*e` of finite non-zero `u`.
+ *
+ * Normalizes subnormal `double` inputs via `__builtin_clzll` so the leading `1` always sits at bit 52.
+ */
 static inline uint64_t significand(uint64_t u, int* e) {
     const int be = (int)(u >> 52 & 0x7ff);
     const uint64_t m = u & 0xfffffffffffffull;
@@ -55,8 +74,14 @@ static inline uint64_t significand(uint64_t u, int* e) {
     return m << n;
 }
 
-/* In integers: the 106-bit product and z aligned in 128 bits (two above the top of both for the carry), added, and
- * rounded once. */
+/**
+ * @brief Compute exact single-rounded `double` fused multiply-add `(x * y) + z`.
+ *
+ * Multiplies the 53-bit significands into an exact 106-bit `u128` product aligned at bit 125
+ * (leaving 2 headroom bits for carry), aligns `z` with sticky `shift_jam`, performs exact signed
+ * addition/subtraction, normalizes to bit 63 (handling subnormal underflow and overflow to infinity),
+ * and rounds the low 11 guard/round/sticky bits once to nearest-even.
+ */
 __attribute__((visibility("hidden"))) double nx_fma(double x, double y, double z) {
     const uint64_t ux = bits(x), uy = bits(y), uz = bits(z);
     const uint64_t inf = 0x7ffull << 52, abs = ~(1ull << 63);

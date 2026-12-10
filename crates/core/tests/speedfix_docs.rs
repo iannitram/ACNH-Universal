@@ -10,7 +10,7 @@ fn repo() -> PathBuf {
 
 const DOCS: [&str; 4] = [
     "README.md",
-    "prepare/recomp/acnh/SPEEDFIX.md",
+    "games/acnh/speedfix/SPEEDFIX.md",
     "docs/NATIVE60.md",
     "docs/VERSIONS.md",
 ];
@@ -37,7 +37,7 @@ fn the_speedfix_docs_name_the_patch_prepare_reads() {
     }
     for doc in [
         "README.md",
-        "prepare/recomp/acnh/SPEEDFIX.md",
+        "games/acnh/speedfix/SPEEDFIX.md",
         "docs/NATIVE60.md",
     ] {
         let text = fs::read_to_string(repo().join(doc)).unwrap();
@@ -49,8 +49,8 @@ fn the_speedfix_docs_name_the_patch_prepare_reads() {
 
 #[test]
 fn speedfix_md_says_which_build_reads_the_in_repo_copies() {
-    let text = fs::read_to_string(repo().join("prepare/recomp/acnh/SPEEDFIX.md")).unwrap();
-    for needle in ["recomp.cmake", "acnh_prepare", "find_speedfix_patch"] {
+    let text = fs::read_to_string(repo().join("games/acnh/speedfix/SPEEDFIX.md")).unwrap();
+    for needle in ["driver.rs", "find_speedfix_patch"] {
         assert!(text.contains(needle), "SPEEDFIX.md does not name {needle}");
     }
 }

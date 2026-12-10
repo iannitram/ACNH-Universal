@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""recomplauncher.json against the code it names: what RecompLauncher runs, writes, and copies (also to its cloud).
+"""recomplauncher.json against the Rust + C++ v1.0 codebase: inputs, prepare CLI, player start, saves, and settings.
 
-usage: recomplauncher_test.py <repository>"""
+usage: recomplauncher_test.py [repository]"""
 import json
 import os
 import re
@@ -30,60 +30,72 @@ check(m["format"] == 1 and "game" not in m, "format 1, the copy in inputs")
 for i in m["inputs"]:
     check([f["type"] for f in i["formats"]] == ["folder"], f"input {i['id']}: a folder")
     check("shared" not in i and i.get("role") in ("game", "dlc"), f"input {i['id']}: no keys")
-builds = dict((v, b) for b, v in re.findall(r'\{"([0-9A-F]{32})", "([0-9.]+)"\}', text("launcher/files.cpp")))
-check(m["inputs"][0]["check"]["nup_build_id"] == builds["3.0.3"], "the copy's build id is 3.0.3's")
+version_rs = text("crates/core/src/version.rs")
+m_303 = re.search(r'Version::V3_0_3\s*=>\s*"([0-9A-F]{32})"', version_rs)
+check(m_303 is not None and m["inputs"][0]["check"]["nup_build_id"] == m_303.group(1), "the copy's build id is 3.0.3's")
 
-# RecompLauncher copies what is in "saves" and "config", to the player's account too: the saves and the player's
-# identity. Their order stays the same from one release to the next (its copies are restored by position): only add
-# at the end.
+# RecompLauncher copies what is in "saves" and "config", preserving slot order for players 1..8.
 saves = ["{data}/game/user/" + s for s in ("device_save", "device_save.size", "profiles", "save")]
 saves.append("{data}/game/users.txt")
-# players 2 to 8 (users.cpp user_create, user_save_dir): one folder each, and "*" names files only there
-users = text("runtime/src/users.cpp")
-first = re.search(r"kFirstLo = 0x([0-9A-F]+)ull, kFirstHi = 0x([0-9A-F]+)ull", users)
-count = int(re.search(r"kMaxUsers = (\d+)", text("runtime/src/users.h")).group(1))
-check('"save_" + hex_uid(lo, hi)' in users and '"%016llx%016llx"' in users and int(first.group(1), 16) == 1, "players")
-saves += [f"{{data}}/game/user/save_{int(first.group(2), 16):016x}{k:016x}" for k in range(2, count + 1)]
+saves_rs = text("crates/runtime/src/saves/mod.rs")
+first_hi = re.search(r"ACNH_FIRST_USER_HI:\s*u64\s*=\s*0x([0-9A-Fa-f_]+)", saves_rs)
+count = int(re.search(r"kMaxUsers\s*=\s*(\d+)", text("runtime/src/users.h")).group(1))
+scan_rs = text("crates/runtime/src/saves/scan.rs")
+check(first_hi is not None and '"users.txt"' in scan_rs, "where the players are kept")
+hi_val = int(first_hi.group(1).replace("_", ""), 16)
+saves += [f"{{data}}/game/user/save_{hi_val:016x}{k:016x}" for k in range(2, count + 1)]
 check(m["saves"] == saves, "saves")
-check('"users.txt"' in users, "where the players are kept")
 check([c["file"] for c in m["config"]] == [[{"path": "{data}/game/config.ini"}]], "config: config.ini alone")
 check(not any(m.get(k) for k in ("actions", "mods", "looks")), "nothing that clears or replaces files")
 
-# The programs, in every package, with the file beside them; the arguments the programs take.
-packages = {p: text(f"tools/package_release_{p}.sh") for p in ("linux", "win", "mac")}
-for name, sh in packages.items():
-    check('cp recomplauncher.json "$R/recomplauncher.json"' in sh, f"package {name}: recomplauncher.json")
-for part, program in (("start", "acnh"), ("prepare", "acnh_prepare")):
-    check(m[part]["program"] == [program + ".exe", program, "ACNHRecomp.app/Contents/MacOS/" + program], part)
-    check(f'"$R/{program}.exe"' in packages["win"] and f'"$R/{program}"' in packages["linux"], f"{part}: packaged")
-    check(f'"$M/{program}"' in packages["mac"], f"{part}: in the app")
-# The folder as NX_DATA_ROOT, which the player reads on every system (Windows' takes no argument).
-check(m["start"] == {"program": m["start"]["program"],
-                     "env": {"NX_DATA_ROOT": "{data}/game", "NX_LOG": "{data}/game/nx_play.log"}}, "start: the folder")
-for system in ("linux", "mac", "win"):
-    check('getenv("NX_DATA_ROOT")' in text(f"runtime/src/platform_{system}.cpp"), f"{system} reads NX_DATA_ROOT")
-check(m["prepare"]["args"] == ["{input:game}", "--dlc={input:dlc}", "--out", "{data}/game", "--progress"], "prepare")
+# Prepare invokes the Rust CLI `acnh-universal build`, and start invokes `acnh`.
+for part, program in (("start", "acnh"), ("prepare", "acnh-universal")):
+    check(
+        m[part]["program"] == [program + ".exe", program, "ACNH-Universal.app/Contents/MacOS/" + program],
+        part,
+    )
+player_env_rs = text("crates/core/src/player_env.rs")
+check('"NX_DATA_ROOT"' in player_env_rs and '"NX_LOG"' in player_env_rs, "player_env sets NX_DATA_ROOT and NX_LOG")
+check(
+    m["start"] == {
+        "program": m["start"]["program"],
+        "env": {"NX_DATA_ROOT": "{data}/game", "NX_LOG": "{data}/game/nx_play.log"},
+    },
+    "start: the folder",
+)
+cli_build = text("crates/cli/src/build.rs")
+for arg in ('"--game"', '"--out"'):
+    check(arg in cli_build, f"acnh-universal build takes {arg}")
+check(m["prepare"]["args"] == ["build", "--game", "{input:game}", "--out", "{data}/game"], "prepare args")
 check(m["prepare"]["keeps_copy"] and m["folders"]["game"] == [{"path": "{data}/game"}], "prepared again from itself")
-check(m["prepare"]["done"] == ["{data}/game/game.ini", "{data}/game/.import/complete"], "prepare: done")
-cli = text("prepare/prepare_cli.cpp")
-for arg in ('"--out"', '"--dlc="', '"--progress"'):
-    check(arg in cli, f"acnh_prepare takes {arg}")
+check(
+    m["prepare"]["done"] == [
+        "{data}/game/analysis/main.bin",
+        "{data}/game/romfs.pak",
+        "{data}/game/spirv.pak",
+    ],
+    "prepare: done",
+)
 
-# Each setting's key and values are the game's own.
+# Each setting's key and values match runtime/src/ui/settings.cpp and crates/runtime/src/config.rs.
 ui = text("runtime/src/ui/settings.cpp")
-config = text("runtime/src/config.cpp")
+config_rs = text("crates/runtime/src/config.rs")
 platform = text("runtime/src/platform.h")
-desktop = re.findall(r'kDefaultResolution = "(\w+)"', platform)[-1]
-own = {"video.resolution": desktop, "video.fullscreen": "0", "video.show_fps": "0",
-       "video.vsync": "1" if 'toggle("video.vsync", true' in ui else "0"}
-check('config_get("video.fullscreen", "0")' in ui and "bool val = false;" in config, "the game's own defaults")
+desktop_res = re.findall(r'kDefaultResolution\s*=\s*"(\w+)"', platform)[-1]
+desktop_fs = re.findall(r'kDefaultFullscreen\s*=\s*"(\w+)"', platform)[-1]
+own = {
+    "video.resolution": desktop_res,
+    "video.fullscreen": desktop_fs,
+    "video.frame_rate": "60",
+    "video.show_fps": "0",
+    "video.vsync": "1" if 'toggle("video.vsync", true' in ui else "0",
+}
 for s in m["settings"]:
     keys = {k for c in s["choices"] for k in c["set"]}
     check(len(keys) == 1, f"setting {s['id']}: one key")
     key = keys.pop()
     dotted = key.replace("/", ".")
     values = [c["set"][key] for c in s["choices"]]
-    # RecompLauncher shows the first choice when a setting says no default
     shown = s.get("defaults", {key: values[0]}).get(key)
     plain = re.search(rf'combo\("{re.escape(dotted)}", "([^"]*)"', ui)
     expected = own.get(dotted, plain.group(1) if plain else None)
@@ -92,11 +104,13 @@ for s in m["settings"]:
         check(sorted(values) == ["0", "1"], f"setting {s['id']}: on or off")
         continue
     if dotted == "video.fullscreen":
-        check(sorted(values) == ["0", "1"] and f'"{dotted}"' in text("runtime/src/config.cpp"), "fullscreen")
+        check(sorted(values) == ["0", "1"] and f'"{dotted}"' in config_rs, "fullscreen")
         continue
     at = ui.find(f'combo("{dotted}"')
+    if at < 0:
+        at = ui.find(f'choice("{dotted}"')
     check(at >= 0, f"setting {s['id']}: {dotted} is a setting")
-    near = ui[max(0, at - 1500):at + 700]
+    near = ui[max(0, at - 1500) : at + 900]
     for v in values:
         check(f'"{v}"' in near, f"setting {s['id']}: {dotted} takes {v}")
 

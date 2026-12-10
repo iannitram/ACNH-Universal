@@ -65,8 +65,7 @@ for f in $files; do
     if [ -f "$f" ]; then no_dodo "$f"; fi
 done
 for f in android/AndroidManifest.xml runtime/src/brand.h runtime/src/cpu_guard.cpp \
-    prepare/prepare.cpp prepare/prepare_cli.cpp prepare/io/inputs.cpp \
-    prepare/gamelib/gamelib.cpp recomplauncher.json; do
+    recomplauncher.json; do
     if present "$f"; then no_dodo "$f"; fi
 done
 

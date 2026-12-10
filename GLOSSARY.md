@@ -8,7 +8,7 @@ The project's own words, one line each. Code, issues and specs use these words.
 | build id | The first 16 bytes of the module id in `exefs/main`'s NSO header, as 32 upper-case hex digits (`nso::build_id`); it names the game version | our build's `build_id` (a bundle's hash) |
 | version gate | The refusal of any build id other than 3.0.2, 3.0.3, 2.0.7 and 1.0.0 (`version::from_build_id`) | upstream's version table, which builds any |
 | native 60 | Upstream's 60 FPS patch, on 3.0.2 and 3.0.3 only (`Version::native60`) | a frame cap in `config.ini`, and the SpeedFix |
-| SpeedFix | The fan mod (CC BY-NC 4.0, `prepare/recomp/acnh/speedfix-*.pchtxt`) that makes the game logic run at 60 fps (`mods.speedfix`, `video.frame_rate = 60`); off by default with a switch, on in my own builds (M16) | native 60 |
+| SpeedFix | The fan mod (CC BY-NC 4.0, `games/acnh/speedfix/speedfix-*.pchtxt`) that makes the game logic run at 60 fps (`mods.speedfix`, `video.frame_rate = 60`); off by default with a switch, on in my own builds (M16) | native 60 |
 | prepare | Turning a game folder into a build for one device family on a hub, stage by stage (`prepare::prepare`) | an install |
 | stage | One step of a prepare: tools, game, version, recompile, shaders, fonts, build (`recipe::Stage`) | a roadmap stage |
 | build | What a prepare leaves: the player and, beside it, the game data made from my folder | a bundle |

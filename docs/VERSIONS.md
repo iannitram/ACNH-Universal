@@ -37,7 +37,7 @@ python3 tools/setup_acnh.py --game ~/ACNH-3.0.2 --out private/acnh-3.0.2
 |---|---|---|---|---|
 | Recompile, shaders, build | Yes | Yes | Yes | Yes |
 | Boot, island, saves, audio, input, settings screen (F1) | Yes | Yes | Yes | Yes (same runtime) |
-| Native 60 FPS (SpeedFix: `speedfix_main.pchtxt` in the game folder, prepare/recomp/acnh/SPEEDFIX.md) | Yes | No | No | No: play at 30 (or frame generation) |
+| Native 60 FPS (SpeedFix: `speedfix_main.pchtxt` in the game folder, games/acnh/speedfix/SPEEDFIX.md) | Yes | No | No | No: play at 30 (or frame generation) |
 | Wider aspect ratios beyond 16:9 (nvn_ultrawide.cpp) | Yes | No | No | 16:9 only |
 | Mouse clicks on window buttons, lists, choices and waiting messages (pointer.cpp) | Yes | Yes | Yes | The game's own touch support only |
 | PC keyboard typing in text entry (hle_hid.cpp) | Yes | Yes | No: the build does not read a USB keyboard there | Depends on the build |

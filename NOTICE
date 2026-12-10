@@ -65,7 +65,7 @@ SOFTWARE.
   `d90a9ad96c752501c484aab062e4cd42dc58eb02` (branch `fix/dlss-ui-jitter`), MIT. The header of
   `nvn_ultrawide.cpp` carries the credit (#741).
 - `third_party/capstone/` (82 files): Capstone 5.0.7, trimmed to the core and the AArch64 back end, the
-  disassembler of upstream's C++ recompiler (`prepare/recomp/`, built on desktop):
+  vendored Capstone copy whose BSD-3-Clause and LLVM licence notices are packaged by `tools/release_licences.sh` (upstream's C++ `prepare/recomp/` was retired in #853):
   [aquynh/capstone](https://github.com/aquynh/capstone) (now capstone-engine/capstone), BSD-3-Clause
   (`third_party/capstone/LICENSE.TXT`); its LLVM-derived tables are under the LLVM licence (`LICENSE_LLVM.TXT`).
   Release copies: licences/capstone/.
@@ -76,7 +76,7 @@ SOFTWARE.
 
 ## Included in this repository under another licence
 
-- `prepare/recomp/acnh/speedfix-3.0.2.pchtxt` and `speedfix-3.0.3.pchtxt`: tmouh's "ACNH 60 FPS + SpeedFix",
+- `games/acnh/speedfix/speedfix-3.0.2.pchtxt` and `speedfix-3.0.3.pchtxt`: tmouh's "ACNH 60 FPS + SpeedFix",
   [tmouh/acnh-60fps](https://github.com/tmouh/acnh-60fps), commit
   `e5e03e64739334c9fbd36f19658b98e805f8ba8d`, CC BY-NC 4.0
   (https://creativecommons.org/licenses/by-nc/4.0/). The files keep their own licence and are not under this
