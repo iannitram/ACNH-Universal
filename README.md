@@ -108,6 +108,7 @@ Because every build links native code generated from your own Switch dump, **no 
 
 Follow [**`docs/INSTALL.md`**](docs/INSTALL.md) for complete, device-by-device setup instructions covering:
 - Preparing your extracted game folder on a desktop or SteamOS hub (`acnh-app` or `acnh-universal`).
+- Native 60 FPS SpeedFix code patches: during Prepare, the engine reads `speedfix_main.pchtxt` (3.0.3) or `speedfix_main_302.pchtxt` (3.0.2) from your game folder, its `exefs/` directory, or `private/mods_cache/` (see [`prepare/recomp/acnh/SPEEDFIX.md`](prepare/recomp/acnh/SPEEDFIX.md)); without it, Prepare warns and builds for 30 FPS.
 - Adding *Animal Crossing: New Horizons* to Steam Game Mode with controller profiles and artwork.
 - Pairing secondary handhelds, desktops, or Android devices over your home LAN / Tailscale hub or private Dropbox folder.
 - Configuring Nextcloud, Dropbox, or Google Drive island save sync and locating saves, backups, and `nx.log` run logs on each OS.
