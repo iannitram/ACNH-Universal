@@ -1,11 +1,51 @@
-//! Host OS services (HLE + IPC services): the Services group (issue #57).
-//! Replaces `svc_am.cpp`, `svc_set.cpp`, `svc_misc.cpp`, `svc_process.cpp`, `svc_hid.cpp`,
-//! `svc_nfp.cpp`, `hle_ro.cpp`, `hle_vi.cpp`, `hle_hid_system_nfc.cpp`, `hle_net.cpp`,
-//! `hle_web.cpp`, `hle_pl.cpp`, `hle_album.cpp`, `hle_jpeg.cpp`, `hle_nfp.cpp`, `hle_bcat.cpp`,
-//! `hle_movie.cpp`, `hle_friends.cpp`, `hle_ngc.cpp`, and `hle_ldn.cpp`.
+//! Horizon OS High-Level Emulation (HLE) System Services (issues #57, #852).
+//!
+//! Replaces upstream's `svc_am.cpp`, `svc_set.cpp`, `svc_misc.cpp`, `svc_process.cpp`,
+//! `svc_hid.cpp`, `svc_nfp.cpp`, `hle_ro.cpp`, `hle_vi.cpp`, `hle_hid_system_nfc.cpp`,
+//! `hle_net.cpp`, `hle_web.cpp`, `hle_pl.cpp`, `hle_album.cpp`, `hle_jpeg.cpp`, `hle_nfp.cpp`,
+//! `hle_bcat.cpp`, `hle_movie.cpp`, `hle_friends.cpp`, `hle_ngc.cpp`, and `hle_ldn.cpp`.
+//!
+//! # Two HLE Interception Strategies (`NX_SERVICE` vs `NX_HLE`)
+//!
+//! Horizon games invoke OS services through Nintendo's statically linked `nn::*` SDK (`sdk` /
+//! `subsdk0`). Depending on how self-contained a subsystem is, ACNH Universal intercepts it at one
+//! of two boundaries:
+//!
+//! 1. **IPC Service Emulation (`NX_SERVICE`, e.g. `am`, `set:sys`, `hid`, `vi:m`, `nfp:user`)**:
+//!    Lets the unmodified guest `nn::*` SDK serialize real HIPC/CMIF commands and answers them on
+//!    the host side. Ideal when the wire protocol is compact and stateful (such as `appletOE`'s
+//!    focus/operation-mode message queue in `am_set.rs` or rumble mixing in `hid`).
+//! 2. **SDK Symbol Interception (`NX_HLE`, e.g. `nn::ro`, `nn::album`, `nn::ngc`, `nn::web`,
+//!    `nn::image::JpegDecoder`, `movie::Decoder`)**:
+//!    Replaces high-level C++ SDK functions directly at dynamic-link time (`loader`). Ideal when
+//!    emulating the underlying hardware/NVDEC/DSP protocol would require thousands of lines of
+//!    low-level driver state (such as VP8/VP9/Vorbis video playback in `movie.rs` or screenshot
+//!    encoding in `fonts_vi.rs`).
+//!
+//! # Submodule Map
+//!
+//! - `process`: `svcGetInfo` capability queries, thread core-mask selection, and transfer memory.
+//! - `am_set`: Applet Manager (`appletOE`) lifecycle messages, render resolution, and `set:sys`
+//!   18-language / region tables.
+//! - `fonts_vi` & `vblank_rate`: Shared system fonts (`pl:u`), `vi:*` display vsync event loop
+//!   with adaptive display refresh-rate measurement, and `nn::album` screenshot saving.
+//! - `net`: Offline-safe stubs and local overrides for `nifm`, `nsd` FQDN expansion, `bcat`,
+//!   `friends`, `ngc` profanity checks, `ro` dynamic NRO checks, and `web` applets.
+//! - `nfp`: Virtual Amiibo / NFC tag mounting, AES-128-CTR app-area persistence, and NTAG215 binary
+//!   parsing.
+//! - `ldn`: Local Wireless (`nn::ldn`) island multiplayer discovery and virtual LAN link state.
+//! - `movie`: Hardware-accelerated / host-codec `movie::Decoder` bridge for in-game videos.
+//!
+//! # Lock-Free / Read-Shared Host Dispatch
+//!
+//! `HOST` uses a poison-tolerant [`RwLock`] so concurrent service calls across the vsync thread,
+//! HID vibration thread, and main game thread copy the immutable [`AcnhServicesHost`] function
+//! pointer table under a shared read lock and release it *before* invoking any potentially
+//! blocking host callback (such as `wait_vblank`).
 
 use crate::ffi::host_log;
-use crate::sync::LockExt;
+#[allow(unused_imports)]
+use crate::sync::{LockExt, RwLockExt};
 #[allow(unused_imports)]
 use std::collections::{BTreeMap, VecDeque};
 #[allow(unused_imports)]
@@ -13,7 +53,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 #[allow(unused_imports)]
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 #[allow(unused_imports)]
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 #[allow(unused_imports)]
 use std::time::{Duration, Instant};
 
@@ -191,12 +231,12 @@ pub struct AcnhServicesHost {
     >,
 }
 
-// Safety: host function pointers are thread-safe C callbacks set once at boot.
+// SAFETY: host function pointers are thread-safe C callbacks set once at boot.
 unsafe impl Send for AcnhServicesHost {}
 // SAFETY: the host table holds only plain function pointers installed once and never mutated afterwards, so sharing it across threads is sound.
 unsafe impl Sync for AcnhServicesHost {}
 
-pub(crate) static HOST: Mutex<Option<AcnhServicesHost>> = Mutex::new(None);
+pub(crate) static HOST: RwLock<Option<AcnhServicesHost>> = RwLock::new(None);
 
 #[no_mangle]
 ///
@@ -209,14 +249,17 @@ pub unsafe extern "C" fn acnh_services_set_host(host: *const AcnhServicesHost) {
     }
     let h = std::ptr::read(host);
     crate::ffi::set_log(h.log);
-    *HOST.lock_or_recover() = Some(h);
+    *HOST.write_or_recover() = Some(h);
 }
 
-/// Runs `f` against a copy of the installed host table, releasing `HOST` before `f` runs.
-/// Never holds the lock across a host callback: a blocking callback such as `wait_vblank`
-/// would otherwise hold off every other thread calling into `services` for whole frames.
+/// Runs `f` against a stack copy of the installed host table, releasing the shared read lock on
+/// `HOST` before `f` executes.
+///
+/// Never holds `HOST` across a host callback: a blocking callback such as `wait_vblank` would
+/// otherwise delay re-installation in tests, and using `RwLock::read_or_recover` ensures multiple
+/// guest threads querying `host_monotonic_ns` or `host_config_bool` never serialize on a mutex.
 pub(crate) fn with_host<R>(f: impl FnOnce(&AcnhServicesHost) -> R) -> Option<R> {
-    let host = *HOST.lock_or_recover();
+    let host = *HOST.read_or_recover();
     host.as_ref().map(f)
 }
 
@@ -503,7 +546,7 @@ mod tests {
 
     impl HostGuard {
         fn install(host: AcnhServicesHost) -> Self {
-            let mut slot = HOST.lock_or_recover();
+            let mut slot = HOST.write_or_recover();
             let prev = *slot;
             *slot = Some(host);
             Self(prev)
@@ -512,7 +555,7 @@ mod tests {
 
     impl Drop for HostGuard {
         fn drop(&mut self) {
-            *HOST.lock_or_recover() = self.0;
+            *HOST.write_or_recover() = self.0;
         }
     }
 

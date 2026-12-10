@@ -1,4 +1,6 @@
-//! Split from the old `services.rs` (issue #356).
+//! Platform Shared Fonts (`pl:u`), Visual Interface (`vi:*`) vsync pacing loop with dynamic
+//! monitor refresh-rate measurement, and `nn::album` screenshot filename sanitization (split from
+//! `services.rs` in issue #356).
 
 use super::vblank_rate::{vblanks_per_tick, VblankMeasure, VblankTicks};
 use super::*;
@@ -531,8 +533,10 @@ fn run_vsync_loop<H: VsyncHost>(host: &mut H, vblanks_possible: bool) {
                             1e9 / v.period,
                             v.per_tick
                         ));
-                        ticks = Some(VblankTicks::new(v.period, v.per_tick, v.vblank));
-                        host.set_ticks(v.per_tick, ticks.as_ref().unwrap().tick_period());
+                        let new_ticks = VblankTicks::new(v.period, v.per_tick, v.vblank);
+                        let tick_period = new_ticks.tick_period();
+                        ticks = Some(new_ticks);
+                        host.set_ticks(v.per_tick, tick_period);
                         continue;
                     }
                     if found.vblank != 0 {
