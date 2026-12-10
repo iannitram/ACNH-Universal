@@ -70,6 +70,7 @@ pub(crate) use self::options::Options;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use self::play::{print_card, report_sync, Guard, Stop};
 
+/// Canonical multi-line usage and exit-code summary printed on `--help` or invalid invocations.
 pub(crate) const USAGE: &str = "usage: acnh-universal check|build|play|sync|steam-add|hub|fleet|cloud-upload|manifest|playlog\n\
 play [--profile <id>] [--keep relay|here] [--anyway]\n\
 playlog --part <a|b|c|d> --day <n> --place <text> --result ok|fail [--fps <n>] [--note <text>] [--out <file>]\n\
@@ -83,13 +84,17 @@ hub serve --address <ip:port> --name <hub> --hub <role> --out <builds> [--pair] 
 hub pair --address <ip:port> --name <device> --peer <hub> [--target <os>] (shows six digits and asks y/n: do they match the hub's?)\n\
 hub pull --address <ip:port> --name <device> --peer <hub> [--target <os>] [--prepared <private-data-root> | --with-prepared (Linux, Windows: also install the prepared game)]\n\
 hub report --address <ip:port> --name <device> --peer <hub> --target <os> --version <version> --build-id <id> --last-sync <seconds> --free <bytes>";
+
+/// User-facing game title shared by `check` output and Steam shortcut registration (`steam-add`).
 pub(crate) const NAME: &str = "Animal Crossing: New Horizons";
 
 /// Where `play` gets its relay: the save-relay setup on this machine (`Open`), or one the
 /// caller built (`Fixed`, for tests).
 #[derive(Clone, Copy)]
 pub enum RelaySource<'a> {
+    /// Open the configured `save-relay` account from disk and system credentials on demand.
     Open,
+    /// Use an injected [`Relay`] implementation (for deterministic tests).
     Fixed(&'a dyn Relay),
 }
 
@@ -207,6 +212,8 @@ pub(crate) fn fail<O: Common>(options: &O, cx: &mut Context<'_>, error: &Error, 
     exit
 }
 
+/// Require a non-empty string flag (`--server`, `--user`, etc.), returning [`Error::Config`] when
+/// omitted or blank.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn required_text<'a>(value: &'a Option<String>, label: &str) -> Result<&'a str> {
     value
@@ -242,6 +249,7 @@ enum Command {
 }
 
 impl Command {
+    /// Whether `--help` or `-h` was requested anywhere on this command line.
     fn help(&self) -> bool {
         match self {
             Command::Check(o) => o.help,
@@ -261,11 +269,14 @@ impl Command {
     }
 }
 
+/// Parsed subcommand name paired with its strongly typed [`Command`] flag payload.
 struct Line {
     command: String,
     options: Command,
 }
 
+/// Route `command` to its subcommand-specific flag parser so each subcommand enforces its own
+/// allowed flag set.
 fn dispatch(command: &str, args: &[String]) -> std::result::Result<Command, String> {
     Ok(match command {
         "check" => Command::Check(parse_check(command, args)?),
@@ -284,6 +295,8 @@ fn dispatch(command: &str, args: &[String]) -> std::result::Result<Command, Stri
     })
 }
 
+/// Strip leading global flags (`--json`, `--help`, `-h`) that precede the subcommand token, then
+/// forward the combined arguments into [`dispatch`] so global flags work in either position.
 fn parse(args: &[String]) -> std::result::Result<Line, String> {
     // `--json` and `--help` may come before the command, as they always could.
     let mut prefix = Vec::new();
@@ -569,10 +582,7 @@ mod tests {
                 .err()
                 .unwrap_or_else(|| panic!("{args:?} was accepted"));
             assert!(
-                error.starts_with(&format!(
-                    "{command} does not take {flag}
-"
-                )),
+                error.starts_with(&format!("{command} does not take {flag}\n")),
                 "{error}"
             );
         }
@@ -634,24 +644,14 @@ mod tests {
         assert!(!parse_line(&["check", "--game", "g"]).options.help());
         assert_eq!(line_error(&[]), USAGE);
         assert!(line_error(&["--json"]).starts_with("usage:"));
-        assert!(line_error(&["--bogus"]).starts_with(
-            "unknown option --bogus
-"
-        ));
-        assert!(line_error(&["check", "--json=1"]).starts_with(
-            "unknown option --json=1
-"
-        ));
-        assert!(line_error(&["check", "x"]).starts_with(
-            "unknown option x
-"
-        ));
+        assert!(line_error(&["--bogus"]).starts_with("unknown option --bogus\n"));
+        assert!(line_error(&["check", "--json=1"]).starts_with("unknown option --json=1\n"));
+        assert!(line_error(&["check", "x"]).starts_with("unknown option x\n"));
     }
 
     #[test]
     fn keep_is_checked_where_it_is_scanned() {
-        let text = "--keep takes relay or here
-";
+        let text = "--keep takes relay or here\n";
         assert!(line_error(&["play", "--keep", "bad", "--bogus"]).starts_with(text));
         assert!(line_error(&["play", "--keep=bad", "--game"]).starts_with(text));
         assert!(line_error(&["help", "--keep", "bad"]).starts_with(text));

@@ -1,4 +1,7 @@
 //! `acnh-universal hub publish|serve|pair|pull|report`.
+//!
+//! Exposes LAN and tailnet build-hub hosting, six-digit mutual pairing, resumable bundle/prepared-game
+//! pulls, and fleet health reporting over `acnh_core::hub` for headless hosts and scripts.
 
 use acnh_core::bundle;
 use acnh_core::fleet;
@@ -12,31 +15,50 @@ use std::path::PathBuf;
 use crate::options::{scan, Accepts};
 use crate::Context;
 
-/// `hub publish|serve|pair|pull|report`.
+/// Parsed flags for `acnh-universal hub publish|serve|pair|pull|report`.
 #[derive(Default)]
 pub(crate) struct HubOptions {
+    /// Sub-action (`publish`, `serve`, `pair`, `pull`, or `report`).
     pub(crate) action: Option<String>,
+    /// Bind or remote hub socket address (`--address <ip:port>`), restricted to home-LAN/tailnet.
     pub(crate) address: Option<String>,
+    /// Local device or hub display name (`--name`).
     pub(crate) name: Option<String>,
+    /// Expected hub name when pairing, pulling, or reporting as a client (`--peer`).
     pub(crate) peer: Option<String>,
+    /// Hub hardware role key for `serve` (`--hub`, e.g. `strix-halo`, `desktop`, `mac`).
     pub(crate) hub: Option<String>,
+    /// Explicit prepared-game directory to serve (`serve --prepared`) or pull into (`pull --prepared`).
     pub(crate) prepared: Option<PathBuf>,
+    /// Arm interactive six-digit device pairing while serving (`serve --pair`).
     pub(crate) pair: bool,
+    /// Pull both the player bundle and the prepared desktop game (`pull --with-prepared`).
     pub(crate) with_prepared: bool,
+    /// Game version string for `publish` or `report` (`--version`).
     pub(crate) version: Option<String>,
+    /// Source commit identifier recorded by `publish` (`--commit`, defaults to `"local"`).
     pub(crate) commit: Option<String>,
+    /// Installed build identifier sent in `report` (`--build-id`).
     pub(crate) build_id: Option<String>,
+    /// Unix timestamp (seconds) of the last save sync sent in `report` (`--last-sync`).
     pub(crate) last_sync: Option<String>,
+    /// Free disk bytes reported to the hub's fleet table (`--free`).
     pub(crate) free: Option<String>,
+    /// Published builds directory for `publish` and `serve` (`--out`).
     pub(crate) out: Option<PathBuf>,
+    /// Target OS key (`--target`, defaults to the current host OS).
     pub(crate) target: Option<String>,
+    /// Source player install directory for `publish` (`--install`).
     pub(crate) install: Option<PathBuf>,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
 common!(HubOptions);
 
+/// Parse arguments for the `hub` subcommand family (`publish`, `serve`, `pair`, `pull`, `report`).
 pub(crate) fn parse_hub(command: &str, args: &[String]) -> std::result::Result<HubOptions, String> {
     let raw = scan(
         command,
@@ -84,12 +106,14 @@ pub(crate) fn parse_hub(command: &str, args: &[String]) -> std::result::Result<H
     })
 }
 
+/// Resolve the current host's `AppDirs` from process environment variables.
 pub(crate) fn app_dirs() -> Result<AppDirs> {
     Ok(AppDirs::new(&Vars::from_lookup(Os::current(), |name| {
         std::env::var(name).ok()
     })?))
 }
 
+/// Require a non-empty `hub` flag value, returning [`Error::Hub`] naming `label` when absent.
 fn required<'a>(value: &'a Option<String>, label: &str) -> Result<&'a str> {
     value
         .as_deref()
@@ -97,6 +121,8 @@ fn required<'a>(value: &'a Option<String>, label: &str) -> Result<&'a str> {
         .ok_or_else(|| Error::Hub(format!("{label} is required")))
 }
 
+/// Parse `--address` and enforce that hub traffic stays on a private home network, loopback, or
+/// tailnet interface with a non-zero port.
 fn address(options: &HubOptions) -> Result<SocketAddr> {
     let address: SocketAddr = required(&options.address, "--address")?
         .parse()
@@ -109,6 +135,7 @@ fn address(options: &HubOptions) -> Result<SocketAddr> {
     Ok(address)
 }
 
+/// Resolve `--target <os>` when provided, defaulting to the host operating system.
 fn target(options: &HubOptions) -> Result<Os> {
     match options.target.as_deref() {
         Some(value) => Os::from_key(value).ok_or_else(|| Error::Hub("invalid target".into())),
@@ -174,6 +201,8 @@ pub(crate) fn answer_waiting(
     Ok(yes)
 }
 
+/// Package an installed player directory into a signed/hashed hub bundle under `--out` so `hub serve`
+/// can distribute it to paired devices, warning when `mods.speedfix` mismatches bundled assets.
 fn hub_publish(options: &HubOptions) -> Result<i32> {
     let builds = options
         .out
@@ -231,6 +260,14 @@ fn serve_prepared_folder(
     Ok(folder.join("analysis/main.bin").is_file().then_some(folder))
 }
 
+/// Dispatch `hub publish|serve|pair|pull|report`:
+/// - `publish` writes a distributable player bundle without opening sockets;
+/// - `serve` binds LAN (and optional tailnet) listeners, announces via mDNS/UDP, and prompts on
+///   `cx.stdin` for 6-digit pairing confirmations when `--pair` is set;
+/// - `pair` runs client-side 6-digit numeric comparison against a named hub;
+/// - `pull` resumes chunked player and optional `--with-prepared` game downloads and reports the
+///   installed build back to the hub's fleet table;
+/// - `report` pushes an explicit [`fleet::DeviceRecord`] heartbeat to a paired hub.
 pub(crate) fn hub_command(options: &HubOptions, cx: &mut Context<'_>) -> Result<i32> {
     if options.action.as_deref() == Some("publish") {
         return hub_publish(options);

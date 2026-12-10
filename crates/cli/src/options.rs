@@ -5,11 +5,14 @@ use acnh_core::launch::Keep;
 
 use crate::USAGE;
 
-/// What `fail` needs of every command's own options.
+/// Shared error-formatting capability implemented by every subcommand's option struct so
+/// [`crate::fail`] knows whether to emit `{"code":"..."}` on stdout or human prose on stderr.
 pub(crate) trait Common {
+    /// Whether `--json` was passed on this invocation.
     fn json(&self) -> bool;
 }
 
+/// Implement [`Common`] for one or more subcommand option structs holding a `json: bool` field.
 macro_rules! common {
     ($($type:ty),* $(,)?) => {
         $(impl crate::options::Common for $type {
@@ -20,16 +23,24 @@ macro_rules! common {
     };
 }
 
-/// `sync setup|sign-in|status|off|push`; `sync.rs` reads these fields.
+/// Parsed flags for `acnh-universal sync setup|sign-in|status|off|push`; `sync.rs` reads these fields.
 #[derive(Default)]
 pub(crate) struct SyncOptions {
+    /// Sub-action token (`setup`, `sign-in`, `status`, `off`, or `push`).
     pub(crate) hub_action: Option<String>,
+    /// Positional service argument for `sync sign-in` (`gdrive` or `dropbox`).
     pub(crate) sync_arg: Option<String>,
+    /// Nextcloud server URL for `sync setup` (`--server`).
     pub(crate) server: Option<String>,
+    /// Nextcloud account username for `sync setup` (`--user`).
     pub(crate) user: Option<String>,
+    /// Optional device display name override for `sync setup` (`--device`).
     pub(crate) device: Option<String>,
+    /// Conflict resolution choice for `sync push` (`--keep relay|here`).
     pub(crate) keep: Option<Keep>,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
@@ -38,7 +49,8 @@ pub(crate) type Options = SyncOptions;
 
 common!(SyncOptions);
 
-/// Every flag a command may know, so one given to the wrong command can be named.
+/// Every value-taking flag any subcommand knows, used by [`scan`] to distinguish a valid flag
+/// passed to the wrong subcommand (`"<cmd> does not take <flag>"`) from a completely unknown flag.
 pub(crate) const VALUE_FLAGS: &[&str] = &[
     "--game",
     "--target",
@@ -70,6 +82,8 @@ pub(crate) const VALUE_FLAGS: &[&str] = &[
     "--fps",
     "--note",
 ];
+
+/// Every boolean switch any subcommand knows, paired with [`VALUE_FLAGS`] for cross-command diagnostics.
 pub(crate) const BOOL_FLAGS: &[&str] = &["--anyway", "--pair", "--with-prepared", "--android"];
 
 /// What one command accepts: its flags, whether it takes an action, and how many more
@@ -102,11 +116,15 @@ impl Raw {
             .map(|(_, value)| value.clone())
     }
 
+    /// Whether boolean switch `flag` was present on the command line.
     pub(crate) fn has(&self, flag: &str) -> bool {
         self.bools.iter().any(|name| name == flag)
     }
 }
 
+/// Zero-dependency flag scanner supporting both `--flag value` and `--flag=value` forms, global
+/// `--json` / `--help` / `-h` flags, eager `--keep relay|here` validation, and explicit diagnostics
+/// when a known flag is given to a subcommand that does not accept it.
 pub(crate) fn scan(
     command: &str,
     args: &[String],
@@ -174,10 +192,7 @@ pub(crate) fn scan(
                 }
             };
             if flag == "--keep" && !matches!(value.as_str(), "relay" | "here") {
-                return Err(format!(
-                    "--keep takes relay or here
-{USAGE}"
-                ));
+                return Err(format!("--keep takes relay or here\n{USAGE}"));
             }
             raw.values.push((flag.to_owned(), value));
             continue;
@@ -190,6 +205,7 @@ pub(crate) fn scan(
     Ok(raw)
 }
 
+/// Resolve the last `--keep relay|here` flag in `raw` into [`Keep::Server`] or [`Keep::Local`].
 pub(crate) fn keep(raw: &Raw) -> std::result::Result<Option<Keep>, String> {
     let mut chosen = None;
     for (flag, value) in &raw.values {
@@ -204,6 +220,8 @@ pub(crate) fn keep(raw: &Raw) -> std::result::Result<Option<Keep>, String> {
     Ok(chosen)
 }
 
+/// Parse arguments for `acnh-universal sync` (kept in `options` so Android/iOS builds can still
+/// validate `sync` flags cleanly before reporting usage).
 pub(crate) fn parse_sync(
     command: &str,
     args: &[String],
