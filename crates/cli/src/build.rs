@@ -1,4 +1,8 @@
 //! `acnh-universal build --game <folder> [--target <os>] [--out <folder>]`.
+//!
+//! Validates a local game dump and runs the full `acnh_core::prepare` recompilation and packaging
+//! pipeline from the command line, writing into the launcher's shared prepared folder by default
+//! so `play`, the desktop launcher, and `hub serve` immediately discover the output.
 
 use acnh_core::gamefolder;
 use acnh_core::platform::{AppDirs, Os, Vars};
@@ -8,18 +12,25 @@ use std::path::PathBuf;
 
 use crate::options::{scan, Accepts};
 
-/// `build --game <folder> [--target <os>] [--out <folder>]`.
+/// Parsed flags for `acnh-universal build --game <folder> [--target <os>] [--out <folder>]`.
 #[derive(Default)]
 pub(crate) struct BuildOptions {
+    /// Path to the user-supplied extracted game folder (`--game`).
     pub(crate) game: Option<PathBuf>,
+    /// Optional target OS key (`linux`, `windows`, `mac`, `ios`, or `android`); defaults to host.
     pub(crate) target: Option<String>,
+    /// Optional output directory override (`--out`); defaults to [`default_build_out`].
     pub(crate) out: Option<PathBuf>,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
 common!(BuildOptions);
 
+/// Parse arguments for the `build` subcommand, rejecting flags belonging to other subcommands so
+/// typos never silently fall back to default paths.
 pub(crate) fn parse_build(
     command: &str,
     args: &[String],
@@ -43,6 +54,9 @@ pub(crate) fn parse_build(
     })
 }
 
+/// Execute `acnh-universal build`: verify `--game`, run every `acnh_core::prepare` stage for the
+/// requested target OS, assemble the self-contained local player when targeting the host, and
+/// record `game_folder` in `launcher.ini` so subsequent rebuilds know where the dump lives.
 pub(crate) fn build(options: &BuildOptions) -> Result<i32> {
     let game = options
         .game

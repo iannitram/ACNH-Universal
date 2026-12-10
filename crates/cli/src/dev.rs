@@ -1,25 +1,36 @@
-//! The hidden `dev fetch-zig|shader-tool|rust-licenses` commands the build scripts call.
+//! The hidden `dev fetch-zig|shader-tool|rust-licenses` commands the CI and release build
+//! scripts call instead of standalone shell helpers.
 
 use acnh_core::{Error, Result};
 use std::path::{Path, PathBuf};
 
 use crate::options::{scan, Accepts};
 
-/// The hidden `dev fetch-zig|shader-tool|rust-licenses`.
+/// Parsed flags and positional arguments for `acnh-universal dev <action> ...`.
 #[derive(Default)]
 pub(crate) struct DevOptions {
+    /// Sub-action (`fetch-zig`, `shader-tool`, or `rust-licenses`).
     pub(crate) action: Option<String>,
+    /// Positional arguments required by the chosen `dev` sub-action.
     pub(crate) args: Vec<String>,
+    /// Include Android cross-compilation sysroot targets when fetching Zig (`--android`).
     pub(crate) android: bool,
+    /// Directory of fetched Zig archives whose byte sizes should be verified/printed (`--sizes`).
     pub(crate) sizes: Option<PathBuf>,
+    /// Cargo target triple for `rust-licenses` (`--target`, defaults to `aarch64-linux-android`).
     pub(crate) target: Option<String>,
+    /// Repeated `--package <name>` filters collected in command-line order for `rust-licenses`.
     pub(crate) packages: Vec<String>,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
 common!(DevOptions);
 
+/// Parse arguments for the internal `dev` subcommand, preserving all repeated `--package` flags
+/// and trailing positional paths.
 pub(crate) fn parse_dev(command: &str, args: &[String]) -> std::result::Result<DevOptions, String> {
     let raw = scan(
         command,
@@ -48,7 +59,8 @@ pub(crate) fn parse_dev(command: &str, args: &[String]) -> std::result::Result<D
     })
 }
 
-/// Show a dev command's message where its user looks: the library returns them, never prints.
+/// Show a dev command's message where its user looks: the library returns them, never prints, and
+/// `GITHUB_ACTIONS` receives workflow warning annotations only when running in CI.
 fn print_dev_note(note: acnh_core::prepare::DevNote) {
     use acnh_core::prepare::DevNote;
     match note {
@@ -62,7 +74,9 @@ fn print_dev_note(note: acnh_core::prepare::DevNote) {
     }
 }
 
-/// The hidden `dev` commands the build scripts call (the old tools' replacements).
+/// Dispatch the hidden `dev` build-tooling subcommands (`fetch-zig`, `shader-tool`, and
+/// `rust-licenses`) into `acnh_core::prepare` so release scripts share pinned checksums and error
+/// handling with Rust tests.
 pub(crate) fn dev_command(options: &DevOptions) -> Result<i32> {
     let usage = "usage: acnh-universal dev fetch-zig <host> <dest> [--android] | fetch-zig --sizes <zig folder> | shader-tool <rid> <dest> | rust-licenses <out> [--target <t>] [--package <p>]...";
     let argument = |index: usize, label: &str| {

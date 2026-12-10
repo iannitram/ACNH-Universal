@@ -1,3 +1,14 @@
+// SettingsPage (`app/ui/settings.slint`): pure presentation view for device profile overrides,
+// resolution/FPS, fan-mod toggles, UI text scale, Steam shortcut, hub pairing, and save sync.
+//
+// MVVM & controller focus:
+// - Populated by `app/src/shell/settings.rs` from `SettingsVm` (`app/src/vm/settings.rs`),
+//   `LinksVm` (`app/src/vm/settings/links.rs`), and `RelaySettings` (`app/src/relay_setup.rs`);
+//   activating any row emits `choose(SettingsControl)` back to Rust.
+// - Controller/D-pad focus is owned in Rust (`in property <SettingsControl> focus`): the matching
+//   `SettingsRow` or `SettingsToggle` sets `selected: true`, reports its geometry via `focused(y, h)`,
+//   and smoothly adjusts `ScrollView.viewport-y` so D-pad navigation keeps the focused row in view.
+
 import { InputHints } from "hints.slint";
 import { Theme } from "theme.slint";
 

@@ -1,3 +1,13 @@
+// FleetPage (`app/ui/fleet.slint`): pure presentation view for paired devices, LAN/tailnet hub
+// hosting toggle, six-digit pairing launch, and desktop/Strix Halo build sharing.
+//
+// MVVM & controller focus:
+// - Bound by `app/src/shell/fleet.rs` from `FleetState` (`app/src/vm/fleet.rs`) and `HubController`
+//   (`app/src/hub_host.rs`); `toggle-hub`, `pair-device`, `share-build`, and `back` callbacks
+//   forward user actions to Rust without holding domain state in Slint.
+// - Controller/D-pad focus is owned in Rust (`in property <int> focus` from `FleetState`),
+//   highlighting the active `PadButton` (`focus == 0..3`) while `app/src/input.rs` and
+//   `app/src/shell/frame_loop.rs` drive navigation and 1 Hz hub-status refreshes.
 // The Fleet page (docs/design/continue-screen.md, *Saves, Settings, Fleet, About*): the paired
 // devices, the hub row, Pair a device and, on a Strix Halo tablet or desktop hub, Share this
 // build. `FleetState` in app/src/vm/fleet.rs owns focus; this file only draws it. Wide puts

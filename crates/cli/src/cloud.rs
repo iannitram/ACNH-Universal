@@ -1,4 +1,5 @@
-//! `cloud-upload` and `manifest`, which write and upload a game folder's files.
+//! `cloud-upload` and `manifest`, which index and upload prepared game bundles for cloud-first
+//! installation (`FirstRunVm` / Android Dropbox setup).
 
 use acnh_core::{Error, Result};
 use std::path::PathBuf;
@@ -6,30 +7,44 @@ use std::path::PathBuf;
 use crate::options::{scan, Accepts};
 use crate::Context;
 
-/// `cloud-upload --os <os> --install <folder> --prepared <folder> --build-id <id> --abi <abi>`.
+/// Parsed flags for `cloud-upload --os <os> --install <folder> --prepared <folder> --build-id <id> --abi <abi>`.
 #[derive(Default)]
 pub(crate) struct CloudUploadOptions {
+    /// Target operating system slug (`--os`, currently `linux`).
     pub(crate) os: Option<String>,
+    /// Installed player directory holding the compiled executable and runtime assets (`--install`).
     pub(crate) install: Option<PathBuf>,
+    /// Prepared game data directory holding `analysis/main.bin`, `romfs.pak`, and shaders (`--prepared`).
     pub(crate) prepared: Option<PathBuf>,
+    /// Build identifier recorded in the uploaded `manifest.json` (`--build-id`).
     pub(crate) build_id: Option<String>,
+    /// ABI version string recorded in `manifest.json` so downloaders reject incompatible bundles (`--abi`).
     pub(crate) abi: Option<String>,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
-/// `manifest --out <game folder> --build-id <id> --abi <abi>`.
+/// Parsed flags for `manifest --out <game folder> --build-id <id> --abi <abi>`.
 #[derive(Default)]
 pub(crate) struct ManifestOptions {
+    /// Staged game directory to scan and write `manifest.json` into (`--out`).
     pub(crate) out: Option<PathBuf>,
+    /// Optional build commit/tag identifier stored in `manifest.json` (`--build-id`).
     pub(crate) build_id: Option<String>,
+    /// Optional ABI compatibility marker stored in `manifest.json` (`--abi`).
     pub(crate) abi: Option<String>,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
 common!(CloudUploadOptions, ManifestOptions);
 
+/// Parse flags for `cloud-upload` on desktop hosts (mobile targets only consume cloud bundles and
+/// never upload them).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn parse_cloud_upload(
     command: &str,
@@ -56,6 +71,7 @@ pub(crate) fn parse_cloud_upload(
     })
 }
 
+/// Parse flags for `manifest`, accepting `--out`, `--build-id`, and `--abi`.
 pub(crate) fn parse_manifest(
     command: &str,
     args: &[String],
@@ -79,7 +95,9 @@ pub(crate) fn parse_manifest(
     })
 }
 
-/// `manifest`: the one writer of a game folder's `manifest.json` (the staging scripts call it).
+/// Execute `manifest`: scan every file under `--out` to compute its relative path, byte length,
+/// and SHA-256 digest, then write `manifest.json` as the single authoritative writer for cloud
+/// and local staging scripts.
 pub(crate) fn manifest_command(options: &ManifestOptions, cx: &mut Context<'_>) -> Result<i32> {
     let folder = options
         .out
@@ -100,6 +118,10 @@ pub(crate) fn manifest_command(options: &ManifestOptions, cx: &mut Context<'_>) 
     Ok(0)
 }
 
+/// Execute `cloud-upload`: collect the compiled Linux player (`--install`) and prepared game
+/// assets (`--prepared`), upload changed files and `manifest.json` to Dropbox under
+/// `/acnh-universal-game/<os>/` using the configured `save-relay` account, and stream progress to
+/// `cx.err` so `cx.out` carries only the final summary line.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn cloud_upload(options: &CloudUploadOptions, cx: &mut Context<'_>) -> Result<i32> {
     let os = options.os.as_deref().unwrap_or("linux");

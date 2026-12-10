@@ -1,3 +1,13 @@
+// InputHints (`app/ui/hints.slint`): bottom controller/keyboard prompt strip shared across pages,
+// rendering device-specific D-pad, Accept, Back, and Page-switch SVG glyphs (`#341`).
+//
+// MVVM & controller focus:
+// - `device` mirrors `vm::InputDevice` (`0` Generic, `1` Xbox, `2` PlayStation, `3` Switch — where
+//   Confirm/Back glyphs swap physical positions to match Nintendo labels — `4` Steam Deck, `5`
+//   Keyboard, and `6` Touch, which hides the strip).
+// - Updated live by `Devices` in `app/src/input.rs` via `app/src/shell/input_wiring.rs` and
+//   `app/src/shell/frame_loop.rs` whenever gamepad, keyboard, or pointer input arrives.
+
 import { Theme } from "theme.slint";
 // Device values are InputDevice's stable representation in app/src/vm.rs. Sizes come from
 // `Theme` (theme.slint), so the prompts grow with the text size.

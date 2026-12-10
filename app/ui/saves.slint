@@ -1,3 +1,14 @@
+// SavesPage (`app/ui/saves.slint`): pure presentation view for local timestamped island backups,
+// manual save-relay sync (`Sync now`), and two-press backup restoration (`Restore`).
+//
+// MVVM & controller focus:
+// - Bound by `app/src/shell/saves.rs` from `SavesState` (`app/src/vm/saves.rs`) and
+//   `ContinuePageVm::view()`; callbacks (`select`, `previous-page`, `next-page`, `sync-now`,
+//   `restore`, `back`) delegate directly to `saves::wire` / `saves::navigate` in Rust.
+// - Controller/D-pad focus is split cleanly between `focused-backup` (`0..N-1` for backup rows,
+//   `-1` when the action bar holds focus) and `focused-action` (`0..4` across `Previous`, `Next`,
+//   `Sync now`, `Restore`, `Back`), updated by `SavesState` in response to `vm::Nav`.
+
 import { Theme } from "theme.slint";
 import { InputHints } from "hints.slint";
 import { PadButton } from "continue.slint";
