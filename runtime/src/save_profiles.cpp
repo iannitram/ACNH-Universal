@@ -1,3 +1,9 @@
+/**
+ * @file save_profiles.cpp
+ * @brief Implementation of offline multi-island save profile creation, switching, renaming, and deletion (`save_profiles.h`).
+ *
+ * Verified standalone by `tests/save_profiles_test.cpp`.
+ */
 #include "save_profiles.h"
 
 #include <algorithm>

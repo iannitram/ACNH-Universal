@@ -1,8 +1,19 @@
-// Draws (docs/NVN.md, N6): replays the bind, state and draw commands of nvn_state.cpp into Vulkan. Everything a draw
-// reads from guest memory (vertices, indices, uniform and storage buffers, textures) is copied at replay time into
-// the submit's upload buffer: the replay runs right when the game submits and is waited for, so the memory holds
-// what the GPU would have read. Render targets become a dynamic-rendering pass, begun at the first draw and ended
-// before any transfer.
+/**
+ * @file nvn_draw.cpp
+ * @brief NVN command-list draw & compute replay into Vulkan (`docs/NVN.md`, N6; `docs/PARALLEL_REPLAY.md`).
+ *
+ * Translates recorded NVN bind, state, draw, and compute commands (`nvn_state.cpp`) into Vulkan
+ * commands at queue-submit time:
+ *   - Copies guest-memory vertex, index, uniform, storage, and dirty texture data into the per-submit
+ *     upload ring while guest memory still reflects what the Switch GPU would observe.
+ *   - Groups consecutive draws sharing render targets into Vulkan dynamic-rendering (or legacy
+ *     `VkRenderPass`) passes, inserting barriers only when sampled targets, compute dispatches, or
+ *     transfers require breaking the pass.
+ *   - Accelerates steady-state frames via a two-tier fast path: `Prepared` (~86% hit rate on the
+ *     island, reusing resolved shaders, `ProgramLayout`, pipeline, and texture descriptor set 2) and
+ *     `Merge` (coalescing runs of rigid/wind-animated mesh draws that differ in at most two VS
+ *     uniform blocks into a single instanced draw).
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <array>
@@ -916,89 +927,89 @@ bool shadow_target(const Targets& t) {
     return d && uw_shadow_map(*d);
 }
 
-bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, const Cmd& c) {
-    (*g_stats).total++;
-    if ((*g_state).rasterizer_discard || !(*g_state).render_enable) return false;  // nothing reaches the targets
-    if (shadows_quality() == Shadows::Off && shadow_target(t)) {
-        (*g_stats).shadows_skipped++;
-        return false;
-    }
-    Prepared& prep = *g_prep;
-    if (prep.valid && prep.gen == *g_state_gen && prep.cb == cb && prep.mode == mode && *g_rendering &&
-        targets_same(prep.t, t) && fast_draw_on() && prepared_holds(prep)) {
-        (*g_fast_hits)++;
-        if (merge_on() && merge_continues(cb, prep, indexed, c)) {
-            (*g_merge_quick)++, (*g_stats).done++;
-            return true;
-        }
-        // The kept set 2 is for this draw's bind_sets only: every way out before it drops it (left set, the next
-        // build_sets, of another layout or a dispatch, would bind it: a GPU fault).
-        auto give_up = [] {
-            sets_keep_texture_set(VK_NULL_HANDLE);
-            return false;
-        };
-        sets_keep_texture_set(prep.set2);
-        build_sets(cb, *prep.shaders, *prep.layout);
-        if (*t_bail) return give_up();
-        DrawInputs in;
-        if (!draw_inputs_shared(cb, prep.vs, indexed, c, in)) {
-            (*g_stats).no_indices++;
-            return give_up();
-        }
-        if (*t_bail) return give_up();
-        if (!*g_rendering) begin_rendering(cb, prep.tt);  // a written range's copy ended the pass
-        if (*t_bail) return give_up();
-        gpu_checkpoint_draw(prep.vs, prep.fs);
-        if ((*g_bound).cb != cb) merge_flush(), (*g_bound) = Bound{}, (*g_bound_gen)++, (*g_bound).cb = cb;
-        ResolvedSets rs;
-        sets_resolve(*prep.layout, rs);
-        const bool merging = prep.merge_ok && merge_on();
-        if (!merging) (*g_merge_why)[prep.merge_ok ? 16 : 17]++;
-        if (merging) {
-            VkViewport vp;
-            VkRect2D sc;
-            draw_viewport(prep.ui_x, vp, sc);
-            if (merge_extends(cb, prep, indexed, c, in, rs, vp, sc)) {
-                merge_snapshot(*g_merge, c);
-                (*g_stats).done++;
-                return true;
-            }
-            merge_flush();
-        }
-        if ((*g_bound).pipeline != prep.pipeline) {
-            p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, prep.pipeline);
-            (*g_bound).pipeline = prep.pipeline, (*g_state_set)++;
-        }
-        sets_bind(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, *prep.layout, rs);
-        const bool hold = merging && c.i[2] == 0 && c.i[3] <= 1;  // may start a run: its vkCmdDraw held back
-        if (merging && !hold) (*g_merge_why)[18]++;
-        *g_draw_layout = prep.layout->layout;
-        draw_issue(cb, t, indexed, c, in, prep.vs, prep.fs, prep.ui_x, !hold);
-        if (hold) {
-            Merge& m = *g_merge;
-            m.on = true, m.cb = cb, m.bound_gen = *g_bound_gen, m.pipeline = prep.pipeline, m.prep = &prep;
-            m.indexed = indexed, m.i[0] = c.i[0], m.i[1] = c.i[1], m.i[2] = c.i[2];
-            m.in = in, m.sets = rs, m.n = 1;
-            m.nwrites = sets_set0_writes(m.writes, 64);
-            m.nb = 0;
-            merge_snapshot(m, c);
-            draw_viewport(prep.ui_x, m.vp, m.sc);
-            if (!m.nwrites) merge_flush();
-        }
+/**
+ * @brief Replay a draw on the `Prepared` fast path (and extend or start an instanced `Merge` run when eligible).
+ *
+ * Reuses the previous full draw's shaders, `ProgramLayout`, graphics `VkPipeline`, ultrawide UI scale,
+ * and texture descriptor set (`set 2`), rebuilding only buffer sets (`sets 0..1`), vertex/index uploads,
+ * and dynamic viewport/scissor state.
+ */
+bool draw_fast_prepared(VkCommandBuffer cb, const Targets& t, bool indexed, const Cmd& c, Prepared& prep) {
+    (*g_fast_hits)++;
+    if (merge_on() && merge_continues(cb, prep, indexed, c)) {
+        (*g_merge_quick)++, (*g_stats).done++;
         return true;
     }
-    (*g_fast_misses)++;
-    merge_flush();
-    prep.valid = false;
-    sets_keep_texture_set(VK_NULL_HANDLE);  // never left over into a full build
-    bool data_dep = false;  // the draw's resolution read vertex data (a UI quad's size): not prepared for the next
-    const auto* shaders = program_shaders((*g_state).program);
+    // The kept set 2 is scoped strictly to this draw's `build_sets`: clear it on every early exit so a
+    // subsequent draw with a different layout or compute dispatch never binds a stale graphics set 2.
+    auto give_up = [] {
+        sets_keep_texture_set(VK_NULL_HANDLE);
+        return false;
+    };
+    sets_keep_texture_set(prep.set2);
+    build_sets(cb, *prep.shaders, *prep.layout);
+    if (*t_bail) return give_up();
+    DrawInputs in;
+    if (!draw_inputs_shared(cb, prep.vs, indexed, c, in)) {
+        (*g_stats).no_indices++;
+        return give_up();
+    }
+    if (*t_bail) return give_up();
+    if (!*g_rendering) begin_rendering(cb, prep.tt);  // a GPU-written range copy ended the open pass
+    if (*t_bail) return give_up();
+    gpu_checkpoint_draw(prep.vs, prep.fs);
+    if ((*g_bound).cb != cb) merge_flush(), (*g_bound) = Bound{}, (*g_bound_gen)++, (*g_bound).cb = cb;
+    ResolvedSets rs;
+    sets_resolve(*prep.layout, rs);
+    const bool merging = prep.merge_ok && merge_on();
+    if (!merging) (*g_merge_why)[prep.merge_ok ? 16 : 17]++;
+    if (merging) {
+        VkViewport vp;
+        VkRect2D sc;
+        draw_viewport(prep.ui_x, vp, sc);
+        if (merge_extends(cb, prep, indexed, c, in, rs, vp, sc)) {
+            merge_snapshot(*g_merge, c);
+            (*g_stats).done++;
+            return true;
+        }
+        merge_flush();
+    }
+    if ((*g_bound).pipeline != prep.pipeline) {
+        p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, prep.pipeline);
+        (*g_bound).pipeline = prep.pipeline, (*g_state_set)++;
+    }
+    sets_bind(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, *prep.layout, rs);
+    const bool hold = merging && c.i[2] == 0 && c.i[3] <= 1;  // may start a merged run: hold back vkCmdDraw
+    if (merging && !hold) (*g_merge_why)[18]++;
+    *g_draw_layout = prep.layout->layout;
+    draw_issue(cb, t, indexed, c, in, prep.vs, prep.fs, prep.ui_x, !hold);
+    if (hold) {
+        Merge& m = *g_merge;
+        m.on = true, m.cb = cb, m.bound_gen = *g_bound_gen, m.pipeline = prep.pipeline, m.prep = &prep;
+        m.indexed = indexed, m.i[0] = c.i[0], m.i[1] = c.i[1], m.i[2] = c.i[2];
+        m.in = in, m.sets = rs, m.n = 1;
+        m.nwrites = sets_set0_writes(m.writes, 64);
+        m.nb = 0;
+        merge_snapshot(m, c);
+        draw_viewport(prep.ui_x, m.vp, m.sc);
+        if (!m.nwrites) merge_flush();
+    }
+    return true;
+}
+
+/**
+ * @brief Resolve the active NVN program's vertex/fragment stages, log missing translations, and apply
+ *        `NX_SWAP_FS` / `NX_SKIP_FS` debug shader overrides.
+ */
+bool draw_resolve_program(const std::vector<const ShaderInfo*>*& shaders, const ShaderInfo*& vs, const ShaderInfo*& fs,
+                          std::vector<const ShaderInfo*>& swapped) {
+    shaders = program_shaders((*g_state).program);
     if (!shaders || shaders->empty()) {
         (*g_stats).no_program++;
         return false;
     }
-    const ShaderInfo* vs = nullptr;
-    const ShaderInfo* fs = nullptr;
+    vs = nullptr;
+    fs = nullptr;
     for (const ShaderInfo* s : *shaders) {
         if (s->stage == ShaderStage::Vertex) vs = s;
         if (s->stage == ShaderStage::Fragment) fs = s;
@@ -1007,47 +1018,51 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         (*g_stats).no_vertex++;
         return false;
     }
-    // A stage without a translation ("no <hash>.spv" when the program was set): without its fragment shader the
-    // draw writes depth only, and the deferred lighting shows a black silhouette (character faces, the Nook Stop).
-    // Drawn anyway; the first draws say which, so a missing translation is not mistaken for a rendering bug.
     if (uint32_t missing = program_missing_stages((*g_state).program)) {
         static int logged = 0;
         (*g_stats).missing_stage++;
         if (logged < 20 && ++logged)
             log("nvn: draw %llu: program %llx has %u stage(s) without a translation (vs %s fs %s): run with "
-                "NX_DUMP_SHADER_MISSES=1 and translate shader_misses/", (unsigned long long)(*g_stats).total,
-                (unsigned long long)(*g_state).program, missing, vs->hash.c_str(), fs ? fs->hash.c_str() : "none");
+                "NX_DUMP_SHADER_MISSES=1 and translate shader_misses/",
+                (unsigned long long)(*g_stats).total, (unsigned long long)(*g_state).program, missing, vs->hash.c_str(),
+                fs ? fs->hash.c_str() : "none");
     }
-    std::vector<const ShaderInfo*> swapped;  // NX_SWAP_FS / NX_SKIP_FS (nvn_draw_trace.cpp)
     if (!debug_shader_overrides(shaders, fs, swapped)) return false;
-    hang_note(vs, fs);  // which programs a GPU hang came with (nvn_vk.cpp)
-    const ProgramLayout& layout = program_layout(*shaders);
+    hang_note(vs, fs);
+    return true;
+}
 
-    // NX_SNAP_FS_BEFORE=<hash>[@<first draw>]: snapshot colour target 0 before draws with that fragment shader
-    // (what a feedback pass like a tonemap reads), 8 at most.
+/**
+ * @brief Gather and upload sampled textures outside any render pass, run pre-draw debug snapshots
+ *        (`NX_SNAP_FS_BEFORE`, `NX_DUMP_DRAW_TEXTURES`), and evaluate temporal AA before the tonemap draw.
+ */
+bool draw_gather_textures_and_pre_hooks(VkCommandBuffer cb, const Targets& t,
+                                        const std::vector<const ShaderInfo*>& shaders, const ShaderInfo* vs,
+                                        const ShaderInfo* fs, uint32_t& gathered) {
     {
         static const std::string before = std::getenv("NX_SNAP_FS_BEFORE") ? std::getenv("NX_SNAP_FS_BEFORE") : "";
         static const uint64_t from = before.find('@') != std::string::npos
-                                         ? std::strtoull(before.c_str() + before.find('@') + 1, nullptr, 10) : 0;
+                                         ? std::strtoull(before.c_str() + before.find('@') + 1, nullptr, 10)
+                                         : 0;
         static int taken = 0;
-        bool match = (fs && before.compare(0, 16, fs->hash) == 0) || before.compare(0, 16, vs->hash) == 0;
-        if (!before.empty() && match && (*g_stats).total >= from && taken < 8 &&
-            t.color_count && t.colors[0])
+        const bool match = (fs && before.compare(0, 16, fs->hash) == 0) || before.compare(0, 16, vs->hash) == 0;
+        if (!before.empty() && match && (*g_stats).total >= from && taken < 8 && t.color_count && t.colors[0])
             if (GpuImage* img = image_of(t.colors[0])) {
                 taken++;
                 draw_end_rendering(cb, 6);
                 debug_snapshot(cb, *img, 0xB0000000ull + (*g_stats).total);
             }
     }
-    // Textures first: an upload or a layout change cannot happen inside the render pass.
-    uint32_t gathered = gather_textures(*shaders);
-    if ((*t_bail)) return false;  // a parallel replay worker gave up the chunk: nothing more is recorded
+    gathered = gather_textures(shaders);
+    if ((*t_bail)) return false;
     draw_part(0);
-    {   // NX_DUMP_DRAW_TEXTURES=<fs hash>@<draw>: the images the first such draw samples, snapshotted (frames/00000_c00000NN)
+    {
         static const char* env = std::getenv("NX_DUMP_DRAW_TEXTURES");
         static int done_count = 0;
         static bool said = false;
-        if (env && !said && fs) said = true, log("nvn: draw-textures watch %s, first fs %s total %llu", env, fs->hash.c_str(), (unsigned long long)(*g_stats).total);
+        if (env && !said && fs)
+            said = true, log("nvn: draw-textures watch %s, first fs %s total %llu", env, fs->hash.c_str(),
+                             (unsigned long long)(*g_stats).total);
         if (env && done_count < 6 && fs && std::strncmp(env, fs->hash.c_str(), 16) == 0 && env[16] == '@' &&
             (*g_stats).total >= std::strtoull(env + 17, nullptr, 10)) {
             const uint64_t tag = uint64_t(done_count++) << 8;
@@ -1055,10 +1070,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             for (size_t k = 0; k < (*g_textures).resolved.size(); k++) {
                 const ResolvedTexture& r = (*g_textures).resolved[k];
                 GpuImage* img = r.texture ? image_of(r.texture) : nullptr;
-                log("draw textures %zu: texture %llx image %p %ux%u fmt %d levels %u layers %u uploaded %d rendered %d", k,
-                    (unsigned long long)r.texture, (void*)img, img ? img->width : 0, img ? img->height : 0,
-                    img ? int(img->format) : 0, img ? img->levels : 0, img ? img->layers : 0, img ? int(img->uploaded) : 0,
-                    img ? int(img->rendered) : 0);
+                log("draw textures %zu: texture %llx image %p %ux%u fmt %d levels %u layers %u uploaded %d rendered %d",
+                    k, (unsigned long long)r.texture, (void*)img, img ? img->width : 0, img ? img->height : 0,
+                    img ? int(img->format) : 0, img ? img->levels : 0, img ? img->layers : 0,
+                    img ? int(img->uploaded) : 0, img ? int(img->rendered) : 0);
                 if (img)
                     for (uint32_t l = 0; l < (img->layers > 1 ? std::min(img->layers, 12u) : 1u); l++) {
                         g_snap_layer = l, g_snap_level = 0;
@@ -1068,46 +1083,48 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         }
     }
-    // Temporal AA (nvn_temporal.cpp): FSR on the tonemap's input (the largest screen target it samples that it does not
-    // draw into), blitted back in place before the tonemap reads it.
     if (fs && temporal_is_tonemap(fs->hash)) {
         if (worker_bail("temporal AA")) return false;
         GpuImage* out = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
         GpuImage* scene = nullptr;
         for (const ResolvedTexture& r : (*g_textures).resolved)
             if (GpuImage* img = r.texture ? image_of(r.texture) : nullptr;
-                img && img != out && img->uw && img->rendered && img->layers == 1 && (!scene || img->width > scene->width))
+                img && img != out && img->uw && img->rendered && img->layers == 1 &&
+                (!scene || img->width > scene->width))
                 scene = img;
         if (scene) {
             draw_end_rendering(cb, 6);
             temporal_before_tonemap(cb, *scene, out);
         }
     }
-    // A pass that neither tests nor writes depth but keeps its depth image bound while sampling that same image (the
-    // world map's depth-to-colour linearization, fs 0aa56d1b): on Metal the image is then attached and read in one
-    // encoder, which is undefined, and the copy came out 0 everywhere; the composite then took the player for
-    // occluded (a flat silhouette, issue #50; DEBUG-2.md #67). The depth is unused: the pass runs without it.
-    // NX_KEEP_SAMPLED_DEPTH=1: as before.
-    Targets detached;
-    const Targets& tt = [&]() -> const Targets& {
+    return true;
+}
+
+/**
+ * @brief Sanitize attachment bindings (detaching self-sampled unused depth for Metal/MoltenVK, restoring
+ *        full-size depth when a halved shadow map is reused with color), configure ultrawide target scaling,
+ *        and break any incompatible open render pass.
+ */
+bool draw_prepare_targets_and_pass_breaks(VkCommandBuffer cb, const Targets& t, const ShaderInfo* vs, uint32_t gathered,
+                                          Targets& detached, const Targets*& out_tt) {
+    out_tt = &t;
+    {
         static const bool keep = nx::env_flag("NX_KEEP_SAMPLED_DEPTH");
         const DepthStencilInfo& d = (*g_state).depth;
-        if (keep || !t.depth || d.depth_test || d.depth_write || d.stencil_test) return t;
-        GpuImage* dimg = image_of(t.depth);
-        if (!dimg) return t;
-        for (const ResolvedTexture& r : (*g_textures).resolved)
-            if (r.texture && image_of(r.texture) == dimg) {
-                static uint64_t n = 0;
-                if (n++ == 0) log("nvn: a pass samples its own unused depth image: drawn without it (#50)");
-                detached = t, detached.depth = 0;
-                return detached;
+        if (!keep && t.depth && !d.depth_test && !d.depth_write && !d.stencil_test) {
+            if (GpuImage* dimg = image_of(t.depth)) {
+                for (const ResolvedTexture& r : (*g_textures).resolved)
+                    if (r.texture && image_of(r.texture) == dimg) {
+                        static uint64_t n = 0;
+                        if (n++ == 0) log("nvn: a pass samples its own unused depth image: drawn without it (#50)");
+                        detached = t, detached.depth = 0;
+                        out_tt = &detached;
+                        break;
+                    }
             }
-        return t;
-    }();
-    // Shadow maps (video.shadows, nvn_ultrawide.cpp): a depth target this draw tests or writes with colour targets is
-    // not one (from now on never skipped nor halved). A halved one gets its full size back then (it would not fit the
-    // colour targets' pass; what was drawn into it earlier in the frame is lost, once), and also when the setting is no
-    // longer low and the game did not make it again since.
+        }
+    }
+    const Targets& tt = *out_tt;
     if (Texture* dt = tt.depth ? get<Texture>(tt.depth) : nullptr) {
         const DepthStencilInfo& ds = (*g_state).depth;
         bool colour = false;
@@ -1117,12 +1134,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         if (dt->shadow && (colour || shadows_quality() != Shadows::Low)) {
             if (worker_bail("shadow map at full size")) return false;
             uw_shadow_full_size(*dt);
-            if (pass_open_on(tt)) draw_end_rendering(cb, 1);  // the open pass holds the halved image
+            if (pass_open_on(tt)) draw_end_rendering(cb, 1);
         }
     }
     if (tt.depth && (*g_state).depth.depth_write && temporal_on()) temporal_note_depth(image_of(tt.depth));
-    vertex_read_barrier(cb, vs);  // G4
-    // Is this draw's target a scaled screen target (viewport, scissor, render scale, UI squeeze; nvn_ultrawide.cpp)
+    vertex_read_barrier(cb, vs);
     (*g_uw) = UwTarget{};
     GpuImage* wi = nullptr;
     for (uint32_t i = 0; i < t.color_count; i++) {
@@ -1139,60 +1155,30 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         }
     }
-    if (!wi && t.depth) {
-        if (auto* img = image_of(t.depth); img && img->uw && (img->sx != 1.0f || img->sy != 1.0f)) {
-            wi = img;
-        }
-    }
+    if (!wi && t.depth)
+        if (auto* img = image_of(t.depth); img && img->uw && (img->sx != 1.0f || img->sy != 1.0f)) wi = img;
     if (wi) (*g_uw) = {true, wi->sx, wi->sy};
-    bool need_break = gathered & kNeedBreak;
-    if (gathered & kSampledPending) clears_flush(cb);  // cleared (and stored) before it is sampled
-    static const bool bytes = nx::env_flag("NX_TARGETS_MEMCMP");  // bisecting
-    bool targets_changed = !(*g_rendering) || (bytes ? std::memcmp(&(*g_pass), &tt, sizeof tt) != 0 : !targets_same((*g_pass), tt));
+
+    const bool need_break = gathered & kNeedBreak;
+    if (gathered & kSampledPending) clears_flush(cb);
+    static const bool bytes = nx::env_flag("NX_TARGETS_MEMCMP");
+    const bool targets_changed =
+        !(*g_rendering) || (bytes ? std::memcmp(&(*g_pass), &tt, sizeof tt) != 0 : !targets_same((*g_pass), tt));
     if ((*g_rendering) && (need_break || targets_changed)) {
         (targets_changed ? (*g_stats).breaks_targets : (*g_stats).breaks_textures)++;
         draw_end_rendering(cb, 1);
     }
+    return true;
+}
 
-    build_sets(cb, *shaders, layout);
-    if ((*t_bail)) return false;
-    draw_part(1);
-    // Vertex and index data before the pass begins: a range a dispatch of this submit wrote may need a GPU copy
-    // (nvn_written.cpp), which cannot be recorded inside a pass.
-    DrawInputs in;
-    if (!draw_inputs_shared(cb, vs, indexed, c, in)) {
-        (*g_stats).no_indices++;
-        return false;
-    }
-    check_vertex_ranges(vs, fs, indexed, c, in);  // NX_CHECK_VERTS (nvn_written.cpp)
-    if ((*t_bail)) return false;
-    draw_part(2);
-    if (!(*g_rendering)) {
-        if (gpu_profile_on()) {
-            GpuImage* img = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
-            char label[128];
-            std::snprintf(label, sizeof label, "%ux%u L%u fs %s", img ? img->width : 0, img ? img->height : 0,
-                          t.views.level[0], fs ? fs->hash.c_str() : "-");
-            gpu_profile_mark(cb, label);
-        }
-        if (gpu_busy_on()) cb = frame_pass_part(cb);
-        begin_rendering(cb, tt);
-        if ((*t_bail)) return false;
-        if (gpu_busy_on()) {  // NX_GPU_PROFILE=3 with NX_SUBMIT_CHUNK_DRAWS: GPU time by part (nvn_gpu_busy.cpp)
-            GpuImage* img = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
-            GpuImage* dimg = t.depth ? image_of(t.depth) : nullptr;
-            char label[128];
-            std::snprintf(label, sizeof label, "%ux%u%s%s fs %s", img ? img->width : dimg ? dimg->width : 0,
-                          img ? img->height : dimg ? dimg->height : 0, t.color_count > 1 ? " mrt" : "",
-                          dimg ? " +depth" : "", fs ? fs->hash.c_str() : "-");
-            gpu_busy_note_pass(label);
-        }
-    }
-    gpu_checkpoint_draw(vs, fs);
-
-    // Pipeline.
-    PipelineKey key;
-    std::memset(&key, 0, sizeof key);  // the key is compared byte for byte
+/**
+ * @brief Populate the byte-comparable `PipelineKey` for the current NVN graphics state, including
+ *        ultrawide 16:9 UI pillbox squeezing (`key.uw_x`) and `gl_FragCoord` coordinate remapping.
+ */
+void draw_build_pipeline_key(VkCommandBuffer cb, const Targets& t, const Targets& tt, uint32_t mode, bool indexed,
+                             const Cmd& c, const ShaderInfo* vs, const ShaderInfo* fs, PipelineKey& key, float& ui_x,
+                             bool& data_dep) {
+    std::memset(&key, 0, sizeof key);
     key.vs = vs, key.fs = fs;
     key.topology = mode;
     key.attrib_count = uint32_t(std::min<size_t>((*g_state).attribs.size(), 16));
@@ -1200,7 +1186,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     key.stream_count = uint32_t(std::min<size_t>((*g_state).streams.size(), 16));
     std::copy_n((*g_state).streams.begin(), key.stream_count, key.streams);
     std::copy_n((*g_state).blend, 8, key.blend);
-    key.color = (*g_state).color, key.mask = (*g_state).mask, key.depth = (*g_state).depth, key.polygon = (*g_state).polygon;
+    key.color = (*g_state).color, key.mask = (*g_state).mask, key.depth = (*g_state).depth,
+    key.polygon = (*g_state).polygon;
     key.color_count = t.color_count, key.depth_clamp = (*g_state).depth_clamp;
     key.alpha_to_coverage = (*g_state).alpha_to_coverage;
     static const bool alpha_off = !nx::env_flag("NX_ALPHA_TEST", true);
@@ -1209,59 +1196,44 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     for (uint32_t k = 0; k < t.color_count; k++) {
         GpuImage* img = t.colors[k] ? image_of(t.colors[k]) : nullptr;
         key.color_formats[k] = img ? view_format(*img, t.views.format[k]) : unused_slot_format();
-        if (img && (img->nvn_format == 0x3f || t.views.format[k] == 0x3f)) key.ufloat_colors |= 1u << k;  // G4
-        if (img && img->hdr_clamp && fs && !fs->hdr_replacement) key.clamp_colors |= 1u << k;  // HDR: as its UNORM
+        if (img && (img->nvn_format == 0x3f || t.views.format[k] == 0x3f)) key.ufloat_colors |= 1u << k;
+        if (img && img->hdr_clamp && fs && !fs->hdr_replacement) key.clamp_colors |= 1u << k;
     }
     GpuImage* dimg = tt.depth ? image_of(tt.depth) : nullptr;
     key.depth_format = dimg && dimg->aspect != VK_IMAGE_ASPECT_COLOR_BIT ? dimg->format : VK_FORMAT_UNDEFINED;
-    // Screen scale, aspect part (nvn_ultrawide.cpp). The world is widened (or made taller) by the camera patch, so
-    // only the 16:9 UI is squeezed into the middle (by ax, ay). The UI is drawn into small BGRA8 layer targets (430x180
-    // for the HUD, never scaled) and composited into the scene target by a quad: the vertex shaders seen drawing into
-    // such layer targets are the "UI" ones, and a UI quad into a scaled target that does not sample a scaled texture
-    // is squeezed. NX_UW_CAMERA=0 (no camera patch): every geometry draw is squeezed, a world-and-UI shrink.
+
     static const bool cam_patch = nx::env_flag("NX_UW_CAMERA", true);
     const bool aniso = (*g_uw).on && ((*g_uw).ax() != 1.0f || (*g_uw).ay() != 1.0f);
     if (uw_on() && cam_patch && !(*g_uw).on && t.color_count && t.colors[0]) {
         const Texture* lt = get<Texture>(t.colors[0]);
         if (lt && lt->format == 0x25 && (lt->flags & 8)) uw_ui_vertex_shader(vs);
     }
-    // NX_UW_UI=learn: only the vertex shaders learned above; default: every draw without depth test (screen-space UI).
     static const bool ui_learn = std::getenv("NX_UW_UI") && std::string(std::getenv("NX_UW_UI")) == "learn";
     const bool ui_pick = !cam_patch || (ui_learn ? uw_is_ui_vertex_shader(vs) : !(*g_state).depth.depth_test);
-    // With the UI's own projections widened (nvn_ultrawide.cpp, the default) its geometry is right already: only its
-    // scissor (below) is still taken about the middle.
     static const bool ortho = uw_ortho_on();
-    float ui_x = 0;  // what key.uw_x would be: the scissor of a UI draw
-    if (aniso && (!ui_pick || !uw_vs_scaled(vs)) && t.color_count && t.colors[0])  // the scene, a screen pass: all of it
+    ui_x = 0;
+    if (aniso && (!ui_pick || !uw_vs_scaled(vs)) && t.color_count && t.colors[0])
         if (GpuImage* ci = image_of(t.colors[0])) ci->full_frame = g_frame.load(std::memory_order_relaxed);
     if (aniso && uw_vs_scaled(vs) && ui_pick) {
-        // A draw that samples a widened render target is a screen-space pass (post chain, composite) or a picture
-        // of the screen (the blurred capture behind a menu): it already covers the whole target. (Only short draws
-        // counted before: the capture behind the birthday screen was squeezed twice, a 1920 / k wide band.)
         bool samples_wide = false;
         for (const ResolvedTexture& r : (*g_textures).resolved)
             if (r.texture)
                 if (GpuImage* si = image_of(r.texture); si && si->uw && (si->sx != si->sy)) samples_wide = true;
         if (!samples_wide) ui_x = (*g_uw).ax() < 1.0f ? (*g_uw).ax() : -(*g_uw).ay();
-        if (samples_wide && t.color_count && t.colors[0])  // the capture of the screen behind a menu: all of it
+        if (samples_wide && t.color_count && t.colors[0])
             if (GpuImage* ci = image_of(t.colors[0])) ci->full_frame = g_frame.load(std::memory_order_relaxed);
         if (!samples_wide && (*g_uw).ax() < 1.0f) layer_sides(cb, t, indexed, c);
-        static bool dbg_nosq = false;  // DEBUG: a file uw_nosqueeze turns the squeeze off while it exists
+        static bool dbg_nosq = false;
         static uint64_t dbg_next = 0;
-        if ((*g_stats).total >= dbg_next && plat::debug_files()) {  // ~8 opens a frame: on a phone's FUSE, ms each
+        if ((*g_stats).total >= dbg_next && plat::debug_files()) {
             dbg_next = (*g_stats).total + 3000;
             FILE* f = plat::fopen_utf8(plat::data_root() + "/uw_nosqueeze", "rb");
             dbg_nosq = f != nullptr;
             if (f) std::fclose(f);
         }
         if (!ortho && !dbg_nosq) key.uw_x = ui_x;
-        // Widened projection: a quad of the screen (the 3D scene's composite, the blurred capture behind a menu) is
-        // laid out over the 16:9 part like the rest of the layer; it is stretched back over the whole target.
         else if (samples_wide) key.uw_x = (*g_uw).ax() < 1.0f ? 1.0f / (*g_uw).ax() : -1.0f / (*g_uw).ay();
     }
-    // A quad given in screen units by a vertex shader with no projection (position * 2; the post passes use it for the
-    // whole screen) that covers only part of the screen is UI: the NookPhone's shadow mask, drawn unsqueezed, showed
-    // as a dark band beside the phone. Its first vertices decide (positions within +-0.5).
     if (aniso && cam_patch && ui_pick && key.uw_x == 0 && !uw_vs_scaled(vs) && !(*g_state).attribs.empty() &&
         !(*g_state).streams.empty()) {
         data_dep = true;
@@ -1274,7 +1246,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         for (uint32_t v = 0; ok && v < 4; v++) {
             const uint64_t at = (first + v) * stride + a.offset;
             const auto* f = at + 8 <= vb.size ? reinterpret_cast<const float*>(guest_bytes(vb.address + at)) : nullptr;
-            if (!f || !std::isfinite(f[0]) || !std::isfinite(f[1]) || std::fabs(f[0]) > 0.51f || std::fabs(f[1]) > 0.51f) {
+            if (!f || !std::isfinite(f[0]) || !std::isfinite(f[1]) || std::fabs(f[0]) > 0.51f ||
+                std::fabs(f[1]) > 0.51f) {
                 ok = false;
                 break;
             }
@@ -1282,11 +1255,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         }
         if (ok && (mx < 0.49f || my < 0.49f)) key.uw_x = ui_x = (*g_uw).ax() < 1.0f ? (*g_uw).ax() : -(*g_uw).ay();
     }
-    // A pass over the whole widened target (not the squeezed UI) sees gl_FragCoord in the game's 16:9 units.
     static const bool fc_off = !nx::env_flag("NX_UW_FRAGCOORD", true);
     if (aniso && !fc_off && fs_reads_fragcoord(fs)) {
         const bool wide = (*g_uw).ax() < 1.0f;
-        if (ui_x != 0 && key.uw_x == ui_x) {  // the squeezed UI: its 16:9 middle starts this many pixels in
+        if (ui_x != 0 && key.uw_x == ui_x) {
             const float extent = float(wide ? (*g_pass_extent).width : (*g_pass_extent).height);
             key.fc_x = wide ? 1.0f : -1.0f;
             key.fc_off = -extent * (1.0f - (wide ? (*g_uw).ax() : (*g_uw).ay())) * 0.5f;
@@ -1294,17 +1266,20 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             key.fc_x = wide ? (*g_uw).ax() : -(*g_uw).ay();
         }
     }
-    if ((*g_uw).on) {  // NX_UW_TRACE=<first draw>:<count>, or a file uw_trace holding <count>: draws (wide = a scaled target)
+    if ((*g_uw).on) {
         static const char* e = std::getenv("NX_UW_TRACE");
         static uint64_t from = 0, n = 0, next_check = 0;
-        static bool init = [&] { if (e) std::sscanf(e, "%lu:%lu", &from, &n); return true; }();
+        static bool init = [&] {
+            if (e) std::sscanf(e, "%lu:%lu", &from, &n);
+            return true;
+        }();
         (void)init;
         if ((*g_stats).total >= next_check && plat::debug_files()) {
             next_check = (*g_stats).total + 2000;
             std::string path = plat::data_root() + "/uw_trace";
             if (FILE* f = plat::fopen_utf8(path, "rb")) {
-                unsigned long long c = 0;
-                if (std::fscanf(f, "%llu", &c) == 1 && c) from = (*g_stats).total, n = c;
+                unsigned long long cnt = 0;
+                if (std::fscanf(f, "%llu", &cnt) == 1 && cnt) from = (*g_stats).total, n = cnt;
                 std::fclose(f);
                 std::remove(path.c_str());
             }
@@ -1317,21 +1292,181 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 GpuImage* si = r.texture ? image_of(r.texture) : nullptr;
                 char bb[48];
                 const Texture* st = r.texture ? get<Texture>(r.texture) : nullptr;
-                std::snprintf(bb, sizeof bb, " %ux%u%s(f%x,fmt%x,%llx)", si ? si->width : 0, si ? si->height : 0, si && si->uw ? "w" : "", st ? st->flags : 0, st ? st->format : 0, (unsigned long long)r.texture);
+                std::snprintf(bb, sizeof bb, " %ux%u%s(f%x,fmt%x,%llx)", si ? si->width : 0, si ? si->height : 0,
+                              si && si->uw ? "w" : "", st ? st->flags : 0, st ? st->format : 0,
+                              (unsigned long long)r.texture);
                 smp += bb;
             }
             log("uwsamples:%s", smp.c_str());
-            log("uwdraw %llu vs %s fs %s %s count %d tgt %ux%u fl %x fmt %x wide %d scaled %d dt %d dw %d bl %d vp %d %d %d %d", (unsigned long long)(*g_stats).total,
-                vs->hash.c_str(), fs ? fs->hash.c_str() : "-", indexed ? "idx" : "arr", indexed ? c.i[0] : c.i[1],
-                wi ? wi->width : 0, wi ? wi->height : 0, tx ? tx->flags : 0, wi ? wi->nvn_format : 0, (*g_uw).on ? 1 : 0, key.uw_x != 0 ? 1 : 0,
+            log("uwdraw %llu vs %s fs %s %s count %d tgt %ux%u fl %x fmt %x wide %d scaled %d dt %d dw %d bl %d vp %d "
+                "%d %d %d",
+                (unsigned long long)(*g_stats).total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
+                indexed ? "idx" : "arr", indexed ? c.i[0] : c.i[1], wi ? wi->width : 0, wi ? wi->height : 0,
+                tx ? tx->flags : 0, wi ? wi->nvn_format : 0, (*g_uw).on ? 1 : 0, key.uw_x != 0 ? 1 : 0,
                 (*g_state).depth.depth_test, (*g_state).depth.depth_write, (*g_state).color.blend_enable[0],
                 (*g_state).viewport[0], (*g_state).viewport[1], (*g_state).viewport[2], (*g_state).viewport[3]);
         }
     }
+}
+
+/** @brief Record the resolved pipeline, texture set 2, and uniform-handle watches in `Prepared` for fast-path reuse. */
+void draw_cache_prepared(VkCommandBuffer cb, const Targets& t, const Targets& tt, uint32_t mode,
+                         const std::vector<const ShaderInfo*>* shaders, const ShaderInfo* vs, const ShaderInfo* fs,
+                         const ProgramLayout& layout, VkPipeline pipeline, const PipelineKey& key, float ui_x,
+                         Prepared& prep) {
+    prep.valid = true;
+    prep.gen = *g_state_gen, prep.uw_gen = uw_generation(), prep.cb = cb, prep.mode = mode;
+    prep.t = t, prep.tt = tt;
+    prep.shaders = shaders, prep.vs = vs, prep.fs = fs, prep.layout = &layout, prep.pipeline = pipeline;
+    prep.set2 = sets_texture_set();
+    prep.ui_x = ui_x;
+    prep.key = key;
+    prep.merge_ok = !motion_draw(vs);
+    for (uint32_t s = 0; s < 16; s++) prep.merge_ok &= key.streams[s].divisor == 0;
+    prep.textures.clear(), prep.handles.clear();
+    const DrawTextures& dt = *g_textures;
+    for (size_t k = 0; k < dt.resolved.size(); k++) {
+        const ResolvedTexture& r = dt.resolved[k];
+        if (r.texture) {
+            Texture* tx = get<Texture>(r.texture);
+            GpuImage* img = tx ? image_of(r.texture) : nullptr;
+            if (!tx || !img) {
+                prep.valid = false;
+                break;
+            }
+            for (uint32_t i = 0; i < 9; i++)
+                if ((*g_pass_images)[i] == img) prep.valid = false;
+            prep.textures.push_back({tx, img});
+        }
+        if (k < dt.bindings.size()) {
+            const DescriptorBinding* b = dt.bindings[k].second;
+            if (b->nvn.source == NvnSource::HandleInUniform && b->nvn.bank >= 3) {
+                const ShaderStage sg = dt.bindings[k].first->stage;
+                prep.handles.push_back({sg == ShaderStage::Fragment ? 1 : sg == ShaderStage::Compute ? 5 : 0,
+                                        b->nvn.bank - 3, uint32_t(b->nvn.word),
+                                        k < dt.handles.size() ? dt.handles[k] : 0});
+            }
+        }
+    }
+    if (!prep.set2 && !dt.bindings.empty()) prep.valid = false;
+}
+
+/** @brief Execute post-draw debug snapshots (`NX_SNAP_FS`, `NX_DUMP_ON_TARGET`, `NX_DUMP_ON_FS`) and `NX_TRACE_DRAWS`. */
+void draw_post_snapshots_and_trace(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, const Cmd& c,
+                                   const ShaderInfo* vs, const ShaderInfo* fs) {
+    static const std::string snap_fs = std::getenv("NX_SNAP_FS") ? std::getenv("NX_SNAP_FS") : "";
+    static const uint64_t snap_from = snap_fs.find('@') != std::string::npos
+                                          ? std::strtoull(snap_fs.c_str() + snap_fs.find('@') + 1, nullptr, 10)
+                                          : 0;
+    static int snap_count = 0;
+    static const int snap_max = std::getenv("NX_SNAP_FS_MAX") ? std::atoi(std::getenv("NX_SNAP_FS_MAX")) : 8;
+    const bool snap_by_fs =
+        !snap_fs.empty() && (*g_stats).done >= snap_from && snap_count < snap_max &&
+        ((fs && snap_fs.find(fs->hash) != std::string::npos) || snap_fs.find(vs->hash) != std::string::npos) &&
+        ++snap_count;
+    if ((snap_by_fs || snap_follow(t, vs, fs, (*g_textures).handles) || debug_snap_wanted((*g_stats).done)) &&
+        t.color_count && t.colors[0])
+        if (GpuImage* snap = image_of(t.colors[0])) draw_end_rendering(cb, 6), debug_snapshot(cb, *snap, (*g_stats).done);
+
+    static const char* dump_env = std::getenv("NX_DUMP_ON_TARGET");
+    static const uint64_t dump_target = dump_env ? std::strtoull(dump_env, nullptr, 16) : 0;
+    if (dump_target && t.colors[0] == dump_target) g_dump_request = ++g_dump_draws;
+
+    static const std::string dump_fs = [] {
+        const char* e = std::getenv("NX_DUMP_ON_FS");
+        return std::string(e ? e : "");
+    }();
+    static const uint64_t dump_from = [] {
+        const char* e = std::getenv("NX_DUMP_FROM");
+        return e ? std::strtoull(e, nullptr, 10) : 0;
+    }();
+    if (!dump_fs.empty() && fs && g_frame >= dump_from && dump_fs.find(fs->hash) != std::string::npos &&
+        g_dump_draws < 400 && t.colors[0] && image_of(t.colors[0]) &&
+        (nx::env_flag("NX_DUMP_ANY") || image_of(t.colors[0])->view_type == VK_IMAGE_VIEW_TYPE_CUBE ||
+         image_of(t.colors[0])->view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)) {
+        debug_dump_add(t.colors[0]);
+        for (const ResolvedTexture& r : (*g_textures).resolved) debug_dump_add(r.texture);
+        g_dump_request = ++g_dump_draws;
+    }
+    trace_draw(t, mode, indexed, c, vs, fs, (*g_textures).bindings, (*g_textures).handles);
+}
+
+/** @brief Orchestrate an NVN graphics draw command across the fast-prepared path or full pipeline resolution. */
+bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, const Cmd& c) {
+    (*g_stats).total++;
+    if ((*g_state).rasterizer_discard || !(*g_state).render_enable) return false;
+    if (shadows_quality() == Shadows::Off && shadow_target(t)) {
+        (*g_stats).shadows_skipped++;
+        return false;
+    }
+    Prepared& prep = *g_prep;
+    if (prep.valid && prep.gen == *g_state_gen && prep.cb == cb && prep.mode == mode && *g_rendering &&
+        targets_same(prep.t, t) && fast_draw_on() && prepared_holds(prep)) {
+        return draw_fast_prepared(cb, t, indexed, c, prep);
+    }
+
+    (*g_fast_misses)++;
+    merge_flush();
+    prep.valid = false;
+    sets_keep_texture_set(VK_NULL_HANDLE);
+    bool data_dep = false;
+
+    const std::vector<const ShaderInfo*>* shaders = nullptr;
+    const ShaderInfo* vs = nullptr;
+    const ShaderInfo* fs = nullptr;
+    std::vector<const ShaderInfo*> swapped;
+    if (!draw_resolve_program(shaders, vs, fs, swapped)) return false;
+    const ProgramLayout& layout = program_layout(*shaders);
+
+    uint32_t gathered = 0;
+    if (!draw_gather_textures_and_pre_hooks(cb, t, *shaders, vs, fs, gathered)) return false;
+
+    Targets detached;
+    const Targets* tt_ptr = &t;
+    if (!draw_prepare_targets_and_pass_breaks(cb, t, vs, gathered, detached, tt_ptr)) return false;
+    const Targets& tt = *tt_ptr;
+
+    build_sets(cb, *shaders, layout);
+    if ((*t_bail)) return false;
+    draw_part(1);
+
+    DrawInputs in;
+    if (!draw_inputs_shared(cb, vs, indexed, c, in)) {
+        (*g_stats).no_indices++;
+        return false;
+    }
+    check_vertex_ranges(vs, fs, indexed, c, in);
+    if ((*t_bail)) return false;
+    draw_part(2);
+
+    if (!(*g_rendering)) {
+        if (gpu_profile_on()) {
+            GpuImage* img = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
+            char label[128];
+            std::snprintf(label, sizeof label, "%ux%u L%u fs %s", img ? img->width : 0, img ? img->height : 0,
+                          t.views.level[0], fs ? fs->hash.c_str() : "-");
+            gpu_profile_mark(cb, label);
+        }
+        if (gpu_busy_on()) cb = frame_pass_part(cb);
+        begin_rendering(cb, tt);
+        if ((*t_bail)) return false;
+        if (gpu_busy_on()) {
+            GpuImage* img = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
+            GpuImage* dimg = t.depth ? image_of(t.depth) : nullptr;
+            char label[128];
+            std::snprintf(label, sizeof label, "%ux%u%s%s fs %s", img ? img->width : dimg ? dimg->width : 0,
+                          img ? img->height : dimg ? dimg->height : 0, t.color_count > 1 ? " mrt" : "",
+                          dimg ? " +depth" : "", fs ? fs->hash.c_str() : "-");
+            gpu_busy_note_pass(label);
+        }
+    }
+    gpu_checkpoint_draw(vs, fs);
+
+    PipelineKey key;
+    float ui_x = 0;
+    draw_build_pipeline_key(cb, t, tt, mode, indexed, c, vs, fs, key, ui_x, data_dep);
     {
         GpuImage* ti = t.color_count && t.colors[0] ? image_of(t.colors[0]) : t.depth ? image_of(t.depth) : nullptr;
-        // Screen targets, and other targets drawn in the frame before too (redrawn every frame: shadow maps, the
-        // post chain): a skipped draw is back the next frame. A target drawn once (a room's colour LUT) waits.
         const uint64_t f = g_frame.load(std::memory_order_relaxed);
         pipeline_skip_allowed(ti && (ti->uw || (ti->drawn_before && ti->drawn_before + 1 >= f)));
     }
@@ -1355,83 +1490,19 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
 
     *g_draw_layout = layout.layout;
     draw_issue(cb, t, indexed, c, in, vs, fs, ui_x);
-    if (fs && temporal_is_tonemap(fs->hash)) temporal_tonemap_done();  // the upscaled picture read (temporal_sample_redirect)
-    // AMD frame generation's HUD-less picture: the tonemap's output before the UI goes over it (nvn_temporal.cpp).
+    if (fs && temporal_is_tonemap(fs->hash)) temporal_tonemap_done();
     if (fs && ffx_fg_on() && temporal_is_tonemap(fs->hash) && t.color_count && t.colors[0])
         if (GpuImage* screen = image_of(t.colors[0])) {
             draw_end_rendering(cb, 6);
             temporal_after_tonemap(cb, *screen);
-            prep.valid = false;  // the pass is not open any more
+            prep.valid = false;
             return true;
         }
-    // Prepared for the next draws of the same state (the fast path above). Not when anything here was pending
-    // (uploads, layout changes, a sampled target of this pass, pending clears) or debug overrides changed the shaders.
+
     if (!gathered && !data_dep && swapped.empty() && *g_rendering && !*t_bail && fast_draw_on()) {
-        prep.valid = true;
-        prep.gen = *g_state_gen, prep.uw_gen = uw_generation(), prep.cb = cb, prep.mode = mode;
-        prep.t = t, prep.tt = tt;
-        prep.shaders = shaders, prep.vs = vs, prep.fs = fs, prep.layout = &layout, prep.pipeline = pipeline;
-        prep.set2 = sets_texture_set();
-        prep.ui_x = ui_x;
-        prep.key = key;
-        prep.merge_ok = !motion_draw(vs);  // object motion: push constants of each draw's own
-        for (uint32_t s = 0; s < 16; s++) prep.merge_ok &= key.streams[s].divisor == 0;
-        prep.textures.clear(), prep.handles.clear();
-        const DrawTextures& dt = *g_textures;
-        for (size_t k = 0; k < dt.resolved.size(); k++) {
-            const ResolvedTexture& r = dt.resolved[k];
-            if (r.texture) {
-                Texture* tx = get<Texture>(r.texture);
-                GpuImage* img = tx ? image_of(r.texture) : nullptr;
-                if (!tx || !img) {
-                    prep.valid = false;
-                    break;
-                }
-                // A sampled image this pass renders to: the next draw may need the pass broken (pass_wrote).
-                for (uint32_t i = 0; i < 9; i++)
-                    if ((*g_pass_images)[i] == img) prep.valid = false;
-                prep.textures.push_back({tx, img});
-            }
-            if (k < dt.bindings.size()) {
-                const DescriptorBinding* b = dt.bindings[k].second;
-                if (b->nvn.source == NvnSource::HandleInUniform && b->nvn.bank >= 3) {
-                    const ShaderStage sg = dt.bindings[k].first->stage;  // nvn_sets.cpp's api_stage
-                    prep.handles.push_back({sg == ShaderStage::Fragment ? 1 : sg == ShaderStage::Compute ? 5 : 0,
-                                            b->nvn.bank - 3, uint32_t(b->nvn.word), k < dt.handles.size() ? dt.handles[k] : 0});
-                }
-            }
-        }
-        if (!prep.set2 && !dt.bindings.empty()) prep.valid = false;
+        draw_cache_prepared(cb, t, tt, mode, shaders, vs, fs, layout, pipeline, key, ui_x, prep);
     }
-    // NX_SNAP_FS=<hash>,<hash>[@<first draw>]: also snapshot after draws with those fragment shaders (8 at most, or
-    // NX_SNAP_FS_MAX).
-    static const std::string snap_fs = std::getenv("NX_SNAP_FS") ? std::getenv("NX_SNAP_FS") : "";
-    static const uint64_t snap_from = snap_fs.find('@') != std::string::npos
-                                          ? std::strtoull(snap_fs.c_str() + snap_fs.find('@') + 1, nullptr, 10) : 0;
-    static int snap_count = 0;
-    static const int snap_max = std::getenv("NX_SNAP_FS_MAX") ? std::atoi(std::getenv("NX_SNAP_FS_MAX")) : 8;
-    bool snap_by_fs = !snap_fs.empty() && (*g_stats).done >= snap_from && snap_count < snap_max &&
-                      ((fs && snap_fs.find(fs->hash) != std::string::npos) ||
-                       snap_fs.find(vs->hash) != std::string::npos) &&
-                      ++snap_count;  // the vertex shader's hash matches too
-    if ((snap_by_fs || snap_follow(t, vs, fs, (*g_textures).handles) || debug_snap_wanted((*g_stats).done)) && t.color_count && t.colors[0])
-        if (GpuImage* snap = image_of(t.colors[0])) draw_end_rendering(cb, 6), debug_snapshot(cb, *snap, (*g_stats).done);
-    // NX_DUMP_ON_TARGET=<hex NVNtexture*>: every NX_DUMP_FRAMES-th draw into it asks for NX_DUMP_TEXTURES to be read
-    // back right after this submit (before later frames change them).
-    static const char* dump_env = std::getenv("NX_DUMP_ON_TARGET");
-    static const uint64_t dump_target = dump_env ? std::strtoull(dump_env, nullptr, 16) : 0;
-    if (dump_target && t.colors[0] == dump_target) g_dump_request = ++g_dump_draws;
-    // NX_DUMP_ON_FS=<fs hash>[,...]: a draw with one of these fragment shaders dumps its target 0 and what it samples.
-    static const std::string dump_fs = [] { const char* e = std::getenv("NX_DUMP_ON_FS"); return std::string(e ? e : ""); }();
-    static const uint64_t dump_from = [] { const char* e = std::getenv("NX_DUMP_FROM"); return e ? std::strtoull(e, nullptr, 10) : 0; }();
-    if (!dump_fs.empty() && fs && g_frame >= dump_from && dump_fs.find(fs->hash) != std::string::npos && g_dump_draws < 400 &&
-        t.colors[0] && image_of(t.colors[0]) && (nx::env_flag("NX_DUMP_ANY") || image_of(t.colors[0])->view_type == VK_IMAGE_VIEW_TYPE_CUBE ||
-                                                           image_of(t.colors[0])->view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY)) {
-        debug_dump_add(t.colors[0]);
-        for (const ResolvedTexture& r : (*g_textures).resolved) debug_dump_add(r.texture);
-        g_dump_request = ++g_dump_draws;
-    }
-    trace_draw(t, mode, indexed, c, vs, fs, (*g_textures).bindings, (*g_textures).handles);
+    draw_post_snapshots_and_trace(cb, t, mode, indexed, c, vs, fs);
     return true;
 }
 

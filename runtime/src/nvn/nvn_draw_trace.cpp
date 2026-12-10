@@ -1,6 +1,9 @@
-// Draw traces (docs/nvn/DEBUG.md): NX_TRACE_DRAWS=<first draw> logs draws with their shaders, targets, textures and
-// state; NX_TRACE_TARGET, NX_TRACE_FS_HASH, NX_TRACE_COUNT select them; NX_TRACE_VS_BLOCKS and NX_TRACE_GLYPHS add
-// uniform blocks and glyph records. Moved out of nvn_draw.cpp, which calls trace_draw() after every draw.
+/**
+ * @file nvn_draw_trace.cpp
+ * @brief Per-draw diagnostic tracing and fragment-shader bisecting hooks (`NX_TRACE_DRAWS`, `NX_SWAP_FS`, `NX_SKIP_FS`).
+ *
+ * Logs shaders, bound targets, sampled texture handles, and state summaries or selectively skips/replaces fragment shaders to isolate rendering bugs.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <chrono>

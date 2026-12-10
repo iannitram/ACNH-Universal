@@ -1,5 +1,9 @@
-// NookKit JSON patches (nookkit.cpp): files in a mod's romfs/NookKit/{Message,Bcsv,Pack}/ that change game messages,
-// BCSV table rows and files in .pack archives, applied to the game's files in memory when the RomFS mounts.
+/**
+ * @file nookkit.h
+ * @brief In-memory NookKit JSON mod patcher interface (`romfs/NookKit/{Message,Bcsv,Pack}/`).
+ *
+ * Unpacks, patches, and repacks Zstandard-compressed `SARC` / `MSBT` / `BCSV` / `BYML` archives into virtual RomFS files at boot (`tests/nookkit_synthetic_test.cpp`).
+ */
 #pragma once
 
 #include <cstddef>

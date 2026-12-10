@@ -1,9 +1,9 @@
-// The replay thread (NX_REPLAY_THREAD=0 turns it off). nvnQueueSubmitCommands and nvnQueuePresentTexture used to
-// replay into Vulkan and wait for the GPU on the game's render thread, and the game's main thread waits for that
-// thread every frame: the frame was game logic + recording + replay + GPU, one after the other (~30 fps in a course
-// with every part under 16 ms; docs/nvn/DEBUG.md #40). Like a real GPU, the work now goes to a queue that one host
-// thread replays in order; the game only waits where NVN makes it wait: nvnSyncWait on a fenced sync, nvnQueueFinish,
-// memory pool invalidation and finalization, and a present queue at most two presents deep.
+/**
+ * @file nvn_worker.cpp
+ * @brief Dedicated NVN command-queue replay and presentation worker thread (`NX_REPLAY_THREAD`, on by default).
+ *
+ * Decouples guest CPU submission (`nvnQueueSubmitCommands` / `nvnQueuePresentTexture`) from Vulkan command replay and swapchain presentation while synchronizing safely on `WaitSync` / `QueueFinish`.
+ */
 #include <condition_variable>
 #include "nx/env_flag.h"
 #include <cstdlib>

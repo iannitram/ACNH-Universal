@@ -1,4 +1,9 @@
-// Shared ACNH device save filesystem helpers (launcher + runtime). Paths are UTF-8. Nothing here throws.
+/**
+ * @file save_storage.h
+ * @brief Exception-free UTF-8 filesystem utilities for ACNH `device_save` inspection, island-name decoding, and atomic backups.
+ *
+ * Shared across the runtime settings screen, cloud save-relay hooks, and unit tests.
+ */
 #pragma once
 
 #include <cstddef>

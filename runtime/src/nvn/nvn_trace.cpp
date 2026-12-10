@@ -1,13 +1,9 @@
-// NVN entry points (docs/NVN.md, phases N2-N3).
-//
-// The game links one NVN symbol, nvnBootstrapLoader, and asks it for nvnDeviceGetProcAddress; every other NVN
-// function is then fetched by name, the same shape as vkGetInstanceProcAddr. Both are HLE here. For each name:
-//   - one we implement (an NX_HLE with the NVN name): our function;
-//   - a builder or state object proc (pure struct setters/getters): the SDK driver's own, recompiled (see nvn.h);
-//   - anything else: a tracing stub that records the call and returns a neutral value, so the trace goes as far
-//     as it can.
-// The trace is <data root>/nvn_trace.txt: one line per call (the first kFullCalls of each proc), each proc's
-// driver address ("# real"), and a count per proc at exit.
+/**
+ * @file nvn_trace.cpp
+ * @brief `nvnBootstrapLoader` `NX_HLE` entry point and NVN proc-address dispatch table (`docs/NVN.md`, N2-N3).
+ *
+ * Intercepts `nvnBootstrapLoader` / `nvnDeviceGetProcAddress`, generates guest-callable HLE thunks for host-implemented NVN functions, and delegates pure builder/state procs to the recompiled `sdk` driver.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <cstdio>

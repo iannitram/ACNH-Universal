@@ -1,5 +1,9 @@
-// The PC keyboard's keys on the pad (crates/runtime/src/platform/sdl/input.rs, which every SDL host uses). No SDL calls here:
-// tests/pad_keys_test.cpp.
+/**
+ * @file pad_keys.h
+ * @brief Pure-function keyboard-to-Switch-Npad mapping and opposite-cardinal SOCD resolution (`tests/pad_keys_test.cpp`).
+ *
+ * Kept free of SDL headers so desktop keyboard button/stick synthesis is unit-tested standalone.
+ */
 #pragma once
 #include <cstdint>
 

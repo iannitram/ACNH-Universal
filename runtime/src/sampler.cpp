@@ -1,11 +1,9 @@
-// NX_SAMPLE=<hz> (default 997): a SIGPROF sampling profiler for hunting CPU cost where `perf` is not allowed
-// (kernel.perf_event_paranoid). Every sample is the interrupted thread and its program counter; every 20 s the top
-// buckets per thread are logged as `module+0xoffset` (resolve with `addr2line -f -e <module> 0x...`).
-// Linux x86-64: SIGPROF and glibc backtrace. Windows: a thread that suspends the sampled threads in turn and unwinds
-// their stacks (NX_SAMPLE_THREADS=<name>,...: the threads whose name contains one, default "replay": the thread that replays
-// and presents); the report
-// names each function by module and start (acnh.exe+0x...: tools/symbolize.py with acnh.map), both where the thread
-// was (self) and the first function of acnh.exe on its stack (ours: where time in the driver comes from).
+/**
+ * @file sampler.cpp
+ * @brief POSIX `SIGPROF` / `ITIMER_PROF` statistical CPU profiler (`NX_SAMPLE=<hz>`).
+ *
+ * Profiles host + recompiled guest hot spots in environments where `perf_event_open` is restricted by `kernel.perf_event_paranoid`.
+ */
 #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
 #include <dlfcn.h>
 #include <execinfo.h>

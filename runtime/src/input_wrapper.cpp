@@ -1,5 +1,9 @@
-// Thin C++ wrapper forwarding nn::hid HLE, input_script and the fingers to the Rust implementation in
-// crates/runtime/src/input/ (the drawn touch controls: touch_layout_wrapper.cpp).
+/**
+ * @file input_wrapper.cpp
+ * @brief Thin C++ FFI forwarding layer for `nn::hid` HLE, scripted input, and touch queues -> `crates/runtime/src/input/`.
+ *
+ * Exposes Horizon `InitializeNpad`, `GetNpadStates`, `GetTouchScreenStates`, and debug/mouse helpers backed by Rust shared memory (`HidSharedMemory`).
+ */
 #include "host_guard.h"
 #include "platform.h"
 #include "touch_layout.h"

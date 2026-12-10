@@ -1,5 +1,9 @@
-// Pipelines and sampled resources (nvn_pipeline.h). Everything is cached for the life of the process: layouts by
-// their bindings, pipelines by their full state, samplers by their state, views by (image, type).
+/**
+ * @file nvn_pipeline.cpp
+ * @brief Graphics and compute `VkPipeline` construction, runtime SPIR-V patching orchestration, and background async pipeline compilation.
+ *
+ * Applies per-key SPIR-V transforms (integer vertex attributes, clip-space depth, NaN-safe sampling, alpha test, HDR clamp, ultrawide UI squeeze/`gl_FragCoord`, instanced draw merging, and TAA object motion) and caches compiled pipelines in memory and on disk.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <array>

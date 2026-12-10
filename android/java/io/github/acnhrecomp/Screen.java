@@ -1,5 +1,3 @@
-// The look of the app's own screens (Home): a sheet of paper on the island's sky, the title, plain text and
-// round buttons, and the language they speak (English, or Brazilian Portuguese on a phone set to Portuguese).
 package io.github.acnhrecomp;
 
 import android.app.Activity;
@@ -16,6 +14,12 @@ import android.widget.TextView;
 
 import java.util.Locale;
 
+/**
+ * Shared programmatic UI styling and English / Brazilian Portuguese localization helper for {@link Home}.
+ *
+ * <p>Builds the warm island-paper card layout, rounded pill buttons, and typography using pure Android
+ * views so the APK compiles cleanly with {@code javac} + {@code d8} alone without AndroidX dependencies.
+ */
 final class Screen {
     static final int BROWN = Color.rgb(92, 70, 50), TEXT = Color.rgb(120, 100, 80), RED = Color.rgb(190, 80, 80),
                      GREEN_TEXT = Color.rgb(70, 140, 60), ORANGE = Color.rgb(200, 120, 40);

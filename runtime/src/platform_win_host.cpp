@@ -1,16 +1,9 @@
-// The Windows host glue: the C++ the Rust entry point, crash handler and SDL loop call. The window,
-// input, audio and event loop live in Rust (crates/runtime/src/platform/sdl); the OS calls in
-// crates/runtime/src/platform/windows.rs. Here is what must stay C++: the settings-screen hooks, the
-// config/loader/boot calls, the guest dump (nx::current_cpu, describe, backtrace), and SDL's
-// window-class registration.
-//
-// The entry point, crash handler and hardware watchpoints are in
-// crates/runtime/src/platform/windows_main.rs (issue #657).
-//
-// Every extern "C" function here is called from Rust, which cannot unwind a C++ exception (issue #682): each is
-// a function-try-block with NX_HOST_GUARD_CATCH (host_guard.h), which ends a std::exception or a stray nx::LongJmp in
-// nx::fatal (a message, then the process ends). Nothing else is caught. The crash report's own calls
-// (dump_guest, log_recent_files, watch_value, log) instead drop the exception and carry on with the report.
+/**
+ * @file platform_win_host.cpp
+ * @brief Windows C++ host callbacks invoked by the Rust Windows/SDL3 entry point and crash handler (`crates/runtime/src/platform/windows_main.rs`).
+ *
+ * Wires dynamic `acnh_game.dll` loading, UI/input frame hooks, and recent-file crash diagnostics on Windows x64.
+ */
 #include <cstdio>
 #include <cstring>
 #include <deque>

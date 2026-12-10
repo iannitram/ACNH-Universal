@@ -1,4 +1,9 @@
-// Virtual NFC / loaded Amiibo state shared by the nn::nfp HLE and the Amiibo importer UI.
+/**
+ * @file nfp_host.h
+ * @brief Virtual NFC / Amiibo reader state machine (`DeviceState`, `EventState` slots, 216-byte application area) shared by `nn::nfp` HLE and the UI.
+ *
+ * Manages loaded NTAG215 dumps, persistent per-Amiibo application-area saves, and Horizon `SystemEventType` signaling.
+ */
 #pragma once
 
 #include <cstdint>

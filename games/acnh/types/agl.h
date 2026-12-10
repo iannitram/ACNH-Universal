@@ -1,4 +1,10 @@
-// agl, the engine's graphics library
+/**
+ * @file agl.h
+ * @brief Guest AArch64 memory layouts for Nintendo's `agl::lyr` rendering layer manager (`Layer`, `Renderer`).
+ *
+ * Used by ultrawide (`nvn_ultrawide.cpp`) and temporal AA (`nvn_temporal.cpp`) hooks to distinguish 3D world
+ * cameras (`c3D_Main`) from 2D UI layers (`c2D_Main`, `c2D_Post`) and apply aspect/jitter adjustments cleanly.
+ */
 #pragma once
 
 #include <cstddef>

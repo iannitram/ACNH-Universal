@@ -1,3 +1,9 @@
+/**
+ * @file compact_layout.h
+ * @brief Pure-function free-VM-gap selector for iOS `NX_COMPACT_LAYOUT` (`<= 5 GiB` contiguous guest window).
+ *
+ * Evaluates candidate virtual-memory gaps on unentitled iOS devices while skipping previously rejected base addresses (`tests/layout_test.cpp`).
+ */
 #pragma once
 #include <cstdint>
 

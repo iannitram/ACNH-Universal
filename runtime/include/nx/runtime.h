@@ -1,4 +1,12 @@
-// Host runtime: memory map, module loader/linker, dispatch, HLE registry, logging.
+/**
+ * @file runtime.h
+ * @brief Core host runtime interface: 39-bit Horizon virtual memory layout, module linker, HLE/instruction hooks, and VFS/kernel entry points.
+ *
+ * Part of `NX_GAME_ABI`: defines the virtual address map reported via `svcGetInfo` across desktop, macOS
+ * (`kGuestShift` above the dyld shared cache), Android (`kAliasBase` placed at `0x20_0000_0000` below PIE `app_process64`),
+ * and iOS (`NX_COMPACT_LAYOUT` <= 5 GiB dynamic window), together with the `NX_HLE` symbol-intercept and `NX_HOOK`
+ * instruction-level hook registration macros.
+ */
 #pragma once
 
 #include <atomic>
@@ -89,6 +97,7 @@ void decommit(uint64_t addr, uint64_t size);
 uint64_t kernel_alloc(uint64_t size, uint64_t align = 0x1000);  // from the kernel region
 
 // Horizon memory states for QueryMemory.
+/** @brief Horizon OS `MemoryState` values returned by `svcQueryMemory`. */
 enum MemState : uint32_t {
     kMemFree = 0x00,
     kMemCode = 0x03,
@@ -101,6 +110,7 @@ enum MemState : uint32_t {
     kMemInaccessible = 0x10,
 };
 void vm_set(uint64_t addr, uint64_t size, uint32_t state, uint32_t perm);
+/** @brief Virtual-memory region descriptor returned by `vm_query`. */
 struct VmInfo {
     uint64_t addr, size;
     uint32_t state, perm;
@@ -109,6 +119,7 @@ VmInfo vm_query(uint64_t addr);
 
 // ---- modules --------------------------------------------------------------------------------------------------
 
+/** @brief Runtime view of a mapped NSO module (`info`, relocated `base`, and byte `size`). */
 struct LoadedModule {
     const ModuleInfo* info;
     uint64_t base, size;
@@ -125,10 +136,12 @@ using HleFn = void (*)(CPU&);
 // A module recompiled with --variant (driver.rs): the words its patch changes, (offset, word) pairs. When
 // nx_variant_on (NX_SPEEDFIX) the loader writes them into the module's image and the changed functions run their
 // patched bodies.
+/** @brief Static registrar applying SpeedFix `--variant` `(offset, word)` patches when `nx_variant_on` is active. */
 struct VariantRegistrar {
     VariantRegistrar(const char* module, const uint32_t* words, size_t count);
 };
 
+/** @brief Static registrar binding a mangled guest symbol name to a host C++ `HleFn` replacement (`NX_HLE`). */
 struct HleRegistrar {
     HleRegistrar(const char* name, HleFn fn);
 };
@@ -139,6 +152,7 @@ struct HleRegistrar {
 // Instruction hooks: the recompiler (--hooks <file>) makes the instruction at main+offset call nx_hook first, with
 // the guest registers in the context; the function registered for that offset may read and change them. Offsets
 // are from the first module's base (main).
+/** @brief Static registrar attaching a pre-instruction callback at `main + offset` (`NX_HOOK`). */
 struct HookRegistrar {
     HookRegistrar(uint64_t offset, HleFn fn);
 };

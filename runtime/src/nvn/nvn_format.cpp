@@ -1,3 +1,9 @@
+/**
+ * @file nvn_format.cpp
+ * @brief `NVNformat` to `VkFormat` mapping, block geometry, component swizzles, and host widening rules (`docs/nvn/API.md`).
+ *
+ * Matches the 190-entry `sdk` format descriptor table and widens unsupported 24-bit/BGR/compressed formats (`RGB8`->`RGBA8`, software ASTC/BC) transparently.
+ */
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>

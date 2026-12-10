@@ -1,14 +1,11 @@
-// Per-submit upload reuse (docs/nvn/DEBUG.md #30) and cross-submit persistent buffer cache. A draw's buffers are copied
-// from guest memory into the upload ring when it is replayed; the same camera block, scene constants and vertex buffers
-// were copied again for every draw that bound them (~130 KB per draw, 50-70 MB per frame). Within one submit guest
-// memory only changes through inline uniform updates (UpdateUniformBuffer, which invalidates what it overlaps) and
-// compute results (ranges a dispatch writes are read from their written copy, nvn_written.cpp, and invalidated here):
-// a copy made once can serve every later draw of the submit that binds the same bytes.
-//
-// Cross-submit persistent VkBuffer cache + dirty-range delta patching (adapted from Timqt/d2r-android
-// nvn_vulkan_delta.inc / pending_ranges.c, MIT): buffers whose content is unchanged across submits are served from a
-// persistent host-visible VkBuffer without re-copying, and retired entries with partial edits patch only dirty 256-byte
-// chunks. NX_PERSISTENT_DEDUP=0 disables the cross-submit cache.
+/**
+ * @file nvn_dedup.cpp
+ * @brief Per-submit upload ring deduplication and cross-submit persistent `VkBuffer` cache (`docs/nvn/DEBUG.md`, #30).
+ *
+ * Hashes or range-tracks guest vertex/index/uniform/storage slices so static geometry and repeated per-pass uniform blocks are uploaded once rather than re-copied on every draw.
+ *
+ * Attribution: nvn_vulkan_delta.inc / pending_ranges.c, MIT): buffers whose content is unchanged across submits are served from a
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <array>

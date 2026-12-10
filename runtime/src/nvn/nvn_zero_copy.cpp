@@ -1,18 +1,11 @@
-// Zero copy (Android; NX_ZERO_COPY=0: off, 1: on even on Mali, where it is off by default).
-// Mali check: YousefMohsen0/ACNHRecomp dd72002a (MIT), https://github.com/YousefMohsen0/ACNHRecomp/commit/dd72002a
-// A memory pool the CPU writes through its cache and the GPU reads (meshes,
-// vertex and index data: ~80 MB of ACNH's pools) has its storage replaced by Vulkan memory exported as a
-// dma-buf and mapped at the same address (MAP_FIXED): the game's bytes stay where they were, and a VkBuffer covers
-// them, so the replay can bind them where it copied them for every draw (memcpy and dedup were ~15% of the replay
-// thread on a Snapdragon 865). Turnip offers a device-local, host-visible, coherent and cached memory type there.
-// Not the pools the CPU writes uncached (NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED: the game's per-frame streaming rings):
-// the GPU, reading them when it runs, saw the next frame's bytes (black spikes along the grass and the river banks).
-// NX_ZERO_COPY_FLAGS=<hex>: the CPU access bits taken (6: both kinds). S20 FE island: replay 24.6 -> 23.0 ms.
-// The replay binds those bytes in place (zero_copy_range) where it copied them: vertex and index buffers, and uniform
-// blocks whose reads stay within the bound data (Maxwell reads 0 past it; here the pool's next bytes would be read).
-// Not ranges a compute shader of this submit wrote, or whose earlier results are still to come (late write-backs):
-// those keep their copies (nvn_written.cpp). The GPU then reads the game's bytes when it runs, not as they were when
-// the replay got to them.
+/**
+ * @file nvn_zero_copy.cpp
+ * @brief Android `VK_EXT_external_memory_dma_buf` zero-copy guest pool mapping (`NX_ZERO_COPY`, disabled by default on Arm Mali).
+ *
+ * Imports memfd/dma-buf guest memory directly into `VkBuffer`s on supported Qualcomm Adreno / Turnip drivers to eliminate per-draw CPU memcpy uploads.
+ *
+ * Attribution: Mali check: YousefMohsen0/ACNHRecomp dd72002a (MIT), https://github.com/YousefMohsen0/ACNHRecomp/commit/dd72002a
+ */
 #include "nvn.h"
 #include "nx/env_flag.h"
 #include "nvn_draw_state.h"

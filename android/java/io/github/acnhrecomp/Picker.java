@@ -1,11 +1,3 @@
-// The settings screen's folder picker and "open folder" while the game runs (the Saves page: import, export, the
-// save folder). NativeActivity cannot get an activity result, so platform_android.cpp starts this one: with "out" it
-// asks for a folder (the system picker) and writes its path to that file ("" when cancelled), which pick_result()
-// reads; with "open" it shows that folder in a file manager; with "driver" (a game folder's drivers/) and "out" it asks
-// for a GPU driver, a .so or the .zip emulators' drivers come in, and copies its .so there ("ok:<name>",
-// "error:<why>", or "" when cancelled); with "file" (a path in the app's own folder) and "out" it asks for a file (the
-// Amiibo .bin) and copies it there, as the game cannot open the picker's content:// address ("ok:<its name>",
-// "error:<why>", or "").
 package io.github.acnhrecomp;
 
 import android.app.Activity;
@@ -31,6 +23,15 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.nio.charset.StandardCharsets;
 
+/**
+ * Transparent helper {@link Activity} bridging Android's Storage Access Framework (SAF) file/folder
+ * pickers and folder viewer intents to the running {@code NativeActivity} settings overlay.
+ *
+ * <p>Because {@code NativeActivity} cannot receive {@code onActivityResult} callbacks directly, native
+ * code launches {@code Picker} to select save import/export folders, import custom Turnip {@code .so}/{@code .zip}
+ * GPU drivers (via {@link DriverFile}), or copy Amiibo {@code .bin} dumps from {@code content://} URIs
+ * into private storage, surviving activity recreation across configuration changes via {@code COPIES}.
+ */
 public class Picker extends Activity {
     private static final int PICK = 1, PICK_DRIVER = 2, PICK_FILE = 3;
     private static final long MAX_DRIVER = 256L << 20;  // a Turnip build is ~20 MB

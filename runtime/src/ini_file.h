@@ -1,5 +1,9 @@
-// Reading a settings file that is going to be written back (config.rs, the launcher's Ini): one that
-// is there but can't be read isn't an empty one. Writing that back would lose the player's other settings.
+/**
+ * @file ini_file.h
+ * @brief Lossless `config.ini` reader/writer distinguishing missing files from unreadable files to prevent accidental overwrites.
+ *
+ * Preserves unknown keys and comments when persisting updated settings.
+ */
 #pragma once
 
 #include <cstddef>

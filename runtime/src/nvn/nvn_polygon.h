@@ -1,3 +1,9 @@
+/**
+ * @file nvn_polygon.h
+ * @brief Per-polygon-mode (`POINT`, `LINE`, `FILL`) NVN depth-bias enable mask (`PolygonInfo`, `PolygonOffset`).
+ *
+ * Models NVN's separate offset-enable bits per polygon mode so wireframe/point passes do not inherit fill-mode polygon offsets (`tests/polygon_offset_test.cpp`).
+ */
 #pragma once
 
 // Polygon offset enables per mode: marcantoinewilly/ACNHRecomp df7485df (MIT),

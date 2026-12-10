@@ -1,3 +1,9 @@
+/**
+ * @file controller_kind.h
+ * @brief USB Vendor/Product ID and name classifier (`"switch"`, `"playstation"`, `"xbox"`) for connected gamepads.
+ *
+ * Header-only classifier shared between SDL/Android input layers and `tests/controller_kind_test.cpp` (`tests/data/pad_kinds.tsv`).
+ */
 #pragma once
 
 #include <cctype>

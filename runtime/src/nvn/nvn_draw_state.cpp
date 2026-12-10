@@ -1,5 +1,9 @@
-// The replay's state commands (split from nvn_draw.cpp): binds, viewports, uniform updates, counters; draws and
-// dispatches go back to nvn_draw.cpp.
+/**
+ * @file nvn_draw_state.cpp
+ * @brief Replay interpreter for NVN state-mutation opcodes (program/buffer/texture/state-object binds, viewports, inline uniform updates, query counters).
+ *
+ * Updates `replay::g_state`, increments `g_state_gen` only when pipeline-affecting state changes (preserving the `Prepared` draw fast path on data-only updates), and dispatches draw/compute opcodes to `nvn_draw.cpp`.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstdlib>

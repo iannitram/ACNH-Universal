@@ -1,3 +1,9 @@
+/**
+ * @file amiibo_decode.cpp
+ * @brief Implementation of keyless NTAG215 Amiibo `.bin` metadata extraction (`amiibo_decode.h`).
+ *
+ * Parses big-endian model/character identifiers, UID bytes, and plaintext header fields verified by `tests/amiibo_decode_test.cpp`.
+ */
 #include "amiibo_decode.h"
 
 #include <cstddef>

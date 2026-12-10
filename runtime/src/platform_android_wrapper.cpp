@@ -1,6 +1,11 @@
+/**
+ * @file platform_android_wrapper.cpp
+ * @brief Primary Android `NativeActivity` host lifecycle, fixed-address `mmap` allocator, custom Turnip/libadrenotools Vulkan loader, and `Home` JNI exports.
+ *
+ * Manages `ANativeWindow` surface generations, driver-trial safety (`driver_trial.h`), background save-relay pushes, and `Picker` / `TextInput` JNI bridges.
+ */
 #include <cstdlib>
 #include "nx/env_flag.h"
-// Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
 //   <files>/analysis/{main,sdk}.bin   module images (nso2bin.rs)

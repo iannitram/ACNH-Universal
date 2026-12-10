@@ -1,8 +1,9 @@
-// Maxwell block-linear -> linear conversion for texture uploads (docs/nvn/TILING.md). Games load pre-tiled BNTX data
-// straight into NVN memory pools; Vulkan's vkCmdCopyBufferToImage wants rows of texels, so every texture the game
-// fills this way is untiled once on its way to the host GPU.
-//
-// Self-contained on purpose (no nvn.h, no Vulkan): tests/tiling_test.cpp compiles it on its own.
+/**
+ * @file nvn_tiling.h
+ * @brief Standalone Maxwell 512-byte GOB (`64B x 8`) block-linear deswizzler interface (`docs/nvn/TILING.md`).
+ *
+ * Free of Vulkan and runtime headers so `tests/tiling_test.cpp` can verify 2D, 3D, mipmapped, and compressed block-linear untiling directly.
+ */
 #pragma once
 
 #include <cstdint>

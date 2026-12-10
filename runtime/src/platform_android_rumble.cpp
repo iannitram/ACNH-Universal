@@ -1,8 +1,9 @@
-// Controller vibration on Android (plat::rumble): the motors of the controller the player used last (android.view.
-// InputDevice), never the phone's own. The game sends values all the time and from its own threads, and every change
-// to a motor is a call to a system service: rumble() only keeps the newest value, and one thread, attached to Java for
-// as long as it lives, plays it. A value like the one playing costs nothing; an effect lasts kEffectMs and is renewed
-// while the values go on, so none outlives the app by more than that.
+/**
+ * @file platform_android_rumble.cpp
+ * @brief Android physical controller dual-motor vibration bridge (`plat::rumble`) via `android.view.InputDevice.getVibratorManager()`.
+ *
+ * Targets only the active external Bluetooth/USB controller's motors (never vibrating the phone handset itself while a controller is used).
+ */
 #include <android/api-level.h>
 #include <jni.h>
 

@@ -1,12 +1,16 @@
-// Android 14+ (API 34+) user-initiated data transfer job for GameDownload (issue #230).
-// Runs without Android 15's 6-hour/day dataSync foreground-service cap and is automatically
-// rescheduled by JobScheduler after network loss or device restart.
 package io.github.acnhrecomp;
 
 import android.app.NotificationManager;
 import android.app.job.JobParameters;
 import android.app.job.JobService;
 
+/**
+ * Android 14+ (API 34+) user-initiated data transfer {@link JobService} wrapper for {@link GameDownload}.
+ *
+ * <p>Executes large multi-gigabyte Dropbox game-folder downloads without triggering Android 15's
+ * {@code dataSync} foreground-service time limit and allows {@code JobScheduler} to reschedule
+ * interrupted transfers automatically across network transitions.
+ */
 public class GameDownloadJob extends JobService {
     private volatile boolean stopped;
 

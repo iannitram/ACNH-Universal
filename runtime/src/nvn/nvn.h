@@ -1,11 +1,9 @@
-// NVN on the host (docs/NVN.md). Shared pieces of runtime/src/nvn/*.
-//
-// The game allocates every NVN object itself (NVNtexture, NVNmemoryPool, ...) at the real driver's sizes. Builders
-// and state objects (NVNtextureBuilder, NVNblendState, ...) are plain structs the SDK's own driver fills and reads:
-// their procs go straight to that driver (recompiled in sdk), so their layout and the sizes it computes (texture
-// storage size and alignment for block-linear data) are exactly the real ones. Objects that do work (memory pools,
-// textures, queues, command buffers, windows, ...) are ours: a host object keyed by the guest object's address,
-// built from the builder through the driver's getters.
+/**
+ * @file nvn.h
+ * @brief Core host-side NVN object model and recompiled SDK driver interop (`docs/NVN.md`).
+ *
+ * Delegates stateless NVN builder/state structs (`NVNtextureBuilder`, `NVNblendState`, ...) to the game's own recompiled `sdk` driver via `real_proc`/`driver` for exact Tegra storage sizes, while backing active GPU resources (`MemoryPool`, `Texture`, `Queue`, `CommandBuffer`, `Window`) with host C++ objects keyed by guest address.
+ */
 #pragma once
 
 #include "nvn_per_thread.h"

@@ -1,23 +1,9 @@
-// Built-in frame generation (NX_FRAMEGEN=1, video.frame_gen = builtin): the game keeps its 30 fps logic (it advances
-// per frame) and the window shows 60, a frame made halfway between each two real ones.
-//
-// When real frame N arrives (gpu_present), N-1 is still on the GPU: the motion between the two is estimated, the
-// in-between frame is drawn and presented at once, and N follows half a game frame later (nvn_vk.cpp). The cost is
-// that half frame of latency, plus the GPU time below. Everything is compute work on the presented image, before the
-// present pass (so FSR or the plain scaling apply to both frames alike):
-//   1. luma.comp: N's luma at 1/4, 1/8, 1/16 and 1/32 (one pass). N-1 is read from its own window texture (not
-//      copied: see framegen_record), its luma kept from the last time.
-//   2. search.comp: motion vectors by symmetric block matching (the vector v at x pairs N-1 at x - v/2 with N at
-//      x + v/2: vectors of the in-between frame itself, no holes), coarse to fine: a full search at 1/32 (+-96 px),
-//      then a vector per 16x16 pixels, refined on the 1/8 and 1/4 luma down to a pixel (each pass takes the last
-//      one's vectors of the cell and its neighbours as candidates). The last frame's field is a candidate too. The
-//      cost leaves out the patch's mean change, so fades still match. A cell whose match is already near perfect is
-//      not refined further (still, flat or steadily moving areas: most of the search's cost on a phone).
-//   3. smooth.comp: a 3x3 vector median; cells without a good match are counted.
-//   4. synth.comp: per pixel, the best-agreeing of a few nearby vectors; unchanged pixels (HUD, still scenery) are
-//      copied as they are; no good vector: the plain cross-fade; most cells unmatched (a scene cut): all of it.
-// GPU time per generated frame is measured with timestamps and logged ("nvn/fg:"): ~1.2-1.8 ms at 1080p on an Intel
-// Iris Xe.
+/**
+ * @file nvn_framegen.cpp
+ * @brief Built-in optical-flow / interpolated frame generation (`video.frame_gen = builtin`, `NX_FRAMEGEN=1`).
+ *
+ * Synthesizes an intermediate presented frame between two 30 Hz game frames on Vulkan compute/graphics so 30 FPS game logic displays smoothly at 60 Hz across desktop and mobile GPUs.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

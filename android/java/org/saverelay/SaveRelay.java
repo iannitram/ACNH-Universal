@@ -1,8 +1,8 @@
-// Ported to Java from iannitram/save-relay (MIT: third_party/save-relay/LICENSE), revision
-// 1bb84b888f43c531afe3181b0888098979df71cb, bindings/android/src/main/kotlin/org/saverelay/SaveRelay.kt: the same class,
-// methods and natives (third_party/save-relay/save_relay_jni.c), so the JNI names match. The app's APK is built with
-// javac and d8 only (tools/build_android.sh), hence Java. One change: the natives are in the app's own library
-// (lib<game>.so links save-relay's C interface through crates/runtime), so that is the one loaded.
+/**
+ * Java port of {@code iannitram/save-relay} ({@code SaveRelay.kt}, MIT: {@code third_party/save-relay/LICENSE},
+ * revision {@code 1bb84b888f43c531afe3181b0888098979df71cb}), preserving exact JNI signatures for
+ * {@code third_party/save-relay/save_relay_jni.c} while building with {@code javac}/{@code d8} and loading {@code libacnh.so}.
+ */
 package org.saverelay;
 
 /**

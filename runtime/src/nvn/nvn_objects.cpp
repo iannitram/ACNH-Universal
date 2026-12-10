@@ -1,6 +1,9 @@
-// NVN objects, CPU side (docs/NVN.md, N3): memory pools and GPU addresses, buffers, textures, samplers, texture and
-// sampler pools. Signatures come from the game's call sites (nvn_trace.txt); builder state is read back
-// through the SDK driver's getters (nvn.h). The Vulkan side hangs off these objects.
+/**
+ * @file nvn_objects.cpp
+ * @brief CPU-side NVN resource lifecycle: `MemoryPool`, `Buffer`, `Texture`, `Sampler`, `TexturePool`, `SamplerPool`, and 64-bit bindless handles.
+ *
+ * Maintains guest-GPU-address interval trees over `NVNmemoryPool` mappings, packs `(sampler_id << 20) | texture_id` bindless handles, and marks overlapping textures dirty on CPU writes (`textures_written`).
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

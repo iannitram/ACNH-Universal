@@ -1,6 +1,9 @@
-// Hand-written Vulkan bridges: loader, proc-address lookups (they hand out guest-callable thunks), instance and
-// device creation (extension filtering), the Switch surface (VK_NN_vi_surface -> VK_KHR_win32_surface), physical
-// device order (discrete GPU first) and debug callbacks (guest function pointers the host must never call).
+/**
+ * @file vk_bridge.cpp
+ * @brief Hand-written guest AArch64 -> host Vulkan loader, `vkGet*ProcAddr` thunk factory, and instance/device creation marshalling.
+ *
+ * Translates guest 64-bit Vulkan `pNext` chains and function-pointer queries into host Vulkan calls.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

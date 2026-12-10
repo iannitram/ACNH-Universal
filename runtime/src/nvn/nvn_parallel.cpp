@@ -1,9 +1,9 @@
-// Parallel replay (docs/PARALLEL_REPLAY.md). The frame's commands flattened; the runs between commands with ordered
-// effects (dispatches, copies, uniform updates) are regions; a large region is cut into chunks, each replayed into a
-// command buffer of its own by a worker thread (the replay thread takes one too) from a copy of the state at its start,
-// which the replay thread gets by walking the region's state commands. The buffers are queued in order. A chunk whose
-// worker met something only the replay thread may do (worker_bail) is replayed by the replay thread in its place.
-// NX_PARALLEL_REPLAY=1: on. NX_PARALLEL_PLAN=1: the plan's statistics only (nothing runs differently).
+/**
+ * @file nvn_parallel.cpp
+ * @brief Multi-threaded NVN command-list replay (`docs/PARALLEL_REPLAY.md`) recording secondary/chunked `VkCommandBuffer`s across worker threads.
+ *
+ * Partitions long draw-only command runs across AArch64 worker slots (`PerThread`) while falling back (`worker_bail`) cleanly to the primary replay thread whenever a chunk encounters first-touch image transitions or hazards.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

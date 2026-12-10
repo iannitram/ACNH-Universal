@@ -1,11 +1,9 @@
-// Where a frame's threads run, and how evenly frames reach the display (docs/nvn/android-perf/PLAN.md, phase 0 and
-// R2). Every 600 ticks each frame thread logs which kind of core it was found on (Android: clusters by their highest
-// clock, little/mid/prime on a Snapdragon 8 Gen 2) and how much of the wall clock it spent on a CPU; the presenting
-// thread also logs a histogram of the intervals between presents and the thermal headroom.
-//
-// NX_AFFINITY (Android): 1 puts the thread that replays and presents on the fastest cluster and the game's main
-// thread on the middle ones; 2 puts both on everything but the slowest cluster. Re-applied every 60 ticks (Android
-// moves an app's threads between cpusets). Unset: 1. 0: the scheduler decides.
+/**
+ * @file frame_stats.cpp
+ * @brief Per-frame CPU core placement, thread runtime, and present-interval jitter telemetry (`docs/nvn/android-perf/PLAN.md`).
+ *
+ * Logs periodic 600-tick summaries of guest threads, replay workers, and frame pacing smoothness.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <algorithm>

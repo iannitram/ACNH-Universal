@@ -1,12 +1,9 @@
-// Draw merging (nvn_draw.cpp, docs/PARALLEL_REPLAY.md): on the island ~95% of the fast path's draws repeat the
-// previous draw's mesh and state, and differ only in one uniform block the vertex shader reads (an object's transform),
-// uploaded at a constant step in the ring. Such a run becomes one instanced draw: the block is bound once over the
-// whole run and the vertex module reads instance k's copy, k * step bytes further.
-//
-// patch_instance_blocks() rewrites the vertex module so that every read of set 0 `bindings[j]` (the translator's blocks
-// are struct { vec4 data[4096]; }, read through access chains base, 0, index) indexes data[index + gl_InstanceIndex *
-// steps[j]] (in vec4s). Refused (false) when the module already reads gl_InstanceIndex (its value would change) or uses
-// a block other than through such chains.
+/**
+ * @file nvn_spirv_instance.cpp
+ * @brief Runtime SPIR-V vertex-shader patcher enabling instanced uniform-block indexing (`gl_InstanceIndex * step`) for `Merge` draw coalescing.
+ *
+ * Rewrites UBO loads on up to two moving uniform bindings so runs of up to 256 static/rigid draws execute as a single `vkCmdDrawIndexed` call (`docs/PARALLEL_REPLAY.md`).
+ */
 #include <cstring>
 #include <map>
 #include <set>

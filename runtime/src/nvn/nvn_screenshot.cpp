@@ -1,13 +1,9 @@
-// F12: the presented frame (before the settings screen is drawn over it) to <data root>/screenshots/acnh_<time>.png.
-// The phone camera (services/am_set.rs): the texture the game drew the photo into, read back the same way, to
-// <stem>.png.
-// With an HDR swapchain the PNG is HDR: 16 bits a channel, BT.2020 primaries, PQ, and the cICP chunk saying so (9, 16,
-// 0, 1), which Chrome and Discord show in HDR. scRGB (RGBA16F, linear BT.709, 1 = 80 nits) is converted; HDR10
-// (A2B10G10R10, already BT.2020 PQ) is widened. An SDR swapchain gives an 8-bit sRGB PNG. Compressed with zlib when
-// the build has it (NX_HAVE_ZLIB), else stored (~22 MB at 2560x1440 HDR).
-//
-// The copy is recorded into the present's command buffer; the image is written on a thread once the frames in flight
-// are past it (the readback is 16 presents old: more than the slots nvn_frames.cpp keeps).
+/**
+ * @file nvn_screenshot.cpp
+ * @brief Host screenshot exporter (`F12` hotkey and `nn::album` capture) writing SDR PNG or HDR PNG/EXR snapshots to `<data_root>/screenshots/`.
+ *
+ * Reads back the presented game texture prior to the Dear ImGui overlay pass and notifies the UI toast banner on completion.
+ */
 #include <atomic>
 #include <cmath>
 #include <cstdio>

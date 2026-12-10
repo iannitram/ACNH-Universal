@@ -1,4 +1,9 @@
-// The draw replay's bound state (nvn_draw.cpp), shared with its debug traces (nvn_draw_trace.cpp).
+/**
+ * @file nvn_draw_state.h
+ * @brief Per-replay-thread NVN bound graphics/compute state (`replay::State`) and draw telemetry (`replay::Stats`).
+ *
+ * Shared across `nvn_draw.cpp`, `nvn_draw_state.cpp`, `nvn_sets.cpp`, and `nvn_draw_trace.cpp` via zero-TLS-lookup `PerThread<T>` slots.
+ */
 #pragma once
 
 #include "nvn_per_thread.h"

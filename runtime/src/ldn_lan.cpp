@@ -1,5 +1,9 @@
-// This computer on the local network, for local play: its address, and the test of a friend's address (ldn_mitm's
-// Scan sent there over UDP until an island answers). Shared by the game and the launcher.
+/**
+ * @file ldn_lan.cpp
+ * @brief Host LAN IPv4 address detector and asynchronous `ldn_mitm` UDP island probe (`ldn_lan.h`).
+ *
+ * Powers the Online settings tab's local IP display and `Test` reachability check against a friend's island.
+ */
 #include "ldn_lan.h"
 
 #include <chrono>

@@ -1,6 +1,11 @@
+/**
+ * @file platform_android_audio_wrapper.cpp
+ * @brief Android low-latency `AAudio` output backend implementing `nx::plat::audio_*` (`#751`).
+ *
+ * Streams 48 kHz stereo PCM via `AAudioStream` data callbacks with automatic disconnect/route-change recovery.
+ */
 #include <cstdlib>
 #include "nx/env_flag.h"
-// Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
 //   <files>/analysis/{main,sdk}.bin   module images (nso2bin.rs)

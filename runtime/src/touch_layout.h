@@ -1,4 +1,9 @@
-// Drawn touch controls: the per-game button layout (input/).
+/**
+ * @file touch_layout.h
+ * @brief Customizable on-screen touch button layout, visibility, and hit-testing interface (`crates/runtime/src/input/`).
+ *
+ * Drives drawn touch controls and the interactive touch-layout editor across Android and iOS (`tests/touch_layout_test.cpp`).
+ */
 #pragma once
 
 #include <cstddef>

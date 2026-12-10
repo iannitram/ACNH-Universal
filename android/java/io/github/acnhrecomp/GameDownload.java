@@ -1,20 +1,3 @@
-// The in-app game download (issue #230; SPEC M18): fetches the prepared game from the owner's own Dropbox (the
-// app folder of save-relay's Dropbox app, acnh-universal-game/android/) into the app's private storage,
-// <files>/game, with nothing of it outside the app. A foreground service with a progress notification, so it
-// keeps going with the app in the background or swiped away; a partial wake lock keeps the device from sleeping
-// under it. It is started before the browser opens for the Dropbox sign-in, which also keeps the app's process
-// from being frozen while the browser comes back to DropboxAuth's loopback server; it waits for the sign-in and
-// then downloads.
-//
-// Resumable and updatable: manifest.json (written beside the files by tools/stage_dropbox_game.sh) lists each
-// file's path, size and SHA-256. A file the installed game already has (same path and hash in
-// gamedata/manifest.json) is kept; the others are fetched into <files>/gamedata.partial/, a shorter one continuing
-// with an HTTP Range request, each checked against its hash (verified.txt), and moved into gamedata/ only when all
-// check out. Files the installed game's list named and the new one does not are removed after the move. The player's
-// own files in gamedata/ (user/, config.ini, logs) are never touched. Before anything is fetched, the list's build id
-// and NX_GAME_ABI are checked: a game for another version of this app stops the download at once (#367). Waits for an
-// unmetered network (Wi-Fi), retries network errors with a growing pause, and stops at once on an error that a
-// retry cannot fix.
 package io.github.acnhrecomp;
 
 import android.app.Notification;
@@ -68,6 +51,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.net.ssl.SSLException;
 
+/**
+ * Resumable, hash-verified foreground download service fetching the user's prepared game folder from
+ * their own Dropbox App Folder ({@code acnh-universal-game/android/}) into private storage ({@code <files>/game}).
+ *
+ * <p>Validates {@code manifest.json}'s game build ID and {@code NX_GAME_ABI} up front (#367), stages
+ * changed files into {@code gamedata.partial/} with HTTP {@code Range} resumption and SHA-256 verification,
+ * waits for unmetered Wi-Fi connectivity, and promotes files atomically without touching player saves or
+ * {@code config.ini}. On Android 14+ (API 34+), delegates execution to {@link GameDownloadJob} to avoid
+ * Android 15's 6-hour {@code dataSync} foreground-service quota.
+ */
 public class GameDownload extends Service {
     // Where the game waits, inside save-relay's Dropbox app folder.
     static final String REMOTE = "/acnh-universal-game/android";

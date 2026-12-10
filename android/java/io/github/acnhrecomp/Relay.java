@@ -1,13 +1,3 @@
-// Save sync (issue #81): the island goes through the owner's Dropbox with save-relay, as on the iPad. Before the game
-// starts, the home screen pulls it (beforeGame, on a worker: the Rust loop in crates/runtime relay.rs, through
-// relay_android.cpp), and the game only starts after a pull succeeded, with save sync not set up, or after "Play
-// anyway" on an island another device holds. The game pushes it when it quits and when the app goes to the
-// background (platform_android.cpp). The loop's screens come here as JSON requests (ask, BridgePrompt in relay.rs)
-// and are shown as dialogs on the home screen; the sign-in is save-relay's own Dropbox sign-in through the browser
-// (DropboxAuth, save-relay's C interface through its Java wrapper in org.saverelay). The host below is what that
-// interface asks the app for: its network (HttpURLConnection) and its credential store (a 0600 file in the app's
-// private files folder, crates/runtime FileStore, reached through the natives). Nothing here logs a token, the
-// account or a request.
 package io.github.acnhrecomp;
 
 import android.app.Activity;
@@ -38,6 +28,14 @@ import java.util.concurrent.BlockingQueue;
 
 import static io.github.acnhrecomp.Screen.t;
 
+/**
+ * Android UI and {@link SaveRelayHost} adapter driving {@code save-relay} cloud save synchronization (#81).
+ *
+ * <p>Runs pre-game island pulls on a worker thread before {@link Home} starts {@code NativeActivity},
+ * renders Rust {@code BridgePrompt} conflict/setup requests as native dialogs, and provides HTTPS
+ * transport ({@link HttpURLConnection}) plus private {@code 0600} file-backed credential storage without
+ * ever logging tokens or account identifiers.
+ */
 final class Relay {
     // The latest failure of the host's HTTP call, shown on the sign-in's error page (no query strings, no tokens).
     static volatile String lastHttpError;

@@ -1,14 +1,9 @@
-// Launcher save profiles: offline copies under user/profiles/, active island in user/device_save.
-//
-// user/profiles/active.txt says whose island is in user/device_save. A switch copies that island into its profile, so
-// a wrong name there would put it over another island. So:
-// - What can't be read (that file, the profiles, a save) stops everything, with nothing changed. When active.txt is
-//   missing, empty or names no profile, or a switch was cut short (switching.txt), it is settled first: the island in
-//   play belongs to the profile whose copy is the same, else it gets a profile of its own (never one that has a save).
-// - A copy that a switch or an import replaces isn't deleted: it goes to user/replaced/ (save_storage keep_replaced),
-//   where the program never deletes anything.
-// - Every copy is compared with what it is a copy of, and on the disk, before the next step.
-// - All of it needs the saves for itself (save_lock.h): not while a game or another launcher uses them.
+/**
+ * @file save_profiles.h
+ * @brief Multi-island offline save profile manager (`user/profiles/` + `user/device_save`, `tests/save_profiles_test.cpp`).
+ *
+ * Swaps entire ACNH device-save directories atomically while tracking the active profile in `user/profiles/active.txt`.
+ */
 #pragma once
 
 #include <functional>

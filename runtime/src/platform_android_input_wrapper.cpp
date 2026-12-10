@@ -1,5 +1,10 @@
+/**
+ * @file platform_android_input_wrapper.cpp
+ * @brief Android `AInputEvent` gamepad, physical keyboard, multi-touch virtual controller, and direct touch-screen handler.
+ *
+ * Translates `NativeActivity` motion/key events into Switch `PadState` inputs, renders customizable on-screen controls, and routes overlay touches to `nx::ui`.
+ */
 #include <cstdlib>
-// Android host (NativeActivity): memory (mmap at fixed addresses), pthreads, the app's window (ANativeWindow),
 // game controllers + touch, AAudio, the Vulkan loader and android surface, a signal crash handler and
 // android_main. Game data lives in the app's external files dir (see docs/ANDROID.md):
 //   <files>/analysis/{main,sdk}.bin   module images (nso2bin.rs)

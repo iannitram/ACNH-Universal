@@ -1,5 +1,9 @@
-// What vk_bridge.cpp (loader, instance, device, surfaces) and vk_swapchain.cpp (swapchains, acquire, present,
-// screenshots) share. Split from vk_bridge.cpp (700-line rule).
+/**
+ * @file vk_bridge_shared.h
+ * @brief Shared state between `vk_bridge.cpp` (instance/device creation) and `vk_swapchain.cpp` (virtual swapchain & presentation).
+ *
+ * Holds bridged Vulkan handles, queue families, and surface state.
+ */
 #pragma once
 
 #include <algorithm>

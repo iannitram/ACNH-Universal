@@ -1,5 +1,13 @@
-// The engine's memory budget table and the arithmetic of the fixes applied to it (game.cpp, tests/budget_test.cpp).
-// The cScene reserve for Kapp'n's boat tours on 3.0.3 is darkwingduck32/ACNHRecomp f77fbb55 (MIT).
+/**
+ * @file budget.h
+ * @brief Per-version ACNH `sead` heap budget tables (`1.0.0`, `2.0.7`, `3.0.2`, `3.0.3`) and reallocation arithmetic.
+ *
+ * ACNH partitions its main heap into fixed sub-budgets (`cSys`, `cGfx`, `cRes`, `cSnd`, `cScene`, and remainder
+ * `cOthers`). Because host OS thread scheduling differs from Horizon's cooperative core pinning, transient task
+ * heaps in `cSys` overlap before trimming and exhaust `AppSysHeap` during boot; we shift `64 MiB` (`kSysExtra`)
+ * from `cOthers` into `cSys` (plus `8 MiB` into `cScene` on 3.0.3 for Kapp'n's open-sea cloud vertex buffers).
+ * Matching the exact read-only table bytes also fingerprints which ACNH update is loaded at runtime.
+ */
 #ifndef NX_GAMES_ACNH_BUDGET_H
 #define NX_GAMES_ACNH_BUDGET_H
 

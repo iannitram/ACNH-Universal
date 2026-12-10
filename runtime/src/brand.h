@@ -1,7 +1,9 @@
-// The name players see: "ACNH Universal" (#401; upstream is now Project Dodo). Shown text only:
-// window titles, dialogs, shortcuts, the bug report. The executables, the app id io.github.acnhrecomp, the data and
-// config folders, the release assets and the repository keep their acnhrecomp names, so installed copies, saves and
-// the 0.11.0 updater keep working.
+/**
+ * @file brand.h
+ * @brief Canonical user-facing product name (`"ACNH Universal"`) and window-title helper (`#401`).
+ *
+ * Centralizes display branding across desktop windows, dialogs, bug reports, and UI headers while leaving internal compatibility identifiers intact.
+ */
 #pragma once
 
 #include <string>

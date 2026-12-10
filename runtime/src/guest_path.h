@@ -1,4 +1,9 @@
-// A path the game gives, inside the folder of its mount (files/mod.rs resolve).
+/**
+ * @file guest_path.h
+ * @brief Path-traversal sanitizer normalizing guest Horizon mount paths (`rom:/...`, `save:/...`) inside host folders.
+ *
+ * Collapses `.` / `..` components and rejects escapes outside the mount root (`tests/guest_path_test.cpp`).
+ */
 #pragma once
 
 #include <string>

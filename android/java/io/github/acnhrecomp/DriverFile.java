@@ -1,7 +1,3 @@
-// An imported GPU driver put in drivers/ (Picker.java), where the game loads the first .so file (custom_driver_file in
-// platform_android.cpp: its name ends in a lowercase ".so", sorted by the names' bytes). Nothing of Android is used
-// here: tests/DriverFileTest.java runs it on a PC. A phone's shared storage ignores case in names ("A.so" and "a.so" are
-// one file there) and the app's own folder does not, so this works on both without asking which one it is.
 package io.github.acnhrecomp;
 
 import java.io.File;
@@ -11,10 +7,18 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
+/**
+ * Pure-Java installer for custom Adreno/Turnip Vulkan driver shared libraries ({@code drivers/*.so}).
+ *
+ * <p>Kept free of Android framework dependencies so {@code tests/DriverFileTest.java} can exercise
+ * both case-sensitive (private app storage) and case-insensitive (shared storage) filesystem semantics
+ * on desktop CI. Ensures the newly imported {@code .so} becomes the lexicographically first lowercase
+ * {@code .so} loaded by {@code libadrenotools} before retiring previously installed driver files.
+ */
 final class DriverFile {
     private DriverFile() {}
 
-    // What the file system does, so the test can have one that ignores case.
+    /** Minimal filesystem abstraction enabling deterministic case-folding tests without Android APIs. */
     interface Disk {
         String[] list(File dir);  // null: it could not be read
         boolean rename(File from, File to);  // over a file already there, in one step
@@ -30,6 +34,11 @@ final class DriverFile {
     // `tmp` (checked, in `dir`) becomes the driver the game loads, named after `wanted`: "ok:<name>" or "error:<why>".
     // The others are removed only once the new one is seen in the folder under a name the game loads. A file whose name
     // differs from the new one's only in case is never removed: it may be the new one.
+    /**
+     * Atomically promote a validated temporary driver file {@code tmp} in {@code dir} to the active driver slot.
+     *
+     * @return {@code "ok:<installed_name>"} on success, or {@code "error:<reason>"} while preserving existing drivers.
+     */
     static String install(Disk disk, File dir, File tmp, String wanted) {
         String[] there = disk.list(dir);
         if (there == null) {

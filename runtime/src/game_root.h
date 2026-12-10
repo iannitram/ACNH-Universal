@@ -1,11 +1,9 @@
-// Where the game's files are read from, without SDL or a bundle. The rule is one pure function, so it is tested on
-// every runner (tests/game_root_test.cpp).
-//
-// The owner's rulings of 2026-11-18 put the prepared game inside each Apple app, read-only, and his saves, settings
-// and logs outside it in the data root. NX_GAME_ROOT, set by the Mac app's launcher, wins; else on Apple a game/
-// folder beside SDL's base (Contents/Resources/ in the Mac app, the .app folder on iOS) holding analysis/main.bin is
-// the game root; else, on iOS, the game the app downloaded at first start (Library/Application Support/game, issue
-// #231) when it holds analysis/main.bin; else the data root, as Linux, Windows, Android and a development build read.
+/**
+ * @file game_root.h
+ * @brief Pure-function resolver (`resolve_game_root`) locating the read-only prepared game directory across platforms.
+ *
+ * Separates read-only prepared game assets (`plat::game_root()`) from writable user saves/mods/settings (`plat::data_root()`, `tests/game_root_test.cpp`).
+ */
 #pragma once
 
 #include <string>

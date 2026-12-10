@@ -1,6 +1,9 @@
-// SPIR-V reflection of the offline-translated shaders, and the translator harness's resource records
-// (nvn_shaders.h, docs/nvn/TRANSLATOR.md "Runtime side"). Split from nvn_shaders.cpp (700-line rule); the naming
-// rules it reads are described at the top of that file.
+/**
+ * @file nvn_spirv_reflect.cpp
+ * @brief Single-pass SPIR-V binary reflector extracting entry points, stage inputs/outputs, and NVN descriptor-binding mappings.
+ *
+ * Decodes both raw SPIR-V decorations and optional `spirv_harness` resource metadata footers into `ShaderReflection`.
+ */
 #include "nvn_shaders.h"
 
 #include <algorithm>

@@ -1,5 +1,12 @@
-// projection_project (the tool ring steady under DLSS / FSR): Rafacasari/ACNHRecomp d90a9ad (MIT),
-// https://github.com/Rafacasari/ACNHRecomp/commit/d90a9ad96c752501c484aab062e4cd42dc58eb02 (#741).
+/**
+ * @file nvn_ultrawide.cpp
+ * @brief ACNH camera frustum hooks, `nn::ui2d` safe-edge layout expansion, screen-target generation resizing, and shadow-map halving.
+ *
+ * Hooks `sead::PerspectiveProjection` and `sead::OrthoProjection` on the game thread so wider/taller displays reveal true Hor+/Vert+ world geometry without stretching UI elements.
+ *
+ * Attribution: projection_project (the tool ring steady under DLSS / FSR): Rafacasari/ACNHRecomp d90a9ad (MIT),
+ * Attribution: https://github.com/Rafacasari/ACNHRecomp/commit/d90a9ad96c752501c484aab062e4cd42dc58eb02 (#741).
+ */
 #include "nvn_ultrawide.h"
 #include "nx/env_flag.h"
 #include "nvn_aspect.h"

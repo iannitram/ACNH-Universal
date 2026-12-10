@@ -1,4 +1,9 @@
-// What nn::ldn (services/ldn.rs), nn::socket on its network (hle_vsock.cpp) and the link (ldn_link.cpp) share.
+/**
+ * @file hle_ldn.h
+ * @brief Shared `nn::ldn` Local Play structures (`NetworkInfo`, `NodeInfo`) and LAN/virtual-socket coordination hooks.
+ *
+ * Matches Horizon's binary `nn::ldn` packet layouts across `services/ldn.rs`, `ldn_link.cpp`, and `hle_vsock.cpp` (`docs/LOCAL_PLAY.md`).
+ */
 #pragma once
 #include <cstdint>
 #include <string>

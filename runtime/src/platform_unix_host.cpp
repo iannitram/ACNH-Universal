@@ -1,11 +1,9 @@
-// The Linux, macOS and iOS host glue shared by the Unix players: the C++ the Rust SDL loop and the
-// Rust entry point call. The window, input sampling, audio and the event loop live in Rust
-// (crates/runtime/src/platform/sdl); the OS calls in crates/runtime/src/platform/unix.rs. Here is
-// what must stay C++: the settings-screen and touch hooks, the config/loader/boot calls, the iPad's
-// `game_root` (choose_game_root) and the crash dump (dladdr, the guest registers, nx::backtrace).
-//
-// The per-OS entry point and crash handler are in crates/runtime/src/platform/unix_main.rs (Linux,
-// macOS and iOS).
+/**
+ * @file platform_unix_host.cpp
+ * @brief Linux, macOS, and iOS C++ host callbacks invoked by the Rust SDL3 entry point (`crates/runtime/src/platform/unix_main.rs`).
+ *
+ * Wires boot preparation, dynamic game-library loading (`load_game_or_explain`), iOS `game_root` / touch hooks, and UI/input polling into the Rust main loop.
+ */
 #include <dlfcn.h>
 #include "nx/env_flag.h"
 #include <signal.h>

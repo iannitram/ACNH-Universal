@@ -1,6 +1,9 @@
-// Pipelines and the resources draws read (docs/NVN.md, N4-N6): shader modules, descriptor-set and pipeline
-// layouts, graphics pipelines keyed by their state, samplers, and sampled textures (untiled and uploaded on first
-// use). Used by nvn_draw.cpp, under the GPU lock.
+/**
+ * @file nvn_pipeline.h
+ * @brief Vulkan descriptor-set layouts (`ProgramLayout`), byte-hashed `PipelineKey`, graphics/compute pipeline caches, and texture upload interfaces.
+ *
+ * Defines the 4-set translator binding ABI (`set 0` UBOs with dynamic ring offsets, `set 1` SSBOs, `set 2` combined textures/samplers, `set 3` storage images) and 4-lane `ByteKeyHash`.
+ */
 #pragma once
 
 #include <cstddef>

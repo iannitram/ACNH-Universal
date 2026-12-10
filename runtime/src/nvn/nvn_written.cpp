@@ -1,10 +1,9 @@
-// Compute results within a submit (docs/nvn/GLITCH-PLAN.md G5). A storage buffer a compute shader writes is a copy in
-// the upload buffer, written back to guest memory once the submit completed. Each binding used to get a copy of its
-// own: later draws and dispatches of the submit read the guest bytes from before the dispatch, two dispatches writing
-// one buffer overwrote each other at write-back, and indirect dispatch arguments were read before the GPU wrote them.
-// Here the submit keeps one copy per written guest range (the ranges are disjoint, keyed by host address). Writers and
-// readers of a range bind that copy; ranges that meet are merged into a new copy on the GPU (vkCmdCopyBuffer, so in
-// command order); each range is written back once. NX_COMPUTE_SEPARATE=1: the previous behaviour.
+/**
+ * @file nvn_written.cpp
+ * @brief Intra-submit GPU compute write tracking, indirect-dispatch forwarding, and post-fence guest-memory write-backs (`GLITCH-PLAN.md`, G5).
+ *
+ * Tracks storage-buffer ranges written by compute dispatches so subsequent draws/indirect dispatches in the same submit read the GPU-produced bytes rather than stale guest RAM, then copies final results back to guest RAM after the fence.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <algorithm>

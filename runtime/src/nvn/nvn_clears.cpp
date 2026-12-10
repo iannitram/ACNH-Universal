@@ -1,14 +1,9 @@
-// Clears (split from nvn_draw.cpp). A clear of targets other than the open pass's used to end it and begin a pass on
-// the new targets with every attachment loaded, then clear with a vkCmdClearAttachments quad: ~36 passes per course
-// frame, each a full-resolution load on a tile GPU for data the clear then overwrote. Such a clear is now kept
-// pending and becomes the loadOp CLEAR of the pass the next draw begins on the same targets (same extent, so the
-// same area as the quad). Anything else first (a draw on other targets or sampling a cleared image, a dispatch, a
-// copy, the submit's end) clears it in a pass of its own with no draw (docs/nvn/DEBUG.md #47).
-// NX_EAGER_CLEARS=1: the old way (bisecting).
-// Clears are scissored and channel-masked, as on Maxwell (G6): a clear inside a scissor smaller than its target, or
-// with some channels masked off, is never a loadOp; it runs in the pass, with vkCmdClearAttachments on the scissor
-// rectangle, or, masked, a fullscreen draw with that write mask (nvn_mask_clear.cpp). NX_CLEARS_SCISSOR=1 (off: it broke the course) and
-// NX_CLEARS_NO_MASK=1: whole-target and all-channel clears, the old way (bisecting).
+/**
+ * @file nvn_clears.cpp
+ * @brief Deferred NVN attachment clear coalescing (`nvnCommandBufferClearColor` / `ClearDepthStencil`).
+ *
+ * Queues full-target clears until the target's next render pass begins (folding them into `VK_ATTACHMENT_LOAD_OP_CLEAR` instead of breaking open passes), and flushes unclaimed clears before sampling or transfers.
+ */
 #include <unordered_set>
 #include "nx/env_flag.h"
 #include <algorithm>

@@ -1,3 +1,9 @@
+/**
+ * @file amiibo_import.cpp
+ * @brief POSIX/host implementation of atomic Amiibo `.bin` dump validation and import (`tests/amiibo_import_test.cpp`).
+ *
+ * Rejects non-Amiibo sizes and writes validated dumps atomically via temporary files.
+ */
 #include "amiibo_import.h"
 
 #include <cerrno>

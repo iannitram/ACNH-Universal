@@ -1,5 +1,9 @@
-// Thin C++ wrapper forwarding nn::audio HLE (AudioOut, AudioIn, AudioRenderer,
-// device enumeration, and I3DL2 reverb bypass) to crates/runtime/src/audio.rs.
+/**
+ * @file audio_wrapper.cpp
+ * @brief Thin C++ FFI forwarding layer for `nn::audio` HLE (`AudioOut`, `AudioIn`, `AudioRenderer`, I3DL2 reverb) -> `crates/runtime/src/audio/`.
+ *
+ * Registers `NX_HLE` intercepts for `nn::audio` SDK symbols and forwards mixing/DSP graph updates across `<acnh_runtime.h>`.
+ */
 #include <algorithm>
 #include <chrono>
 #include <cstring>

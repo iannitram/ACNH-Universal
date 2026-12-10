@@ -1,4 +1,9 @@
-// The display's vblanks as ticks of 60 Hz (services/fonts_vi.rs). No OS calls here: tests/pacing_test.cpp.
+/**
+ * @file vblank_rate.h
+ * @brief Pure-function 60 Hz virtual VBlank divider/pacer over arbitrary host display refresh rates (`tests/pacing_test.cpp`).
+ *
+ * Maps 60/90/120/144/165/240 Hz host displays cleanly onto guest VSync ticks.
+ */
 #pragma once
 #include <algorithm>
 #include <cmath>

@@ -1,5 +1,9 @@
-// Thin C++ wrapper forwarding nx::memory_*, nx::vm_*, nx::kernel_alloc, nx::plat::write_watch_*,
-// and nx::plat::start_memory_guard / memguard_overlap_ns to crates/runtime/src/memory.rs.
+/**
+ * @file memory_wrapper.cpp
+ * @brief Thin C++ FFI forwarding layer for guest virtual-memory management (`memory_init`, `vm_set`, `vm_query`, `kernel_alloc`, write watches) -> `crates/runtime/src/memory/`.
+ *
+ * Bridges Horizon `svcQueryMemory` / `svcSetHeapSize` / `svcMapMemory` tracking and Windows VEH / POSIX signal write-watch guards.
+ */
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>

@@ -1,11 +1,9 @@
-// The player's check of the CPU, before any of its own code runs (Linux: .preinit_array, before the constructors of
-// every library; Windows: a C initializer, before the C++ ones). The player is built for x86-64-v3, or for x86-64-v2 as
-// acnh_compat (CMake's NX_X86_LEVEL): on a CPU without that level it would stop at its first such instruction
-// (SIGILL, 0xc000001d) with no word why. Instead, <this executable>_compat beside it is started in its place when
-// there is one (the packages carry it) and the CPU has x86-64-v2, else it says what this CPU lacks. Built without the
-// level's flags (CMake's nx_add_cpu_guard), so this file runs on any x86-64. It uses no inline function or template
-// with external linkage (std::wstring, the UCRT's printf): the linker could take its copy from a file built for the
-// level. The launcher starts the right player itself (app/).
+/**
+ * @file cpu_guard.cpp
+ * @brief Pre-`main` x86-64 ISA guard (`.preinit_array` on ELF Linux, CRT `.CRT$XIB` initializer on Windows, `#503`).
+ *
+ * Runs before any C++ static constructor compiled with AVX2/BMI2 so launching the `v3` binary on an older CPU shows a clear message pointing to `acnh_compat` instead of crashing with `SIGILL`.
+ */
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(NX_X86_LEVEL_BUILT)
 
 #include "x86_level.h"

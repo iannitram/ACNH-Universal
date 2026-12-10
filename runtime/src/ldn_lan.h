@@ -1,4 +1,9 @@
-// This computer on the local network, for local play (ldn_lan.cpp): shared by the game and the launcher.
+/**
+ * @file ldn_lan.h
+ * @brief Local-network IPv4 interface discovery and remote peer probe (`address_check_*`) for the Online/Local Play tab.
+ *
+ * Lets players view/copy their LAN/VPN address and test reachability of a friend's host island (`ldn_mitm` UDP scan).
+ */
 #pragma once
 #include <cstdint>
 #include <string>

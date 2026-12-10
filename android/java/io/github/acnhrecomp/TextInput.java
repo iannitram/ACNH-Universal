@@ -1,8 +1,3 @@
-// The phone's keyboard for the settings screen's text fields while the game runs (the Online page: a friend's address,
-// a friend code). NativeActivity's own view is not a text editor and never has the focus, so the system keyboard did
-// not show for it (Discord, One UI). platform_android.cpp adds this 1 x 1 view over it (it draws nothing), shows the
-// keyboard on it while a field is edited and hides it after; what is typed goes to the field through nativeText and
-// nativeKey, which platform_android.cpp registers.
 package io.github.acnhrecomp;
 
 import android.content.Context;
@@ -20,6 +15,14 @@ import android.view.inputmethod.InputMethodManager;
 
 import java.nio.charset.StandardCharsets;
 
+/**
+ * Invisible {@code 1x1} focusable {@link View} enabling the Android soft keyboard (IME) inside Dear ImGui
+ * text fields while {@code NativeActivity} is running.
+ *
+ * <p>{@code NativeActivity}'s surface view is not an {@link InputConnection} editor, causing Samsung One UI
+ * and Gboard to ignore soft-input requests. Attaching this view on demand forwards committed UTF-8 bytes
+ * (preserving surrogate-pair emoji) and backspace/delete/enter key events straight to {@code nx::ui}.
+ */
 public class TextInput extends View {
     private static native void nativeText(byte[] utf8);  // characters typed, at the field's cursor
     private static native void nativeKey(int keyCode);   // KeyEvent.KEYCODE_DEL, KEYCODE_FORWARD_DEL or KEYCODE_ENTER

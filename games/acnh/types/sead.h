@@ -1,4 +1,10 @@
-// sead, the engine
+/**
+ * @file sead.h
+ * @brief Guest AArch64 memory layouts for Nintendo's `sead` engine primitives (`OffsetList`, `Delegate`, `Heap`, `Projection`, `PerspectiveProjection`, `OrthoProjection`, `LookAtCamera`).
+ *
+ * Provides thread-tear-bounded `OffsetList::items<T>(cap)` iteration and verified field offsets for heap diagnostics,
+ * ultrawide Hor+/Vert+ frustum scaling, and temporal AA sub-pixel camera jitter + view-matrix reprojection.
+ */
 #pragma once
 
 #include <cstddef>

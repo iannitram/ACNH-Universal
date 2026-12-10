@@ -1,4 +1,10 @@
-// The game's own classes. The names of the unnamed ones are descriptions.
+/**
+ * @file game.h
+ * @brief Guest AArch64 memory layouts for ACNH's custom touch/cursor UI tree (`TouchEvent`, `TouchNode`, `TouchSlot`, `guiTouchManager`).
+ *
+ * Enables `games/acnh/pointer.cpp` to drive NookPhone apps, custom design grids, keyboards, and inventory slots
+ * accurately with mouse clicks, hover coordinates, and touch taps across ultrawide and standard aspect ratios.
+ */
 #pragma once
 
 #include <cstddef>

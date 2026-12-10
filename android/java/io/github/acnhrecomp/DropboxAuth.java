@@ -1,16 +1,3 @@
-// Dropbox sign-in, for the save sync (issue #81) and the in-app game download (issue #230; SPEC M18 and the Dropbox
-// exception). Both use save-relay's Dropbox app (owner's choice, 2026-11-23: "Reuse Save Relay's app"): an App
-// folder app, so the token reaches only that app's own folder, Apps/<app>/, where save-relay keeps the island and the
-// prepared game's files wait in acnh-universal-game/android/. The sign-in is save-relay's own (its C interface,
-// save_relay_sign_in_start / _finish, through org.saverelay.SaveRelay): OAuth 2 with PKCE, no client secret, its
-// scopes (account_info.read, files.metadata.read/write, files.content.read/write), the browser coming back to the
-// redirect save-relay registered, http://127.0.0.1:53710/, which a small server in this app answers and hands to
-// save-relay. save-relay exchanges the code and files the refresh token in the app's credential store (Relay); the
-// game download reads it from there too. One sign-in serves both (owner's decision, 2026-11-23): signing in for the
-// download turns save sync on too, so the player never signs in twice. "Turn off save sync" stops the syncing only
-// (the token stays for the download); "Sign out of Dropbox" ends both. An install signed in before this, for the
-// download only (read-only scopes, its refresh token in the private preferences), keeps downloading with that token;
-// save sync asks it to sign in once more. Nothing of the sign-in leaves the device but the calls to Dropbox.
 package io.github.acnhrecomp;
 
 import android.content.Context;
@@ -32,6 +19,15 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
+/**
+ * OAuth 2.0 PKCE Dropbox authentication shared by cloud save sync ({@link Relay}, #81) and in-app
+ * prepared-game download ({@link GameDownload}, #230 / SPEC M18).
+ *
+ * <p>Uses {@code save-relay}'s public App-Folder PKCE client (scoped strictly to {@code Apps/<app>/},
+ * with zero embedded client secret) and a transient loopback listener on {@code 127.0.0.1:53710} so one
+ * browser sign-in authorizes both save synchronization and user-owned prepared-game downloads while
+ * preserving backward compatibility with legacy read-only download tokens.
+ */
 final class DropboxAuth {
     // save-relay's Dropbox app key (save-relay src/clients.rs: a public PKCE client, App folder access).
     static final String APP_KEY = "p8xhxihp8s3gb33";
@@ -49,6 +45,7 @@ final class DropboxAuth {
         return relay != null ? relay : prefs(c).getString("refresh", "");
     }
 
+    /** Return {@code true} when either {@code save-relay} or legacy preferences hold a Dropbox refresh token. */
     static boolean signedIn(Context c) { return !refresh(c).isEmpty(); }
 
     // True on an install updated from the download-only sign-in (0.11.0-audio or earlier): a read-only refresh token

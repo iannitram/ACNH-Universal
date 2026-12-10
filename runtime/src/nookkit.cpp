@@ -1,35 +1,11 @@
-// NookKit JSON patches (https://github.com/acnhmodding/nookkit): JSON files in a mod's romfs/NookKit/<kind>/, as
-// NookKit's Skyline plugin reads them from content:/NookKit/<kind>:
-//   Message  messages of the Message/<Archive>_<Locale>.sarc.zs archives (replaced or added)
-//   Bcsv     rows of the Bcsv/<Table>.bcsv tables (replaced or added)
-//   Pack     whole BYML files inside the Pack/<Archive>.pack archives (replaced)
-// NookKit's other parts (pages, key guides, sequences, lists) are an API for Rust plugins, not data.
-//
-// NookKit hooks the game's loaders (MessageFile::findText, BcsvMgr::loadResource, FileCache::insert), at addresses
-// known for 3.0.3 only. Here nothing of the game is hooked and no file is written: when the RomFS mounts, each file a
-// patch touches is rebuilt in memory from the game's own (or a LayeredFS mod's) and served instead as a virtual file
-// (files/mod.rs), on every version of the game. The game sizes the buffers of these files from
-// System/Resource/ResourceSizeTable.srsizetable (a few hundred bytes to spare), so the entry of a file that grew is
-// raised the same way, in memory.
-//
-// Each kind loads its files in name order within a mod, mods from the last listed to the first, so the first listed
-// mod wins a label, row or file, as it wins a file in LayeredFS. A file name a higher mod also has is hidden.
-//
-// Message: a patch file holds one patch or an array of them (NookKit's nookkit-formats/src/msbt/patch.rs):
-//   { "file": "Version", "archive": "LayoutMsg", "messages": [
-//       { "label": "0001", "text": { "default": "NookKit + Ver.", "EUru": "..." }, "attributes": { "like": "0002" } } ] }
-// "file" is the msbt's name in its archive, without ".msbt"; "archive" is optional (the archive that holds the file is
-// looked up then). "text" is keyed by locale (USen, EUru, JPja, ...) or "default", with NookKit's {{...}} tags.
-// "attributes": {"like": "<label>"} copies another label's ATR1 entry, {"hex": "..."} is the entry itself; a new
-// label without them gets zeros.
-//
-// Bcsv (nookkit-formats/src/bcsv/patch.rs): { "file": "ItemParam", "rows": [ { "UniqueID u16": 2, ... }, ... ] }. A row
-// maps column names (their CRC32 is the column's hash) or "0x%08X" hashes to a number, a string (text for a
-// "... stringN" column, hex bytes otherwise) or {"crc32": "..."} / {"mmh3": "..."}, a string's hash.
-//
-// Pack (nookkit-formats/src/byml/patch.rs, Heaven Tool's PackPatch):
-//   { "file": "Param/NpcHouse/wol13.byml", "archive": "StaticParam", "data": { ...the whole file as plain JSON... } }
-// An integer is an Int (an Int64 past 32 bits), a number with a point or an exponent a Float.
+/**
+ * @file nookkit.cpp
+ * @brief In-memory NookKit mod compiler (`SARC`, `MSBT`, `BCSV`, `BYML`, Zstandard) compatible with NookKit JSON mod packs.
+ *
+ * Parses `romfs/NookKit/` JSON patches across enabled mods, edits binary Nintendo container formats in memory, and registers the patched `.sarc.zs` archives via `add_virtual_file`.
+ *
+ * Attribution: NookKit JSON patches (https://github.com/acnhmodding/nookkit): JSON files in a mod's romfs/NookKit/<kind>/, as
+ */
 #include "nookkit.h"
 
 #include <zstd.h>

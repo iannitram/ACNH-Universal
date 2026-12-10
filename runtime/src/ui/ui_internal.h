@@ -1,4 +1,9 @@
-// Between ui.cpp (input, main thread) and settings.cpp (pages, presenter thread).
+/**
+ * @file ui_internal.h
+ * @brief Internal key-capture and keyboard-layout label bridge between `ui.cpp` (main thread) and `settings.cpp` (presenter thread).
+ *
+ * Lets the Controls tab capture raw SDL scancodes for custom keybindings while displaying localized physical key names (e.g. QWERTZ/AZERTY).
+ */
 #pragma once
 
 #include <string>

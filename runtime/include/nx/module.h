@@ -1,4 +1,11 @@
-// Tables the recompiler emits for a module.
+/**
+ * @file module.h
+ * @brief Static recompiler metadata tables (`FuncEntry`, `Reloc`, `Symbol`, `ModuleInfo`) emitted into `table.cpp`.
+ *
+ * Part of `NX_GAME_ABI`: both the host player executable and any folder-loaded game shared library
+ * (`libacnh_game.{so,dylib}` / `acnh_game.dll`) must agree byte-for-byte on these layouts so `crates/runtime/src/loader`
+ * can map NSO segments, apply AArch64 dynamic relocations, build the indirect-call dispatch table, and run `init_array`.
+ */
 #pragma once
 
 #include <cstddef>
@@ -8,11 +15,13 @@
 
 namespace nx {
 
+/** @brief Mapping from a module-relative AArch64 guest PC offset to its recompiled C++ function pointer. */
 struct FuncEntry {
     uint64_t offset;  // module-relative guest address
     Fn fn;
 };
 
+/** @brief Dynamic ELF relocation entry emitted from the NSO's `.rela.dyn` / `.rela.plt` sections. */
 struct Reloc {
     uint64_t offset;
     uint32_t type;
@@ -20,6 +29,7 @@ struct Reloc {
     int64_t addend;
 };
 
+/** @brief Dynamic symbol table (`.dynsym`) record used for cross-module linking and `NX_HLE` intercepts. */
 struct Symbol {
     const char* name;
     uint64_t value;
@@ -29,6 +39,7 @@ struct Symbol {
     uint8_t imported;
 };
 
+/** @brief Complete static descriptor emitted per recompiled Switch NSO module (`nx_module_main`, `nx_module_sdk`, ...). */
 struct ModuleInfo {
     const char* name;
     uint64_t base;  // load address the code was generated for

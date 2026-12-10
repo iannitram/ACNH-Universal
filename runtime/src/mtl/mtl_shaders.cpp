@@ -1,4 +1,12 @@
-// SPIR-V -> MSL for the Metal backend (mtl_shaders.h).
+/**
+ * @file mtl_shaders.cpp
+ * @brief SPIRV-Cross MSL 3.0 translation implementation (`msl_from_spirv`).
+ *
+ * Configures Tier 1 argument buffers with `force_active_argument_buffer_resources = true` so every shader
+ * sharing a descriptor-set layout observes identical Metal argument-buffer offsets regardless of dead bindings,
+ * and leaves `flip_vert_y = false` because NVN upper-left clip-space orientation is handled by the negative-height
+ * viewport transform.
+ */
 #include "mtl/mtl_shaders.h"
 
 #include <spirv_msl.hpp>

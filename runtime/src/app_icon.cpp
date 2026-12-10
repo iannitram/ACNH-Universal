@@ -1,6 +1,9 @@
-// The app's icon on its windows (computers): the taskbar's and the title bar's on Windows and Linux (X11), the Dock's
-// on macOS for the game started by the launcher. Wayland takes it from the .desktop file named after the app id.
-// From assets/acnhrecomp.png, as 128x128 RGBA (app_icon_rgba.inc).
+/**
+ * @file app_icon.cpp
+ * @brief Desktop window and macOS Dock application icon loader (`set_window_icon`).
+ *
+ * Applies the embedded Project Dodo / ACNH Universal RGBA emblem to SDL3 windows on Windows, Linux (X11/Wayland), and direct-launched macOS binaries.
+ */
 #include <SDL3/SDL.h>
 
 namespace nx::plat {

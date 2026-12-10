@@ -1,6 +1,9 @@
-// What the device offers that the Android performance plan (docs/nvn/android-perf/PLAN.md, phase 0) decides on:
-// descriptor and pipeline extensions (R3, P1), dynamic state, present timing (P2), and the memory types (R5: is there
-// a host-cached one for reading compute results back). Logged once, when the device is made.
+/**
+ * @file nvn_caps.cpp
+ * @brief Vulkan physical-device capability probe and diagnostic logger (`docs/nvn/android-perf/PLAN.md`).
+ *
+ * Logs descriptor-indexing, dynamic-rendering, push-descriptor, driver properties, and memory-heap limits to guide mobile/desktop performance tuning and bug reports.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <cstdlib>

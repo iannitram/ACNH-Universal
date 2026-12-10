@@ -1,8 +1,9 @@
-// A janitor thread for work that need not hold up the replay (docs/nvn/android-perf/PHASE4.md C2b): resetting a
-// retired slot's command pool and descriptor pool. On Adreno vkResetCommandPool frees the driver's per-pass objects,
-// ~1.2 ms per course frame on the replay thread. A retired slot is not touched again until frame_begin takes it, so
-// its pools can be reset here meanwhile (Vulkan's external synchronisation holds: one thread at a time), and
-// frame_begin waits for the slot's flag, which is normally set long before. NX_JANITOR=0: the resets stay inline.
+/**
+ * @file nvn_janitor.cpp
+ * @brief Background janitor thread offloading retired command-pool resets and descriptor cleanup off the hot replay thread (`PHASE4.md`, C2b).
+ *
+ * Prevents driver-side `vkResetCommandPool` / `vkResetDescriptorPool` latency spikes from stalling frame pacing on mobile Vulkan drivers.
+ */
 #include <condition_variable>
 #include "nx/env_flag.h"
 #include <cstdlib>

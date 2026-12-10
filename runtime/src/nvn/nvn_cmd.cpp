@@ -1,12 +1,9 @@
-// NVN command buffers (docs/NVN.md, N3): recording. Each nvnCommandBuffer* call appends a Cmd to the buffer's list;
-// nvnCommandBufferEndRecording turns the list into an NVNcommandHandle, which the game submits (possibly many times)
-// or calls from other command buffers. Replaying into Vulkan is nvn_vk.cpp's job.
-//
-// Signatures from the game's call sites (nvn_trace.txt): SetRenderTargets(cmd, n, const NVNtexture* const* colors,
-// const NVNtextureView* const* views, const NVNtexture* depth, const NVNtextureView* depthView);
-// ClearColor(cmd, int index, const float* rgba, int channelMask); ClearDepthStencil(cmd, float depth [s0],
-// NVNboolean depthMask, int stencil, int stencilMask); SetViewport / SetScissor(cmd, int x, int y, int w, int h);
-// CallCommands(cmd, int count, const NVNcommandHandle*).
+/**
+ * @file nvn_cmd.cpp
+ * @brief NVN command-buffer recording (`nvnCommandBufferBeginRecording` .. `EndRecording`, `docs/NVN.md`, N3).
+ *
+ * Appends compact `Cmd` opcodes into host command lists keyed by guest command-handle tokens and filters redundant engine clear-on-bind calls marked by `nvn_mark_bind_clear()`.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

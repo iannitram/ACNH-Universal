@@ -1,10 +1,11 @@
-// Boolean NX_* environment switches (issue #752).
-//
-// One rule for every on/off switch: 0, false, off, no or an empty value mean off, any other value means on,
-// ignoring case and surrounding spaces. An unset switch takes the default its caller passes, so each switch
-// keeps the default it had when it only checked "is it set". The Rust crates read their switches through
-// crates/envflag (acnh-envflag), which follows the same rule; tests/env_flag_test.cpp and that crate's tests
-// check the same values.
+/**
+ * @file env_flag.h
+ * @brief Canonical C++ parser for boolean `NX_*` environment switches (parity with `crates/envflag`, #752).
+ *
+ * Enforces a single case-insensitive, whitespace-trimmed boolean grammar across the entire C++ and Rust runtime:
+ * `""`, `"0"`, `"false"`, `"off"`, and `"no"` evaluate to `false`; every other non-empty string evaluates to
+ * `true`; and an unset variable returns the caller-supplied `unset` default. Guarded in CI by `tests/env_flag_check.sh`.
+ */
 #pragma once
 
 #include <cstdlib>
@@ -12,7 +13,7 @@
 
 namespace nx {
 
-// true unless value is one of the off words (0, false, off, no) or empty. nullptr counts as empty.
+/** @brief Parse a raw C string according to the `NX_*` boolean switch rule (`nullptr`/empty/`0`/`false`/`off`/`no` -> `false`). */
 inline bool env_flag_value(const char* value) {
     if (!value) return false;
     auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; };
@@ -33,7 +34,7 @@ inline bool env_flag_value(const char* value) {
     return !(b == e || is("0") || is("false") || is("off") || is("no"));
 }
 
-// The switch name: `unset` when it is not in the environment, else its value through env_flag_value.
+/** @brief Read environment variable `name` as a boolean switch, returning `unset` when absent from the environment. */
 inline bool env_flag(const char* name, bool unset = false) {
 #if defined(__clang__)
 #pragma clang diagnostic push

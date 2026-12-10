@@ -1,3 +1,9 @@
+/**
+ * @file test_virtual_pad.cpp
+ * @brief Implementation of the scripted virtual SDL3 gamepad timeline parser and driver (`test_virtual_pad.h`).
+ *
+ * Supports standalone parser testing under `NX_TEST_VIRTUAL_PAD_STANDALONE` (`tests/test_virtual_pad_test.cpp`).
+ */
 #include "test_virtual_pad.h"
 
 #include <iterator>

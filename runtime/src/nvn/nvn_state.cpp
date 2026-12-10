@@ -1,16 +1,9 @@
-// NVN command buffers (docs/NVN.md, N6): binds, state objects and draws, recorded for nvn_draw.cpp to replay.
-//
-// State objects are plain structs of the SDK driver; they are decoded here, while recording, through its getters
-// (the game reuses its structs right after binding them). Signatures from the game's call sites (nvn_trace.txt):
-//   BindProgram(cmd, program, stageBits)            BindUniformBuffer(cmd, stage, index, address, size)
-//   BindStorageBuffer(cmd, stage, index, address, size)   BindTexture(cmd, stage, index, handle)
-//   BindVertexBuffer(cmd, index, address, size)     BindVertexAttribState(cmd, count, const state*)  (4 bytes each)
-//   BindVertexStreamState(cmd, count, const state*) (8 bytes each)   Bind{Blend,Color,...}State(cmd, const state*)
-//   UpdateUniformBuffer(cmd, address, size, offset, dataSize, const void* data)
-//   DrawArrays(cmd, mode, first, count)             DrawElements(cmd, mode, indexType, count, indexAddress)
-//   DrawElementsBaseVertex(..., baseVertex)         DrawElementsInstanced(..., baseVertex, baseInstance, instances)
-//   DrawArraysInstanced(cmd, mode, first, count, baseInstance, instances)
-// Shader stages are numbered 0 vertex, 1 fragment (the pairs the game binds), 5 compute.
+/**
+ * @file nvn_state.cpp
+ * @brief NVN graphics state-object decoders (`BlendState`, `ColorState`, `ChannelMaskState`, `MultisampleState`, `PolygonState`, `DepthStencilState`, `VertexAttribState`, `VertexStreamState`) and draw command recorders.
+ *
+ * Queries bitfields through the game's own recompiled `sdk` NVN getters and records compact state/draw `Cmd` entries for `nvn_draw.cpp`.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <cstdio>

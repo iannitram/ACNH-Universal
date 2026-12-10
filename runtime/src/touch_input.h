@@ -1,12 +1,9 @@
-// The on-screen touch controls of the iPhone and iPad player (platform_unix_host.cpp, TARGET_OS_IPHONE): fingers in, the pad
-// the game reads and the circles the present pass draws out. It is the Android host's touch path
-// (platform_android_input_wrapper.cpp) without Android: the same layout and hit test (Rust input module, via input_wrapper.cpp), the same
-// stick on the left half that also holds the run button past its ring, the same shapes (nvn_present.cpp draws them).
-// The differences are the safe area (the layout sits inside the notch's and the home indicator's insets) and that no
-// controller may be connected (touch_safe.h controls_visible).
-//
-// Fingers arrive on the main thread; the pad is read there too (sample_input) and the shapes on the present thread,
-// so the state is under a lock.
+/**
+ * @file touch_input.h
+ * @brief iOS (`TARGET_OS_IPHONE`) multi-touch on-screen virtual controller and analog stick synthesizer.
+ *
+ * Converts normalized `UIKit`/SDL touch events into Switch `PadState` buttons/sticks and visual overlay geometry (`tests/touch_input_test.cpp`).
+ */
 #pragma once
 
 #include <cstddef>

@@ -1,20 +1,16 @@
-// Temporal anti-aliasing and upscaling (video.temporal / NX_TEMPORAL): fsr = AMD FSR 3.1, or FSR 4 where AMD's DLL
-// offers it (RDNA 2 and newer with a current driver; it decides), through the FidelityFX SDK 2.4 loader
-// (amd_fidelityfx_*_vk.dll beside the exe, private/third_party/ffx/bin, copied by the build); dlaa = NVIDIA DLSS
-// (nvn_temporal_dlss.cpp, RTX GPUs). What they need that the Switch game never made:
-//   - a jittered camera: each frame the world's sead::PerspectiveProjection gets a sub-pixel offset (Halton 2,3), put
-//     in its offset fields by the projection hook (nvn_ultrawide.cpp) before sead makes the matrix;
-//   - motion vectors: the camera's (motion.comp: the depth carried from this frame's camera to the last one's; the
-//     cameras are sead::LookAtCamera, hooked below), merged with the objects' own (nvn_spirv_motion.cpp: every
-//     pipeline keeps its clip positions a frame and its fragments write their motion), and a reactive mask from the
-//     translucent effects;
-//   - the scene before the tonemap: DLSS / FSR run on the tonemap's input (fs 64ae17e74cc3b846 / 3e1bdb382f32d6fe,
-//     set 2 binding 128, nvn_draw.cpp), so the UI, the tonemap and the HDR output stay as they are. At the picture's
-//     size the output is blitted back in place; upscaling (video.upscale) makes the scene's targets smaller
-//     (nvn_ultrawide.cpp) and the tonemap reads the picture-sized output instead (temporal_sample_redirect).
-// AMD FSR 3 frame generation (video.frame_gen = fsr) is below: its swapchain, a HUD-less picture and the UI as a layer
-// of its own. The settings screen switches all of it while the game runs. NX_TEMPORAL_TRACE=1: the cameras the hooks
-// see, once a second.
+/**
+ * @file nvn_temporal.cpp
+ * @brief Temporal anti-aliasing, upscaling (AMD FSR 3.1/4 & NVIDIA DLSS/DLAA), and FSR 3 frame generation.
+ *
+ * Synthesizes the temporal inputs that ACNH never produced natively on Switch hardware:
+ *   - Sub-pixel Halton(2, 3) camera jitter injected into `sead::PerspectiveProjection` (`nvn_ultrawide.cpp`).
+ *   - Combined camera + per-object motion vectors (`motion.comp` reprojecting depth via hooked
+ *     `sead::LookAtCamera` matrices, merged with per-vertex clip-position history from `nvn_spirv_motion.cpp`)
+ *     plus a translucent-particle reactive mask.
+ *   - Pre-tonemap evaluation (`temporal_before_tonemap`): intercepts the linear-light scene before ACNH's
+ *     tonemap shader (`64ae17e74cc3b846` / `3e1bdb382f32d6fe`) so UI, tonemapping, and HDR output remain
+ *     unblurred, either blitting back at native scale or redirecting tonemap sampling when upscaling.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <array>
@@ -1156,14 +1152,167 @@ bool temporal_is_tonemap(const std::string& fs_hash) {
     return temporal_on() && (fs_hash == "64ae17e74cc3b846" || fs_hash == "3e1bdb382f32d6fe");
 }
 
-// nvn_draw.cpp, right before the tonemap draw (no pass open, its textures gathered): `scene` is what it will sample.
+namespace {
+
+/** @brief Lazily create or refresh the depth-only `VkImageView` (`VK_IMAGE_ASPECT_DEPTH_BIT`) sampled by `motion.comp`. */
+bool temporal_ensure_depth_view(VkDevice d, const GpuImage& depth) {
+    if (g.depth_image == depth.image) return g.depth_view != VK_NULL_HANDLE;
+    if (g.depth_view) p_vkDestroyImageView(d, g.depth_view, nullptr);
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = depth.image, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = depth.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    g.depth_view = VK_NULL_HANDLE;
+    if (p_vkCreateImageView(d, &vi, nullptr, &g.depth_view) != VK_SUCCESS) return false;
+    g.depth_image = depth.image;
+    return true;
+}
+
+/** @brief Dispatch `motion.comp` to synthesize camera + object motion vectors (`g.mv`) and reactive mask (`g.reactive`). */
+void temporal_dispatch_motion_vectors(VkCommandBuffer cb, VkDevice d, const GpuImage& scene, const TemporalFrame& fr,
+                                      const M4& reproj, bool reset) {
+    VkDescriptorSet set = descriptor_set(g.set_layout);
+    VkDescriptorImageInfo di{g.sampler, g.depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo mo{VK_NULL_HANDLE, g.mv.view, VK_IMAGE_LAYOUT_GENERAL};
+    const bool objects = om.pixels != VK_NULL_HANDLE;
+    if (!objects && !om.placeholder) {
+        uint64_t addr = 0;
+        make_buffer(om.placeholder, om.placeholder_mem, addr, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    }
+    VkDescriptorBufferInfo pb{objects ? om.pixels : om.placeholder, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo ro{VK_NULL_HANDLE, g.reactive.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                                 {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                                 {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                                 {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    w[0].dstSet = set, w[0].dstBinding = 0, w[0].descriptorCount = 1;
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[0].pImageInfo = &di;
+    w[1].dstSet = set, w[1].dstBinding = 1, w[1].descriptorCount = 1;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[1].pImageInfo = &mo;
+    w[2].dstSet = set, w[2].dstBinding = 2, w[2].descriptorCount = 1;
+    w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[2].pBufferInfo = &pb;
+    w[3].dstSet = set, w[3].dstBinding = 3, w[3].descriptorCount = 1;
+    w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[3].pImageInfo = &ro;
+    p_vkUpdateDescriptorSets(d, 4, w, 0, nullptr);
+    if (objects) {
+        VkMemoryBarrier fb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        fb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, fb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
+                               &fb, 0, nullptr, 0, nullptr);
+    }
+    struct {
+        float reproj[16];  // column-major GLSL mat4
+        float jitter_size[4];
+        uint32_t objects;
+        float limit;
+        uint32_t reactive;
+        float reactive_scale;
+    } push{};
+    static const bool view = nx::env_flag("NX_TAA_MV_VIEW");
+    push.objects = (objects && !reset ? 1 : 0) | (view ? 2 : 0);
+    static const float limit =
+        std::getenv("NX_TAA_OBJECT_LIMIT") ? float(std::atof(std::getenv("NX_TAA_OBJECT_LIMIT"))) : 24.0f;
+    push.limit = limit * float(scene.height) / 1440.0f;
+    static const float reactive_scale =
+        std::getenv("NX_TAA_REACTIVE") ? float(std::atof(std::getenv("NX_TAA_REACTIVE"))) : 0.9f;
+    push.reactive = objects ? om.reactive : 0, push.reactive_scale = reactive_scale;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) push.reproj[c * 4 + r] = float(reproj[r * 4 + c]);
+    const float w_px = float(scene.width), h_px = float(scene.height);
+    push.jitter_size[0] = 2.0f * fr.jx / w_px, push.jitter_size[1] = -2.0f * fr.jy / h_px;
+    push.jitter_size[2] = w_px, push.jitter_size[3] = h_px;
+    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.motion);
+    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.layout, 0, 1, &set, 0, nullptr);
+    p_vkCmdPushConstants(cb, g.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+    p_vkCmdDispatch(cb, (scene.width + 7) / 8, (scene.height + 7) / 8, 1);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+                           nullptr, 0, nullptr);
+}
+
+/** @brief Run post-DLSS RCAS sharpening (`rcas.comp`) when `video.temporal_sharpness_pct > 0`; FSR sharpens internally. */
+GpuImage* temporal_dispatch_rcas(VkCommandBuffer cb, VkDevice d) {
+    const float sharp = std::clamp(std::atoi(config_get("video.temporal_sharpness_pct", "60").c_str()), 0, 100) / 100.0f;
+    if (backend() != Backend::Dlss || !g.rcas || !g.sharp.image || sharp <= 0.0f) return &g.out;
+    transition(cb, g.sharp, VK_IMAGE_LAYOUT_GENERAL);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+                           nullptr, 0, nullptr);
+    VkDescriptorSet set = descriptor_set(g.rcas_set);
+    VkDescriptorImageInfo src{VK_NULL_HANDLE, g.out.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo dst{VK_NULL_HANDLE, g.sharp.view, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    w[0].dstSet = set, w[0].dstBinding = 0, w[0].descriptorCount = 1;
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[0].pImageInfo = &src;
+    w[1].dstSet = set, w[1].dstBinding = 1, w[1].descriptorCount = 1;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[1].pImageInfo = &dst;
+    p_vkUpdateDescriptorSets(d, 2, w, 0, nullptr);
+    const float amount = std::exp2(-2.0f * (1.0f - sharp));
+    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.rcas);
+    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.rcas_layout, 0, 1, &set, 0, nullptr);
+    p_vkCmdPushConstants(cb, g.rcas_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &amount);
+    p_vkCmdDispatch(cb, (g.dw + 7) / 8, (g.dh + 7) / 8, 1);
+    return &g.sharp;
+}
+
+/** @brief Redirect tonemap sampling to the upscaled image or blit `result` back into `scene` at native resolution. */
+void temporal_commit_output(VkCommandBuffer cb, GpuImage& scene, GpuImage& depth, const GpuImage* screen,
+                            GpuImage* result, VkImageLayout scene_was, VkImageLayout depth_was,
+                            const TemporalFrame& fr) {
+    const VkImageLayout restore_scene =
+        scene_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : scene_was;
+    const VkImageLayout restore_depth =
+        depth_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : depth_was;
+    if (g.dw != scene.width || g.dh != scene.height) {
+        if (result->format == scene.format) {
+            VkMemoryBarrier rb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            rb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, rb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                                   1, &rb, 0, nullptr, 0, nullptr);
+            result->nvn_format = scene.nvn_format, result->uw = true, result->rendered = true,
+            result->mutable_format = false;
+            result->sx = screen ? screen->sx : scene.sx / temporal_render_ratio();
+            result->sy = screen ? screen->sy : scene.sy / temporal_render_ratio();
+            g.redirect_from = &scene, g.redirect_to = result;
+        } else {
+            static int n = 0;
+            if (n++ < 3)
+                log("nvn/temporal: the scene's format (%d) is not the output's: not upscaled", int(scene.format));
+        }
+        transition(cb, scene, restore_scene);
+        transition(cb, depth, restore_depth);
+        g.last = fr;
+        motion_frame_end(cb);
+        return;
+    }
+    transition(cb, *result, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(cb, scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit bl{};
+    bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bl.srcOffsets[1] = {int32_t(scene.width), int32_t(scene.height), 1};
+    bl.dstOffsets[1] = {int32_t(scene.width), int32_t(scene.height), 1};
+    p_vkCmdBlitImage(cb, result->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scene.image,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
+    transition(cb, scene, restore_scene);
+    transition(cb, depth, restore_depth);
+    g.last = fr;
+    motion_frame_end(cb);
+    if (g.dispatched == 1 || (g.dispatched & (g.dispatched - 1)) == 0)
+        log("nvn/temporal: %llu frames (%s)%s", (unsigned long long)g.dispatched, g.version.c_str(),
+            fr.no_camera ? ", no camera hook in this build: motion taken as none" : "");
+}
+
+}  // namespace
+
+/** @brief Run motion-vector synthesis, FSR/DLSS temporal accumulation, optional RCAS sharpening, and output handoff prior to tonemapping. */
 void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage* screen) {
     g.redirect_from = g.redirect_to = nullptr;
-    // Upscaling: the output at the tonemap's target's size (the scene's targets were made smaller, nvn_ultrawide.cpp).
     uint32_t dw = scene.width, dh = scene.height;
     if (temporal_render_ratio() < 1.0f && screen && screen->width > scene.width && screen->height > scene.height)
         dw = screen->width, dh = screen->height;
-    g_scene_w = scene.width, g_scene_h = scene.height;  // the jitter's pixels from the next frame on
+    g_scene_w = scene.width, g_scene_h = scene.height;
     if (!init()) return;
     if (temporal_object_motion_on()) motion_buffers(scene.width, scene.height);
     const std::shared_ptr<const TemporalFrame> fr = *t_frame;
@@ -1183,22 +1332,12 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
         !make_context(cb, scene.width, scene.height, dw, dh, scene.format))
         return;
     VkDevice d = vk_device();
+    if (!temporal_ensure_depth_view(d, *depth)) return;
 
-    // The depth-aspect view the motion vectors read.
-    if (g.depth_image != depth->image) {
-        if (g.depth_view) p_vkDestroyImageView(d, g.depth_view, nullptr);
-        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        vi.image = depth->image, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = depth->format;
-        vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-        g.depth_view = VK_NULL_HANDLE;
-        if (p_vkCreateImageView(d, &vi, nullptr, &g.depth_view) != VK_SUCCESS) return;
-        g.depth_image = depth->image;
-    }
-
-    // A camera jump (a scene change, a cut): no history.
     bool reset = !g.last.ok;
     if (!reset) {
-        const double dx = fr->view[3] - g.last.view[3], dy = fr->view[7] - g.last.view[7], dz = fr->view[11] - g.last.view[11];
+        const double dx = fr->view[3] - g.last.view[3], dy = fr->view[7] - g.last.view[7],
+                     dz = fr->view[11] - g.last.view[11];
         reset = dx * dx + dy * dy + dz * dz > 400.0 * 400.0 || fr->tan_half != g.last.tan_half;
     }
     const TemporalFrame& prev = reset ? *fr : g.last;
@@ -1213,78 +1352,20 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
     transition(cb, g.out, VK_IMAGE_LAYOUT_GENERAL);
     transition(cb, g.reactive, VK_IMAGE_LAYOUT_GENERAL);
 
-    // 1. Motion vectors.
-    {
-        VkDescriptorSet set = descriptor_set(g.set_layout);
-        VkDescriptorImageInfo di{g.sampler, g.depth_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        VkDescriptorImageInfo mo{VK_NULL_HANDLE, g.mv.view, VK_IMAGE_LAYOUT_GENERAL};
-        const bool objects = om.pixels != VK_NULL_HANDLE;
-        if (!objects && !om.placeholder) {  // binding 2 must hold a buffer: a small one when there is no object motion
-            uint64_t addr = 0;
-            make_buffer(om.placeholder, om.placeholder_mem, addr, 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        }
-        VkDescriptorBufferInfo pb{objects ? om.pixels : om.placeholder, 0, VK_WHOLE_SIZE};
-        VkDescriptorImageInfo ro{VK_NULL_HANDLE, g.reactive.view, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w[4] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
-                                     {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-        w[0].dstSet = set, w[0].dstBinding = 0, w[0].descriptorCount = 1;
-        w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w[0].pImageInfo = &di;
-        w[1].dstSet = set, w[1].dstBinding = 1, w[1].descriptorCount = 1;
-        w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[1].pImageInfo = &mo;
-        w[2].dstSet = set, w[2].dstBinding = 2, w[2].descriptorCount = 1;
-        w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[2].pBufferInfo = &pb;
-        w[3].dstSet = set, w[3].dstBinding = 3, w[3].descriptorCount = 1;
-        w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[3].pImageInfo = &ro;
-        p_vkUpdateDescriptorSets(d, 4, w, 0, nullptr);
-        if (objects) {  // the skinned models' fragments, written this frame
-            VkMemoryBarrier fb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            fb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, fb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &fb,
-                                   0, nullptr, 0, nullptr);
-        }
-        struct {
-            float reproj[16];  // GLSL's mat4 is column-major
-            float jitter_size[4];
-            uint32_t objects;
-            float limit;
-            uint32_t reactive;  // the buffer's entry where its reactive half starts (0: none this frame)
-            float reactive_scale;
-        } push{};
-        static const bool view = nx::env_flag("NX_TAA_MV_VIEW");
-        push.objects = (objects && !reset ? 1 : 0) | (view ? 2 : 0);
-        // NX_TAA_OBJECT_LIMIT: pixels at 1440 lines (default 24): a run's or a bug's own motion in a frame stays under.
-        static const float limit = std::getenv("NX_TAA_OBJECT_LIMIT") ? float(std::atof(std::getenv("NX_TAA_OBJECT_LIMIT"))) : 24.0f;
-        push.limit = limit * float(scene.height) / 1440.0f;
-        // NX_TAA_REACTIVE: how far the translucent effects' cover is trusted over the history (default 0.9, AMD's
-        // ceiling; 0: no reactive mask).
-        static const float reactive_scale = std::getenv("NX_TAA_REACTIVE") ? float(std::atof(std::getenv("NX_TAA_REACTIVE"))) : 0.9f;
-        push.reactive = objects ? om.reactive : 0, push.reactive_scale = reactive_scale;
-        for (int r = 0; r < 4; r++)
-            for (int c = 0; c < 4; c++) push.reproj[c * 4 + r] = float(reproj[r * 4 + c]);
-        const float w_px = float(scene.width), h_px = float(scene.height);
-        push.jitter_size[0] = 2.0f * fr->jx / w_px, push.jitter_size[1] = -2.0f * fr->jy / h_px;
-        push.jitter_size[2] = w_px, push.jitter_size[3] = h_px;
-        p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.motion);
-        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.layout, 0, 1, &set, 0, nullptr);
-        p_vkCmdPushConstants(cb, g.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
-        p_vkCmdDispatch(cb, (scene.width + 7) / 8, (scene.height + 7) / 8, 1);
-        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb,
-                               0, nullptr, 0, nullptr);
-    }
+    temporal_dispatch_motion_vectors(cb, d, scene, *fr, reproj, reset);
 
-    // NX_TAA_MV_VIEW: the motion pass's picture of where each pixel's motion came from, in place of the scene.
     if (push_view()) {
         transition(cb, g.mv, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         transition(cb, scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkImageBlit vb{};
         vb.srcSubresource = vb.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         vb.srcOffsets[1] = vb.dstOffsets[1] = {int32_t(scene.width), int32_t(scene.height), 1};
-        p_vkCmdBlitImage(cb, g.mv.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scene.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                         1, &vb, VK_FILTER_NEAREST);
-        transition(cb, scene, scene_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : scene_was);
-        transition(cb, *depth, depth_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : depth_was);
+        p_vkCmdBlitImage(cb, g.mv.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scene.image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &vb, VK_FILTER_NEAREST);
+        transition(cb, scene,
+                   scene_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : scene_was);
+        transition(cb, *depth,
+                   depth_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : depth_was);
         g.last = *fr;
         motion_frame_end(cb);
         return;
@@ -1295,19 +1376,19 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
         static uint64_t next = 0, burst = 0;
         if (const uint64_t now = plat::monotonic_ns(); now >= next) next = now + 1'000'000'000, burst = 4;
         if (burst && burst--)
-            log("temporal: probe camera base %+.6f %+.6f tan %.6f aspect %.6f pos %.4f %.4f %.4f jitter %+.3f %+.3f (last base %+.6f %+.6f)",
-                double(fr->base_x), double(fr->base_y), double(fr->tan_half), double(fr->aspect), fr->view[3], fr->view[7],
-                fr->view[11], double(fr->jx), double(fr->jy), double(prev.base_x), double(prev.base_y));
+            log("temporal: probe camera base %+.6f %+.6f tan %.6f aspect %.6f pos %.4f %.4f %.4f jitter %+.3f %+.3f "
+                "(last base %+.6f %+.6f)",
+                double(fr->base_x), double(fr->base_y), double(fr->tan_half), double(fr->aspect), fr->view[3],
+                fr->view[7], fr->view[11], double(fr->jx), double(fr->jy), double(prev.base_x), double(prev.base_y));
     }
 
-    // 2. FSR or DLSS.
     TemporalInputs in;
     in.cb = cb, in.color = &scene, in.depth = depth, in.depth_view = g.depth_view, in.mv = &g.mv, in.out = &g.out;
     in.reactive = &g.reactive;
     in.jx = fr->jx, in.jy = fr->jy, in.reset = reset;
     in.frame_ms = g.last.ok ? float(double(fr->ns - g.last.ns) / 1e6) : 33.3f;
 #if defined(NX_FFX)
-    ffx_fg_prepare(in, *fr, scene.width, scene.height);  // AMD frame generation's depth and motion (below)
+    ffx_fg_prepare(in, *fr, scene.width, scene.height);
 #endif
     if (!dispatch(in, *fr)) {
         if (g.failed++ < 5) log("nvn/temporal: %s failed this frame", g.version.c_str());
@@ -1317,70 +1398,8 @@ void temporal_before_tonemap(VkCommandBuffer cb, GpuImage& scene, const GpuImage
     }
     g.dispatched++;
 
-    // 3. Back into the scene, which the tonemap samples next.
-    // DLAA's: RCAS (video.temporal_sharpness_pct, read live; 0 off). FSR sharpens inside.
-    GpuImage* result = &g.out;
-    if (const float sharp = std::clamp(std::atoi(config_get("video.temporal_sharpness_pct", "60").c_str()), 0, 100) / 100.0f;
-        backend() == Backend::Dlss && g.rcas && g.sharp.image && sharp > 0.0f) {
-        transition(cb, g.sharp, VK_IMAGE_LAYOUT_GENERAL);
-        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
-                               nullptr, 0, nullptr);
-        VkDescriptorSet set = descriptor_set(g.rcas_set);
-        VkDescriptorImageInfo src{VK_NULL_HANDLE, g.out.view, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo dst{VK_NULL_HANDLE, g.sharp.view, VK_IMAGE_LAYOUT_GENERAL};
-        VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
-        w[0].dstSet = set, w[0].dstBinding = 0, w[0].descriptorCount = 1;
-        w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[0].pImageInfo = &src;
-        w[1].dstSet = set, w[1].dstBinding = 1, w[1].descriptorCount = 1;
-        w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, w[1].pImageInfo = &dst;
-        p_vkUpdateDescriptorSets(d, 2, w, 0, nullptr);
-        const float amount = std::exp2(-2.0f * (1.0f - sharp));  // 100%: RCAS at full strength, 0%: two stops softer
-        p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.rcas);
-        p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, g.rcas_layout, 0, 1, &set, 0, nullptr);
-        p_vkCmdPushConstants(cb, g.rcas_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &amount);
-        p_vkCmdDispatch(cb, (g.dw + 7) / 8, (g.dh + 7) / 8, 1);
-        result = &g.sharp;
-    }
-    if (g.dw != scene.width || g.dh != scene.height) {
-        // Upscaled: the tonemap reads the output itself, as the scene's texture (same host format: R11G11B10F is
-        // RGBA16F here), at the picture's scale (its render scale entry, nvn_sets.cpp).
-        if (result->format == scene.format) {
-            VkMemoryBarrier rb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            rb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, rb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &rb,
-                                   0, nullptr, 0, nullptr);
-            result->nvn_format = scene.nvn_format, result->uw = true, result->rendered = true, result->mutable_format = false;
-            result->sx = screen ? screen->sx : scene.sx / temporal_render_ratio();
-            result->sy = screen ? screen->sy : scene.sy / temporal_render_ratio();
-            g.redirect_from = &scene, g.redirect_to = result;
-        } else {
-            static int n = 0;
-            if (n++ < 3) log("nvn/temporal: the scene's format (%d) is not the output's: not upscaled", int(scene.format));
-        }
-        transition(cb, scene, scene_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : scene_was);
-        transition(cb, *depth, depth_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : depth_was);
-        g.last = *fr;
-        motion_frame_end(cb);
-        return;
-    }
-    transition(cb, *result, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    transition(cb, scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkImageBlit bl{};
-    bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    bl.srcOffsets[1] = {int32_t(scene.width), int32_t(scene.height), 1};
-    bl.dstOffsets[1] = {int32_t(scene.width), int32_t(scene.height), 1};
-    p_vkCmdBlitImage(cb, result->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, scene.image,
-                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, VK_FILTER_NEAREST);
-    transition(cb, scene, scene_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : scene_was);
-    transition(cb, *depth, depth_was == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : depth_was);
-    g.last = *fr;
-    motion_frame_end(cb);
-    if (g.dispatched == 1 || (g.dispatched & (g.dispatched - 1)) == 0)
-        log("nvn/temporal: %llu frames (%s)%s", (unsigned long long)g.dispatched, g.version.c_str(),
-            fr->no_camera ? ", no camera hook in this build: motion taken as none" : "");
+    GpuImage* result = temporal_dispatch_rcas(cb, d);
+    temporal_commit_output(cb, scene, *depth, screen, result, scene_was, depth_was, *fr);
 }
 
 #if defined(NX_FFX)

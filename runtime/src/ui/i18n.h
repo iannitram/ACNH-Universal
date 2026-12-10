@@ -1,5 +1,9 @@
-// Texts of the settings screen (Dear ImGui) in the languages it offers. This is the menu's own language, not the
-// game's: the game's language is game.language in config.ini (config.rs), read once at boot by the am/set services.
+/**
+ * @file i18n.h
+ * @brief UTF-8 localization registry and string lookup (`tr`, `trf`) for the Dear ImGui settings overlay.
+ *
+ * Controls the overlay menu's own UI language independently of the emulated Switch console language (`game.language`).
+ */
 #pragma once
 
 #include <string>

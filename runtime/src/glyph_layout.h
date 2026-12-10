@@ -1,5 +1,9 @@
-// The face-button layout the button-icon archive is drawn for (glyphs.cpp), from the input.layout setting and the
-// kind of controller in hand (platform.h controller_kind: "xbox", "playstation", "switch", "generic" or "" for none).
+/**
+ * @file glyph_layout.h
+ * @brief Controller button-prompt glyph & face-button layout resolver (`controls.glyphs` + `input.layout`).
+ *
+ * Maps physical controller kinds and A/B-X/Y swap preferences to the matching in-game button icon set (`tests/glyph_layout_test.cpp`).
+ */
 #pragma once
 #include <string>
 

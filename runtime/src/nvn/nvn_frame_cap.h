@@ -1,5 +1,9 @@
-// The frame rate's upper limit while the display's vsync paces the game (pace_present, nvn_queue.cpp). No OS calls
-// here: tests/pacing_test.cpp.
+/**
+ * @file nvn_frame_cap.h
+ * @brief Header-only VSync sanity monitor and fallback timer frame-rate cap (`FrameCap`, `tests/pacing_test.cpp`).
+ *
+ * Detects broken or unthrottled `VK_PRESENT_MODE_FIFO_KHR` swapchains (e.g. mismatched multi-monitor refresh rates or compositor bypass) when frames run >5% fast beyond a 12-frame reserve, switching smoothly to an exact timer cap with exponential backoff retries.
+ */
 #pragma once
 #include <algorithm>
 #include <cstdint>

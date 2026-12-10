@@ -1,6 +1,9 @@
-// ACNH 2.0.7 (main build id 0948E48778171EE6D5D7A65813ED5FCC): the fixes of the other builds, at this build's own
-// addresses. Its hook list is games/acnh/hooks-2.0.7.txt (games/acnh/versions.txt); an offset here does nothing in a
-// build whose list does not have it. docs/VERSIONS.md.
+/**
+ * @file v2_0_7.cpp
+ * @brief Instruction-offset hooks and patches specific to ACNH 2.0.7 (`main` build ID `0948E48778171EE6D5D7A65813ED5FCC`).
+ *
+ * Adapts the 3.0.x camera, ultrawide projection, clear-on-bind, and UI pointer hooks to 2.0.7's code layout.
+ */
 #include <nx/runtime.h>
 
 #include "platform.h"

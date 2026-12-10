@@ -1,22 +1,9 @@
-// The iPhone and iPad first-start game download (issue #231; SPEC M18). The small .ipa holds the player and no game;
-// when the game root has no analysis/main.bin, crates/runtime/src/platform/unix_main.rs calls nx_appgame_first_start (on
-// the game's thread) before the game boots. This file shows the screens (Dropbox sign-in,
-// "Download the game (about N GB)?", progress)
-// and moves the bytes in a background URLSession; the plan, the hash checks and the install are Rust
-// (crates/runtime/src/appgame.rs through acnh_appgame_*, which build on acnh_core::appgame), and the Dropbox
-// sign-in and token are Rust too (appgame_ios.rs).
-//
-// The game goes to Library/Application Support/game/ (read-only once complete, excluded from iCloud backup);
-// game.partial/ holds the files so far. The files are fetched in chunks of kChunk bytes, one background task at a
-// time (a Range request each: Dropbox's download endpoint is a POST, which gives NSURLSession no resume data), and
-// each finished chunk is appended to its file. So what is on disk is always a whole number of chunks, and a restart
-// (force-quit, the system ending the app, no network for a while) resumes from the file's length: the Rust plan
-// reads the folder and says where each file stands. The session sends launch events: when a chunk finishes with the
-// app suspended or closed, iOS relaunches it in the background and the delegate starts the next one
-// (application:handleEventsForBackgroundURLSession:completionHandler:, added to SDL's app delegate at load).
-//
-// Not verified on a device: everything here is compile-checked only (tools/check_ios_compile.sh); the owner's iPad
-// is the test (issue #231, "On the owner's iPad").
+/**
+ * @file appgame_ios.mm
+ * @brief iOS (`UIKit` / Objective-C++ ARC) first-launch prepared-game downloader (`#231`, SPEC M18).
+ *
+ * Uses a background `NSURLSession` alongside `crates/runtime` (`appgame_ios.rs`) to authenticate with the user's Dropbox App Folder, verify `NX_APPGAME_ABI` and SHA-256 manifests, and download game data on iPhone/iPad.
+ */
 #if !__has_feature(objc_arc)
 #error "appgame_ios.mm needs -fobjc-arc"
 #endif

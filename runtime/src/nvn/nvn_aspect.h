@@ -1,5 +1,9 @@
-// Pure aspect, projection, safe-edge, and letterbox math shared between the NVN runtime and unit tests.
-// Zero dependencies on Vulkan, SDL, Android, or guest memory.
+/**
+ * @file nvn_aspect.h
+ * @brief Pure-function aspect ratio, Hor+/Vert+ projection, `nn::ui2d` safe-edge, and letterbox math.
+ *
+ * Zero dependencies on Vulkan, SDL, Android, or guest memory so `tests/aspect_test.cpp` can validate every ultrawide and foldable aspect calculation standalone.
+ */
 #pragma once
 
 #include <cstdint>

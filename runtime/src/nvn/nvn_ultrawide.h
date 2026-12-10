@@ -1,13 +1,9 @@
-// Screen scale (docs/nvn/studies/ultrawide-1710.md): the game renders a fixed 16:9 picture (its render targets are
-// built from 1920x1080 immediates and its cameras assume 16:9). The runtime resizes every 16:9 colour/depth render
-// target ("screen targets") by (sx, sy) = s * (max(1, k), max(1, 1/k)), where s is the internal resolution over the
-// game's (video.resolution) and k the picture's aspect over 16:9 (video.aspect, or the window's). Viewports, scissors,
-// clears, copies and the window crop follow; the translated shaders get the resolution part through Ryujinx's render
-// scale (support buffer: gl_FragCoord, texel fetches and size queries in the game's pixels). The game's screen-space
-// passes take their UVs from the sampled target's size, so the aspect part needs nothing there; the UI is squeezed back
-// to 16:9 by a gl_Position scale (specialization constants).
-// Wider pictures show more to the sides (Hor+), narrower ones more above and below (Vert+), with the 16:9 UI kept at
-// its shape in the middle. Both may change while the game runs: the targets are made again at a new generation.
+/**
+ * @file nvn_ultrawide.h
+ * @brief Dynamic resolution scaling (`video.resolution`), Hor+/Vert+ aspect adaptation (`video.aspect`), and shadow-map quality (`video.shadows`) interface.
+ *
+ * Resizes 16:9 screen render targets across live scale generations while keeping 2D HUD layers centered at 16:9 with expanded safe-edge backgrounds.
+ */
 #pragma once
 
 #include "nvn_per_thread.h"

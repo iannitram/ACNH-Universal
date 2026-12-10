@@ -1,5 +1,9 @@
-// Temporal anti-aliasing's backends (nvn_temporal.cpp): what the shared part (jitter, camera, depth, motion vectors)
-// hands each of them. FSR is in nvn_temporal.cpp itself; DLSS in nvn_temporal_dlss.cpp.
+/**
+ * @file nvn_temporal.h
+ * @brief Shared per-frame temporal anti-aliasing input bundle (`TemporalInputs`) and NVIDIA DLSS NGX backend interface (`nvn_temporal_dlss.cpp`).
+ *
+ * Decouples camera jitter, depth, motion-vector synthesis, and reactive masks (`nvn_temporal.cpp`) from vendor-specific upscaler evaluation.
+ */
 #pragma once
 
 #include <string>

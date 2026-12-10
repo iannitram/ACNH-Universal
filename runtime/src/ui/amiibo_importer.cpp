@@ -1,3 +1,9 @@
+/**
+ * @file amiibo_importer.cpp
+ * @brief Dear ImGui Amiibo settings page and main-thread file-picker result poller.
+ *
+ * Loads 540-byte NTAG215 Amiibo dumps into `nfp_host` and triggers pending `nn::nfp` activate events so Nook Stop and the campsite scanner detect the virtual figure immediately.
+ */
 #include "ui/amiibo_importer.h"
 
 #include <atomic>

@@ -1,21 +1,9 @@
-// The save's link to an online account, cleared (save_unlink.h).
-//
-// ACNH's save files are pairs: <name>Header.dat (0x300 bytes) and <name>.dat, AES-128-CTR encrypted with a key and
-// counter derived from the header's 128 words at 0x100 (sead's xorshift128 seeded from them). The decrypted data is
-// split into regions, each led by the Murmur3-32 hash of the bytes after it; the game rejects a file whose hashes do
-// not match. Layout facts for 3.0.x (file sizes, hash regions) are the public ones the save editors use.
-//
-// The link itself, as found in saves linked under different accounts: personal.dat holds a
-// 0x58-byte record at 0x66690 {u64; char[32] account string; zeros; u64 network service account id @+0x50}, all zero
-// when the resident was never linked; main.dat keeps a copy of each resident's record in its last region. The record's
-// u64 and string are also the resident's NookLink sign-in (its user id and password on the island server).
-//
-// The island's NookLink sign-in is main.dat's 0x50-byte record at 0x978f90 {u64 island id; char[32] password; zeros},
-// in the last region (found from island ids the island server handed out). It goes too, so the next online start
-// links the save afresh on the server now in use: the game registers the island and its residents again (POST lands,
-// POST users), links them (PUT users/{id}/land) and uploads its NookLink data, as on a save's first time online.
-//
-// Unlinking zeroes those records, rehashes and re-encrypts with the same header.
+/**
+ * @file save_unlink.cpp
+ * @brief ACNH save-pair (`*Header.dat` + `*.dat`) AES-CTR decryptor, Nintendo Account link clearer, MurmurHash3 re-hasher, and re-encryptor.
+ *
+ * Derives the per-file save cipher key/IV from `Header.dat`, zeroes linked account fields, updates internal checksums, and re-encrypts atomically.
+ */
 #include "save_unlink.h"
 #include "nx/env_flag.h"
 

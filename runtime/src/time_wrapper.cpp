@@ -1,5 +1,9 @@
-// Thin C++ wrapper forwarding nx::game_clock_*, nn::time HLE, and time:u/a/s IPC
-// to the Rust implementation in crates/runtime/src/time.rs.
+/**
+ * @file time_wrapper.cpp
+ * @brief Thin C++ FFI forwarding layer for `nx::game_clock_*`, `nn::time` HLE, and `time:u`/`time:a`/`time:s` IPC services -> `crates/runtime/src/time.rs`.
+ *
+ * Maintains Horizon `SharedMemory` steady/system/network clock pages and time-zone rules.
+ */
 #include "host_guard.h"
 #include "game_clock.h"
 

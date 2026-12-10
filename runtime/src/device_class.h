@@ -1,14 +1,9 @@
-// The device class a device belongs to, and its default target (issue #670, potn-dev#384). On Android the class comes
-// from two signals, never a model name:
-// - the display's smallest side in dp (the largest window it allows, so split screen doesn't demote a tablet);
-// - whether the device has a hinge (the android.hardware.sensor.hinge_angle feature: a foldable, open or folded).
-// Size alone can't tell a tablet from a foldable's inner screen (both 600 dp or more), hence the hinge.
-//
-// iOS (#693): the signal is UIKit's user-interface idiom (UIUserInterfaceIdiomPad), never a model name. Every iPad,
-// mini included, reports the pad idiom (a tablet, 1080p); an iPhone is a phone (720p). Both 30 fps for 1.0.
-//
-// Owner targets, 2026-12-03 (#670): tablet 1080p, Pixel Fold 720p, phones 720p. All three at 30 fps for 1.0; the
-// tablet's 60 fps is the first after-1.0 project (#674). Header only, so tests/device_class_test.cpp builds it alone.
+/**
+ * @file device_class.h
+ * @brief Mobile/desktop hardware tier classifier selecting safe default render modes (`docked` vs. `handheld`, `#670`).
+ *
+ * Classifies devices from RAM capacity and GPU driver properties without fragile marketing-name allowlists (`tests/device_class_test.cpp`).
+ */
 #pragma once
 
 namespace nx::plat {

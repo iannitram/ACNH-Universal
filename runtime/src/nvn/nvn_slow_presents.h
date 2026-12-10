@@ -1,5 +1,9 @@
-// Frames below their rate with each repeated present longer than a refresh: for the log only, the pacing does not
-// depend on it. No Vulkan here: tests/pacing_test.cpp.
+/**
+ * @file nvn_slow_presents.h
+ * @brief Header-only telemetry detector (`SlowPresents`) for multi-refresh VSync repeat slowdowns (`tests/pacing_test.cpp`).
+ *
+ * Identifies displays/drivers where repeated presents on high-refresh panels (e.g. 4x repeat for 60 FPS on 240 Hz) block longer than one physical refresh period.
+ */
 #pragma once
 #include <cstdint>
 #include <set>

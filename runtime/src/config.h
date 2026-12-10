@@ -1,9 +1,9 @@
-// Player settings: <data root>/config.ini, edited by the settings screen (ui/) or by hand.
-//
-// Every setting is a "section.key = value" line. At startup (config_apply) each one that maps to a runtime switch
-// becomes that switch's NX_* environment variable, unless the variable is already set (the environment wins, so
-// scripts and launch presets keep working). Settings the runtime reads live (volume, glyph style, ...) are read with
-// config_get whenever needed. The file is rewritten by config_save, keeping unknown keys.
+/**
+ * @file config.h
+ * @brief C++ interface to player configuration (`<data_root>/config.ini`) backed by `crates/runtime/src/config.rs`.
+ *
+ * Provides typed getters/setters (`config_get`, `config_get_bool`, `config_set`), generation counters for live reload, and environment overrides.
+ */
 #pragma once
 
 #include <cstdint>

@@ -1,4 +1,9 @@
-// NVN sampler states as Vulkan samplers (split from nvn_pipeline.cpp).
+/**
+ * @file nvn_sampler.cpp
+ * @brief `VkSampler` cache translating `SamplerInfo` + anisotropy/LOD-clamp settings into deduplicated Vulkan sampler handles.
+ *
+ * Applies user `video.anisotropy` overrides on 3D world samplers while preserving exact nearest/clamp behavior on UI and lookup textures.
+ */
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>

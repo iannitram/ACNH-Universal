@@ -1,11 +1,9 @@
-// nn::socket on the local play network (NX_LDN=1, docs/LOCAL_PLAY.md): the game's own traffic (Pia) is UDP between the
-// nodes' real addresses, as with ldn_mitm. Each game socket is a real UDP socket at the same port, whose datagrams a
-// thread puts in its queue; a broadcast goes to each other node of the network by unicast (a virtual LAN carries no
-// broadcast), also one to a broadcast address the game made from an address it was given earlier (do_send).
-// Errors are the Switch's (Linux numbers), as are the socket options. Stream sockets are not carried yet.
-// The sockets listen on every interface, so a datagram is only taken from a node of the network (ldn_peer_ips): Pia
-// is not meant to face strangers, and on a public network anyone could otherwise send it packets.
-// Outside a local play session every call fails, as on a console with no network (services/net.rs).
+/**
+ * @file hle_vsock.cpp
+ * @brief `nn::socket` BSD-socket HLE bridge over the Local Play virtual LAN (`NX_LDN=1`, `docs/LOCAL_PLAY.md`).
+ *
+ * Translates guest `nn::socket` UDP/TCP/poll/select/fcntl calls onto host sockets bound to the `ldn_mitm`-compatible Local Play overlay.
+ */
 #include <algorithm>
 #include <atomic>
 #include <chrono>

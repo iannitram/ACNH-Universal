@@ -1,16 +1,9 @@
-// NVN copies between textures (docs/NVN.md, N6). nvnCommandBufferCopyTextureToTexture(cmd, const NVNtexture* src,
-// const NVNtextureView* srcView, const NVNcopyRegion* srcRegion, const NVNtexture* dst, const NVNtextureView* dstView,
-// const NVNcopyRegion* dstRegion, int copyFlags) (Wonder's call sites). NVNcopyRegion {int x, y, z, width, height,
-// depth}; for array textures z/depth are layers. Flags: 1 linear filter, 4/8/16 mirror x/y/z (2 selects the 2D
-// engine: no difference here). Replayed as a vkCmdCopyImage when formats and sizes match, else a vkCmdBlitImage.
-// Wonder copies its frame into a texture for screen transitions (the opening's cloud wipe).
-// nvnCommandBufferCopyBufferToTexture(cmd, NVNbufferAddress src, const NVNtexture* dst, const NVNtextureView* dstView,
-// const NVNcopyRegion* dstRegion, int flags): texels packed row after row at the source (no copy row stride set;
-// ACNH's opening movie copies its decoded NV12 planes into an R8 and an RG8 texture every frame). Replayed from the
-// guest bytes as they are when the replay reaches it, through the upload ring, as a vkCmdCopyBufferToImage.
-// Copies within one image (another level or layer, or another rectangle of the same one: blur chains, mips, atlases;
-// textures over one storage share an image since #36) are replayed with the image in GENERAL, as Vulkan allows when
-// the regions do not overlap; overlapping ones are dropped (G10). NX_COPY_NO_SAME_IMAGE=1: all dropped, the old way.
+/**
+ * @file nvn_copy.cpp
+ * @brief NVN texture-to-texture, buffer-to-texture, and texture-to-buffer transfer replay (`docs/NVN.md`, N6).
+ *
+ * Handles format/aspect differences, ultrawide scale blits (`vkCmdBlitImage` when `sx`/`sy` differ), CPU write-back staging, and render-pass breaks around Vulkan transfer commands.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstdlib>

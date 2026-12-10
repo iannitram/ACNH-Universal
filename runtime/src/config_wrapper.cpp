@@ -1,4 +1,9 @@
-// Thin C++ wrapper forwarding nx::config_* calls to the Rust implementation in crates/runtime/src/config.rs.
+/**
+ * @file config_wrapper.cpp
+ * @brief Thin C++ FFI forwarding layer for `nx::config_*` (`config.h`) -> `crates/runtime/src/config.rs` (`acnh_config_*`).
+ *
+ * Marshals key/value queries, boolean/integer/float parsers, and `config.ini` persistence across the C ABI.
+ */
 #include "host_guard.h"
 #include "config.h"
 

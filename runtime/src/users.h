@@ -1,4 +1,9 @@
-// The local Switch users: a list kept in <data root>/users.txt, one "<32 hex digits of the uid> <nickname>" per line.
+/**
+ * @file users.h
+ * @brief Local Switch user-profile (`nn::account::Uid` + nickname) persistence interface (`<data_root>/users.txt`).
+ *
+ * Supports up to 8 island residents per console save, matching Nintendo Switch `acc:u0` limits.
+ */
 #pragma once
 
 #include <cstdint>

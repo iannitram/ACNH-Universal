@@ -1,11 +1,9 @@
-// The replay's Vulkan recording on a thread of its own (NX_VK_DEFER=1; off by default, see enabled()). The replay
-// thread decides every draw (state, uploads, sets, pipelines) and used to also make the vkCmd* and
-// vkUpdateDescriptorSets calls, which on MoltenVK build its command objects and argument buffers: ~4-5 ms of a 60 fps frame's ~14 ms on a hot M1 Air
-// (NX_DRAW_TIMING). While a submit is replayed (VkDeferScope), those calls made on the replay thread are copied, with
-// what their pointers point to, into a single-producer ring that the "vk recorder" thread executes in order; the
-// replay goes on to the next draw. Calls that end, submit or reset command buffers, wait for the device or destroy
-// objects first wait for the ring to empty (vk_defer_drain), so Vulkan sees the same calls in the same order from one
-// thread at a time. A call whose structures this file cannot copy (a pNext chain) drains and runs in place.
+/**
+ * @file nvn_vk_defer.cpp
+ * @brief Experimental deferred Vulkan command-recording worker (`NX_VK_DEFER=1`).
+ *
+ * Separates replay decision-making from driver `vkCmd*` recording onto a dedicated thread when profiling driver CPU overhead.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

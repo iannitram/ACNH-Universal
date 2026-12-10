@@ -1,35 +1,28 @@
-// Thin C++ wrapper forwarding nn::fs / nn::aoc HLE, mods_fetch, and game_folder
-// helpers to the Rust implementation in files/ffi_core.rs and files/ffi_extra.rs.
-#include "host_guard.h"
-#include "config.h"
-#include "nookkit.h"
-#include "platform.h"
-
+/**
+ * @file files_wrapper.cpp
+ * @brief Thin C-ABI shim forwarding `nn::fs` and `nn::aoc` HLE calls to `crates/runtime/src/files/`.
+ *
+ * Translates guest AArch64 register conventions (`x0`..`x4`) for Horizon's filesystem (`MountRom`,
+ * `MountDeviceSaveData`, `OpenFile`, `ReadFile`, `WriteFile`, `ReadDirectory`, `Commit`, ...) and
+ * add-on content (`CountAddOnContent`, `ListAddOnContent`) into `acnh_files_*` C-ABI calls.
+ * Dynamic from-folder shared-library loading (`NX_GAME_DYNAMIC`) lives in
+ * `runtime/src/host/game_loader_dynamic.cpp`.
+ */
 #include <algorithm>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <nx/runtime.h>
-
-#if defined(NX_GAME_DYNAMIC) && !defined(__ANDROID__)
-#include <SDL3/SDL.h>
-#include <nx/game.h>
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#include <unistd.h>
-#endif
-#endif
-
 #include <acnh_runtime.h>
+
+#include "config.h"
+#include "host/ffi_helpers.h"
+#include "host/game_loader_dynamic.h"
+#include "host_guard.h"
+#include "nookkit.h"
+#include "platform.h"
 
 namespace nx {
 
@@ -40,37 +33,19 @@ namespace {
 
 constexpr uint32_t kOk = 0;
 
-size_t copy_string_to_buf(const std::string& s, char* buf, size_t cap) {
-    if (buf && cap > 0) {
-        size_t n = std::min(s.size(), cap - 1);
-        if (n > 0) std::memcpy(buf, s.data(), n);
-        buf[n] = '\0';
-    }
-    return s.size();
-}
-
-size_t host_data_root(char* buf, size_t cap) { return copy_string_to_buf(plat::data_root(), buf, cap); }
-size_t host_game_root(char* buf, size_t cap) { return copy_string_to_buf(plat::game_root(), buf, cap); }
-
-void host_log(const char* msg) {
-    if (msg) log("%s", msg);
-}
-
+size_t host_data_root(char* buf, size_t cap) { return ffi::copy_str_full_size(plat::data_root(), buf, cap); }
+size_t host_game_root(char* buf, size_t cap) { return ffi::copy_str_full_size(plat::game_root(), buf, cap); }
 int64_t host_current_thread_id() { return plat::current_thread_id(); }
 uint64_t host_monotonic_ns() { return plat::monotonic_ns(); }
 bool host_trace_enabled() { return g_trace; }
-
 void host_discord_presence_file(const char* path) {
     if (path) discord_presence_file(path);
 }
-
 size_t host_glyph_override(const char* rel, char* buf, size_t cap) {
     if (!rel) return 0;
-    std::string g = glyph_override(rel);
-    if (g.empty()) return 0;
-    return copy_string_to_buf(g, buf, cap);
+    const std::string g = glyph_override(rel);
+    return g.empty() ? 0 : ffi::copy_str_full_size(g, buf, cap);
 }
-
 bool host_read_asset(const char* rel, void (*cb)(const uint8_t*, size_t, void*), void* ctx) {
 #if defined(__ANDROID__)
     if (!rel || !cb) return false;
@@ -79,20 +54,184 @@ bool host_read_asset(const char* rel, void (*cb)(const uint8_t*, size_t, void*),
     cb(reinterpret_cast<const uint8_t*>(out.data()), out.size(), ctx);
     return true;
 #else
-    (void)rel;
-    (void)cb;
-    (void)ctx;
+    (void)rel, (void)cb, (void)ctx;
     return false;
 #endif
 }
 
-void ensure_host() {
+/**
+ * @brief Guest `nn::fs::DirectoryEntry` writer state (`0x310` bytes per entry: `0x301` UTF-8 path,
+ *        3-byte pad, `int8_t` entry type at `+0x304` [0 = dir, 1 = file], `int64_t` size at `+0x308`).
+ */
+struct DirWriteCtx {
+    uint64_t base;
+    int64_t index;
+};
+
+void dir_entry_cb(const char* name, size_t len, bool is_dir, int64_t size, void* ctx) {
+    auto* w = static_cast<DirWriteCtx*>(ctx);
+    const uint64_t out = w->base + uint64_t(w->index) * 0x310;
+    std::memset(reinterpret_cast<void*>(out), 0, 0x310);
+    if (name && len > 0) std::memcpy(reinterpret_cast<void*>(out), name, std::min<size_t>(len, 0x300));
+    st<int8_t>(out + 0x304, is_dir ? 0 : 1);
+    st<int64_t>(out + 0x308, size);
+    w->index++;
+}
+
+// ---- nn::fs & nn::aoc HLE shims --------------------------------------------------------------------------------
+
+void QueryMountRomCacheSize(CPU& c) { files_ensure_host(), st<uint64_t>(c.x[0], 0x1000), c.x[0] = kOk; }
+void MountRom(CPU& c) { files_ensure_host(), c.x[0] = acnh_files_mount_rom(ffi::guest_cstr(c.x[0]).c_str()); }
+void EnsureSaveData(CPU& c) {
+    files_ensure_host();
+    c.x[0] = acnh_files_ensure_save_data(ld<uint64_t>(c.x[0]), ld<uint64_t>(c.x[0] + 8));
+}
+void MountSaveData(CPU& c) {
+    files_ensure_host();
+    c.x[0] = acnh_files_mount_save_data(ffi::guest_cstr(c.x[0]).c_str(), ld<uint64_t>(c.x[1]), ld<uint64_t>(c.x[1] + 8));
+}
+void Unmount(CPU& c) { files_ensure_host(), c.x[0] = acnh_files_unmount(ffi::guest_cstr(c.x[0]).c_str()); }
+void Commit(CPU& c) { files_ensure_host(), c.x[0] = acnh_files_commit(ffi::guest_cstr(c.x[0]).c_str()); }
+void CommitMultiple(CPU& c) {
+    files_ensure_host();
+    std::string names;
+    for (int k = 0; k < int(c.x[1]) && k < 8; k++)
+        names += (k ? ", " : "") + ffi::guest_cstr(ld<uint64_t>(c.x[0] + 8ull * k));
+    c.x[0] = acnh_files_commit(names.c_str());
+}
+void MountDeviceSaveData(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_mount_device_save_data(ffi::guest_cstr(c.x[0]).c_str());
+}
+void GetDeviceSaveDataSize(CPU& c) {
+    files_ensure_host();
+    int64_t size = 0, journal = 0;
+    const uint32_t rc = acnh_files_get_device_save_data_size(&size, &journal);
+    if (c.x[0]) st<int64_t>(c.x[0], size);
+    if (c.x[1]) st<int64_t>(c.x[1], journal);
+    c.x[0] = rc;
+}
+void ExtendDeviceSaveData(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_extend_device_save_data(int64_t(c.x[0]), int64_t(c.x[1]));
+}
+void GetSaveDataRestoreFlag(CPU& c) {
+    if (c.x[0]) st<uint8_t>(c.x[0], 0);
+    c.x[0] = kOk;
+}
+void SetPriorityOnCurrentThread(CPU&) {}
+void EnableGlobalFileDataCache(CPU& c) { c.x[0] = kOk; }
+void DisableGlobalFileDataCache(CPU& c) { c.x[0] = kOk; }
+
+void CreateFile(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_create_file(ffi::guest_cstr(c.x[0]).c_str(), int64_t(c.x[1]));
+}
+void DeleteFile(CPU& c) { files_ensure_host(), c.x[0] = acnh_files_delete_file(ffi::guest_cstr(c.x[0]).c_str()); }
+void CreateDirectory(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_create_directory(ffi::guest_cstr(c.x[0]).c_str());
+}
+void GetEntryType(CPU& c) {
+    files_ensure_host();
+    uint32_t et = 0;
+    const uint32_t rc = acnh_files_get_entry_type(ffi::guest_cstr(c.x[1]).c_str(), &et);
+    if (rc == kOk && c.x[0]) st<uint32_t>(c.x[0], et);
+    c.x[0] = rc;
+}
+void OpenFile(CPU& c) {
+    files_ensure_host();
+    uint64_t h = 0;
+    const uint32_t rc = acnh_files_open_file(ffi::guest_cstr(c.x[1]).c_str(), int32_t(c.x[2]), &h);
+    if (rc == kOk && c.x[0]) st<uint64_t>(c.x[0], h);
+    c.x[0] = rc;
+}
+void CloseFile(CPU& c) { files_ensure_host(), acnh_files_close_file(c.x[0]); }
+void GetFileSize(CPU& c) {
+    files_ensure_host();
+    int64_t sz = 0;
+    const uint32_t rc = acnh_files_get_file_size(c.x[1], &sz);
+    if (rc == kOk && c.x[0]) st<int64_t>(c.x[0], sz);
+    c.x[0] = rc;
+}
+void ReadFileOut(CPU& c) {
+    files_ensure_host();
+    uint64_t read_n = 0;
+    const uint32_t rc =
+        acnh_files_read_file(c.x[1], int64_t(c.x[2]), reinterpret_cast<uint8_t*>(c.x[3]), c.x[4], &read_n);
+    if (rc == kOk && c.x[0]) st<uint64_t>(c.x[0], read_n);
+    c.x[0] = rc;
+}
+void ReadFile(CPU& c) {
+    files_ensure_host();
+    c.x[0] = acnh_files_read_file(c.x[0], int64_t(c.x[1]), reinterpret_cast<uint8_t*>(c.x[2]), c.x[3], nullptr);
+}
+void WriteFile(CPU& c) {
+    files_ensure_host();
+    c.x[0] = acnh_files_write_file(c.x[0], int64_t(c.x[1]), reinterpret_cast<const uint8_t*>(c.x[2]), c.x[3]);
+}
+void FlushFile(CPU& c) { files_ensure_host(), c.x[0] = acnh_files_flush_file(c.x[0]); }
+
+void OpenDirectory(CPU& c) {
+    files_ensure_host();
+    uint64_t h = 0;
+    const uint32_t rc = acnh_files_open_directory(ffi::guest_cstr(c.x[1]).c_str(), int32_t(c.x[2]), &h);
+    if (rc == kOk && c.x[0]) st<uint64_t>(c.x[0], h);
+    c.x[0] = rc;
+}
+void ReadDirectory(CPU& c) {
+    files_ensure_host();
+    DirWriteCtx ctx{c.x[1], 0};
+    int64_t n = 0;
+    const uint32_t rc = acnh_files_read_directory(c.x[2], int64_t(c.x[3]), &n, dir_entry_cb, &ctx);
+    if (rc == kOk && c.x[0]) st<int64_t>(c.x[0], n);
+    c.x[0] = rc;
+}
+void GetDirectoryEntryCount(CPU& c) {
+    files_ensure_host();
+    int64_t n = 0;
+    const uint32_t rc = acnh_files_get_directory_entry_count(c.x[1], &n);
+    if (rc == kOk && c.x[0]) st<int64_t>(c.x[0], n);
+    c.x[0] = rc;
+}
+void CloseDirectory(CPU& c) { files_ensure_host(), acnh_files_close_directory(c.x[0]); }
+
+void OpenCacheStorageList(CPU& c) { st<uint64_t>(c.x[0], 1), c.x[0] = kOk; }
+void ReadCacheStorageList(CPU& c) { st<int32_t>(c.x[0], 0), c.x[0] = kOk; }
+void CloseCacheStorageList(CPU&) {}
+void CreateCacheStorage(CPU& c) { c.x[0] = kOk; }
+void DeleteCacheStorage(CPU& c) { c.x[0] = kOk; }
+void MountCacheStorage(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_mount_cache_storage(ffi::guest_cstr(c.x[0]).c_str(), int32_t(c.x[1]));
+}
+
+void CountAddOnContent(CPU& c) { files_ensure_host(), c.x[0] = acnh_files_count_aoc(); }
+void ListAddOnContent(CPU& c) {
+    files_ensure_host();
+    c.x[0] = uint64_t(acnh_files_list_aoc(reinterpret_cast<int32_t*>(c.x[0]), int32_t(c.x[1]), int32_t(c.x[2])));
+}
+void QueryMountAddOnContentCacheSize(CPU& c) { st<uint64_t>(c.x[0], 0x1000), c.x[0] = kOk; }
+void MountAddOnContent(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_mount_aoc(ffi::guest_cstr(c.x[0]).c_str(), int32_t(c.x[1]));
+}
+void IsSaveDataExisting(CPU& c) { c.x[0] = 1; }
+void SetFileSize(CPU& c) { files_ensure_host(), c.x[0] = acnh_files_set_file_size(c.x[0], int64_t(c.x[1])); }
+void CleanDirectoryRecursively(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_clean_directory_recursively(ffi::guest_cstr(c.x[0]).c_str());
+}
+void RenameDirectory(CPU& c) {
+    files_ensure_host();
+    c.x[0] = acnh_files_rename_directory(ffi::guest_cstr(c.x[0]).c_str(), ffi::guest_cstr(c.x[1]).c_str());
+}
+void DeleteDirectoryRecursively(CPU& c) {
+    files_ensure_host(), c.x[0] = acnh_files_delete_directory_recursively(ffi::guest_cstr(c.x[0]).c_str());
+}
+
+}  // namespace
+
+void files_ensure_host() {
     static std::once_flag once;
     std::call_once(once, [] {
         AcnhFilesHost host{};
         host.data_root = nx::guarded<host_data_root>;
         host.game_root = nx::guarded<host_game_root>;
-        host.log = nx::guarded<host_log>;
+        host.log = nx::guarded<ffi::host_log>;
         host.current_thread_id = nx::guarded<host_current_thread_id>;
         host.monotonic_ns = nx::guarded<host_monotonic_ns>;
         host.trace_enabled = nx::guarded<host_trace_enabled>;
@@ -102,265 +241,6 @@ void ensure_host() {
         acnh_files_set_host(&host);
     });
 }
-
-std::string cstr(uint64_t p) { return p ? std::string(reinterpret_cast<const char*>(p)) : std::string(); }
-
-void string_cb(const char* data, size_t len, void* ctx) {
-    auto* out = static_cast<std::string*>(ctx);
-    if (data && len > 0) out->assign(data, len);
-    else out->clear();
-}
-
-void bytes_cb(const uint8_t* data, size_t len, void* ctx) {
-    auto* out = static_cast<std::string*>(ctx);
-    if (data && len > 0) out->assign(reinterpret_cast<const char*>(data), len);
-    else out->clear();
-}
-
-// ---- HLE functions ---------------------------------------------------------------------------------------------
-
-void QueryMountRomCacheSize(CPU& c) {
-    ensure_host();
-    st<uint64_t>(c.x[0], 0x1000);
-    c.x[0] = kOk;
-}
-
-void MountRom(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_mount_rom(cstr(c.x[0]).c_str());
-}
-
-void EnsureSaveData(CPU& c) {
-    ensure_host();
-    uint64_t lo = ld<uint64_t>(c.x[0]);
-    uint64_t hi = ld<uint64_t>(c.x[0] + 8);
-    c.x[0] = acnh_files_ensure_save_data(lo, hi);
-}
-
-void MountSaveData(CPU& c) {
-    ensure_host();
-    uint64_t lo = ld<uint64_t>(c.x[1]);
-    uint64_t hi = ld<uint64_t>(c.x[1] + 8);
-    c.x[0] = acnh_files_mount_save_data(cstr(c.x[0]).c_str(), lo, hi);
-}
-
-void Unmount(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_unmount(cstr(c.x[0]).c_str());
-}
-
-void Commit(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_commit(cstr(c.x[0]).c_str());
-}
-
-void CommitMultiple(CPU& c) {
-    ensure_host();
-    std::string names;
-    for (int k = 0; k < int(c.x[1]) && k < 8; k++) names += (k ? ", " : "") + cstr(ld<uint64_t>(c.x[0] + 8ull * k));
-    c.x[0] = acnh_files_commit(names.c_str());
-}
-
-void MountDeviceSaveData(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_mount_device_save_data(cstr(c.x[0]).c_str());
-}
-
-void GetDeviceSaveDataSize(CPU& c) {
-    ensure_host();
-    int64_t size = 0, journal = 0;
-    uint32_t rc = acnh_files_get_device_save_data_size(&size, &journal);
-    if (c.x[0]) st<int64_t>(c.x[0], size);
-    if (c.x[1]) st<int64_t>(c.x[1], journal);
-    c.x[0] = rc;
-}
-
-void ExtendDeviceSaveData(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_extend_device_save_data(int64_t(c.x[0]), int64_t(c.x[1]));
-}
-
-void GetSaveDataRestoreFlag(CPU& c) {
-    if (c.x[0]) st<uint8_t>(c.x[0], 0);
-    c.x[0] = kOk;
-}
-
-void SetPriorityOnCurrentThread(CPU&) {}
-void EnableGlobalFileDataCache(CPU& c) { c.x[0] = kOk; }
-void DisableGlobalFileDataCache(CPU& c) { c.x[0] = kOk; }
-
-void CreateFile(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_create_file(cstr(c.x[0]).c_str(), int64_t(c.x[1]));
-}
-
-void DeleteFile(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_delete_file(cstr(c.x[0]).c_str());
-}
-
-void CreateDirectory(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_create_directory(cstr(c.x[0]).c_str());
-}
-
-void GetEntryType(CPU& c) {
-    ensure_host();
-    uint32_t et = 0;
-    uint32_t rc = acnh_files_get_entry_type(cstr(c.x[1]).c_str(), &et);
-    if (rc == kOk && c.x[0]) st<uint32_t>(c.x[0], et);
-    c.x[0] = rc;
-}
-
-void OpenFile(CPU& c) {
-    ensure_host();
-    uint64_t h = 0;
-    uint32_t rc = acnh_files_open_file(cstr(c.x[1]).c_str(), int32_t(c.x[2]), &h);
-    if (rc == kOk && c.x[0]) st<uint64_t>(c.x[0], h);
-    c.x[0] = rc;
-}
-
-void CloseFile(CPU& c) {
-    ensure_host();
-    acnh_files_close_file(c.x[0]);
-}
-
-void GetFileSize(CPU& c) {
-    ensure_host();
-    int64_t sz = 0;
-    uint32_t rc = acnh_files_get_file_size(c.x[1], &sz);
-    if (rc == kOk && c.x[0]) st<int64_t>(c.x[0], sz);
-    c.x[0] = rc;
-}
-
-void ReadFileOut(CPU& c) {
-    ensure_host();
-    uint64_t read_n = 0;
-    uint32_t rc = acnh_files_read_file(c.x[1], int64_t(c.x[2]), reinterpret_cast<uint8_t*>(c.x[3]), c.x[4], &read_n);
-    if (rc == kOk && c.x[0]) st<uint64_t>(c.x[0], read_n);
-    c.x[0] = rc;
-}
-
-void ReadFile(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_read_file(c.x[0], int64_t(c.x[1]), reinterpret_cast<uint8_t*>(c.x[2]), c.x[3], nullptr);
-}
-
-void WriteFile(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_write_file(c.x[0], int64_t(c.x[1]), reinterpret_cast<const uint8_t*>(c.x[2]), c.x[3]);
-}
-
-void FlushFile(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_flush_file(c.x[0]);
-}
-
-void OpenDirectory(CPU& c) {
-    ensure_host();
-    uint64_t h = 0;
-    uint32_t rc = acnh_files_open_directory(cstr(c.x[1]).c_str(), int32_t(c.x[2]), &h);
-    if (rc == kOk && c.x[0]) st<uint64_t>(c.x[0], h);
-    c.x[0] = rc;
-}
-
-struct DirWriteCtx {
-    uint64_t base;
-    int64_t index;
-};
-
-void dir_entry_cb(const char* name, size_t len, bool is_dir, int64_t size, void* ctx) {
-    auto* w = static_cast<DirWriteCtx*>(ctx);
-    uint64_t out = w->base + uint64_t(w->index) * 0x310;
-    std::memset(reinterpret_cast<void*>(out), 0, 0x310);
-    if (name && len > 0) std::memcpy(reinterpret_cast<void*>(out), name, std::min<size_t>(len, 0x300));
-    st<int8_t>(out + 0x304, is_dir ? 0 : 1);
-    st<int64_t>(out + 0x308, size);
-    w->index++;
-}
-
-void ReadDirectory(CPU& c) {
-    ensure_host();
-    DirWriteCtx ctx{c.x[1], 0};
-    int64_t n = 0;
-    uint32_t rc = acnh_files_read_directory(c.x[2], int64_t(c.x[3]), &n, dir_entry_cb, &ctx);
-    if (rc == kOk && c.x[0]) st<int64_t>(c.x[0], n);
-    c.x[0] = rc;
-}
-
-void GetDirectoryEntryCount(CPU& c) {
-    ensure_host();
-    int64_t n = 0;
-    uint32_t rc = acnh_files_get_directory_entry_count(c.x[1], &n);
-    if (rc == kOk && c.x[0]) st<int64_t>(c.x[0], n);
-    c.x[0] = rc;
-}
-
-void CloseDirectory(CPU& c) {
-    ensure_host();
-    acnh_files_close_directory(c.x[0]);
-}
-
-void OpenCacheStorageList(CPU& c) {
-    st<uint64_t>(c.x[0], 1);
-    c.x[0] = kOk;
-}
-void ReadCacheStorageList(CPU& c) {
-    st<int32_t>(c.x[0], 0);
-    c.x[0] = kOk;
-}
-void CloseCacheStorageList(CPU&) {}
-void CreateCacheStorage(CPU& c) { c.x[0] = kOk; }
-void DeleteCacheStorage(CPU& c) { c.x[0] = kOk; }
-
-void MountCacheStorage(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_mount_cache_storage(cstr(c.x[0]).c_str(), int32_t(c.x[1]));
-}
-
-void CountAddOnContent(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_count_aoc();
-}
-
-void ListAddOnContent(CPU& c) {
-    ensure_host();
-    c.x[0] = uint64_t(acnh_files_list_aoc(reinterpret_cast<int32_t*>(c.x[0]), int32_t(c.x[1]), int32_t(c.x[2])));
-}
-
-void QueryMountAddOnContentCacheSize(CPU& c) {
-    st<uint64_t>(c.x[0], 0x1000);
-    c.x[0] = kOk;
-}
-
-void MountAddOnContent(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_mount_aoc(cstr(c.x[0]).c_str(), int32_t(c.x[1]));
-}
-
-void IsSaveDataExisting(CPU& c) { c.x[0] = 1; }
-
-void SetFileSize(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_set_file_size(c.x[0], int64_t(c.x[1]));
-}
-
-void CleanDirectoryRecursively(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_clean_directory_recursively(cstr(c.x[0]).c_str());
-}
-
-void RenameDirectory(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_rename_directory(cstr(c.x[0]).c_str(), cstr(c.x[1]).c_str());
-}
-
-void DeleteDirectoryRecursively(CPU& c) {
-    ensure_host();
-    c.x[0] = acnh_files_delete_directory_recursively(cstr(c.x[0]).c_str());
-}
-
-}  // namespace
 
 NX_HLE("_ZN2nn2fs22QueryMountRomCacheSizeEPm", QueryMountRomCacheSize);
 NX_HLE("_ZN2nn2fs19MountDeviceSaveDataEPKc", MountDeviceSaveData);
@@ -410,136 +290,24 @@ NX_HLE("_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE", IsSaveDataExisting);
 NX_HLE("_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", SetFileSize);
 NX_HLE("_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", DeleteDirectoryRecursively);
 
-void log_recent_files() {
-    ensure_host();
-    acnh_files_log_recent();
-}
+// ---- Pure 1-line C++ -> Rust filesystem forwarders -------------------------------------------------------------
 
+void log_recent_files() { files_ensure_host(), acnh_files_log_recent(); }
 void add_virtual_file(const std::string& path, std::string data) {
-    ensure_host();
+    files_ensure_host();
     acnh_files_add_virtual_file(path.c_str(), reinterpret_cast<const uint8_t*>(data.data()), data.size());
 }
-
 std::string read_game_file(const std::string& relative_to_romfs) {
-    ensure_host();
+    files_ensure_host();
     std::string out;
-    acnh_files_read_game_file(relative_to_romfs.c_str(), bytes_cb, &out);
+    acnh_files_read_game_file(relative_to_romfs.c_str(), ffi::assign_bytes_cb, &out);
     return out;
 }
-
-void mods_fetch() {
-    ensure_host();
-    acnh_files_mods_fetch();
-}
-
-// The enabled mods' romfs folders, the first listed (the one that wins) first (nookkit.cpp; Rust's mod_roots).
+void mods_fetch() { files_ensure_host(), acnh_files_mods_fetch(); }
 std::vector<std::string> romfs_mod_roots() {
     std::vector<std::string> out;
-    acnh_files_romfs_mod_roots(
-        [](const char* data, size_t len, void* ctx) {
-            static_cast<std::vector<std::string>*>(ctx)->emplace_back(data ? std::string(data, len) : std::string());
-        },
-        &out);
+    acnh_files_romfs_mod_roots(ffi::push_string_cb, &out);
     return out;
 }
 
 }  // namespace nx
-
-#if defined(NX_GAME_DYNAMIC) && !defined(__ANDROID__)
-#ifdef _WIN32
-void nx_hook(nx::CPU& c, uint64_t pc);  // loader/
-#endif
-
-namespace nx::plat {
-
-namespace {
-#ifdef _WIN32
-HMODULE g_game_lib = nullptr;
-void* sym(const char* name) { return reinterpret_cast<void*>(GetProcAddress(g_game_lib, name)); }
-#else
-void* g_game_lib = nullptr;
-void* sym(const char* name) { return dlsym(g_game_lib, name); }
-#endif
-using LongJmpFn = void (*)(uint64_t, uint64_t);
-LongJmpFn g_game_longjmp = nullptr;
-}  // namespace
-
-std::string load_game(const std::string& folder) {
-    ensure_host();
-    std::string lib;
-    acnh_files_game_library_path(folder.c_str(), nx::game::kInfo.id, string_cb, &lib);
-    // x86-64: one built for a newer CPU than this (a folder prepared on another computer) would stop at its first such
-    // instruction: refused from its cpu.txt and rev.txt before it is loaded (level_rule.rs)
-    std::string cpu;
-    acnh_files_library_level_problem(lib.c_str(), string_cb, &cpu);
-    if (!cpu.empty()) return cpu;
-#ifdef _WIN32
-    int n = MultiByteToWideChar(CP_UTF8, 0, lib.c_str(), -1, nullptr, 0);
-    std::wstring w(size_t(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, lib.c_str(), -1, w.data(), n);
-    if (GetFileAttributesW(w.c_str()) == INVALID_FILE_ATTRIBUTES) return "missing " + lib;
-    g_game_lib = LoadLibraryExW(w.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    if (!g_game_lib) return "LoadLibrary failed (" + std::to_string(GetLastError()) + "): " + lib;
-#else
-    if (access(lib.c_str(), R_OK) != 0) return "missing " + lib;
-    g_game_lib = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!g_game_lib) return std::string("dlopen: ") + dlerror();
-#endif
-    auto abi = reinterpret_cast<const char* (*)()>(sym("nx_game_abi"));
-    auto jmp = reinterpret_cast<LongJmpFn>(sym("nx_game_longjmp"));
-    if (!abi || !jmp || !sym("nx_module_main") || !sym("nx_module_sdk")) return "not a game library: " + lib;
-    if (std::strcmp(abi(), NX_GAME_ABI) != 0) return "abi " + std::string(abi()) + " (this ACNH Universal: " + NX_GAME_ABI + ")";
-#ifdef _WIN32
-    struct Api {
-        void (*call)(nx::CPU&, uint64_t);
-        void (*svc)(nx::CPU&, uint32_t, uint64_t);
-        uint64_t (*mrs)(nx::CPU&, uint32_t);
-        void (*msr)(nx::CPU&, uint32_t, uint64_t);
-        void (*unimpl)(nx::CPU&, uint64_t, const char*);
-        void (*hook)(nx::CPU&, uint64_t);
-        void (*trace_sp)(nx::CPU&, uint64_t);
-    } api = {&nx::call, &nx::svc, &nx::mrs, &nx::msr, &nx::unimpl, &nx_hook, &nx::trace_sp};
-    auto bind = reinterpret_cast<void (*)(const void*, size_t)>(sym("nx_game_bind"));
-    if (!bind) return "not a game library (no nx_game_bind): " + lib;
-    bind(&api, sizeof api);
-    if (auto variant = reinterpret_cast<size_t (*)(const char**, const uint32_t**)>(sym("nx_game_variant"))) {
-        const char* module = nullptr;
-        const uint32_t* words = nullptr;
-        if (size_t wn = variant(&module, &words); wn && module && words) nx::VariantRegistrar(module, words, wn);
-    }
-#endif
-    g_game_longjmp = jmp;
-    return "";
-}
-
-void game_set_variant(bool on, uint64_t lo, uint64_t hi) {
-#ifdef _WIN32
-    if (auto set = reinterpret_cast<void (*)(bool, uint64_t, uint64_t)>(g_game_lib ? sym("nx_game_set_variant") : nullptr))
-        set(on, lo, hi);
-#else
-    (void)on, (void)lo, (void)hi;
-#endif
-}
-
-const nx::ModuleInfo* game_module(const char* name) {
-    std::string s = std::string("nx_module_") + name;
-    return g_game_lib ? static_cast<const nx::ModuleInfo*>(sym(s.c_str())) : nullptr;
-}
-
-[[noreturn]] void game_longjmp(uint64_t buf, uint64_t val) {
-    g_game_longjmp(buf, val);
-    std::abort();
-}
-
-bool load_game_or_explain() {
-    std::string why = load_game(game_root());
-    if (why.empty()) return true;
-    std::string msg;
-    acnh_files_format_load_error(why.c_str(), string_cb, &msg);
-    nx::log("platform: %s", why.c_str());
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, nx::game::kInfo.title, msg.c_str(), nullptr);
-    return false;
-}
-
-}  // namespace nx::plat
-#endif

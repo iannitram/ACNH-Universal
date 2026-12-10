@@ -1,9 +1,9 @@
-// Colour clears with some channels masked off (docs/nvn/GLITCH-PLAN.md G6). NVN's ClearColor(index, rgba, mask)
-// writes only the channels in the mask (an alpha-only clear keeps RGB), and vkCmdClearAttachments writes them all.
-// Such a clear is a fullscreen triangle inside the open pass instead: the colour comes from a push constant, the
-// pipeline writes attachment `slot` only, through colorWriteMask = mask, and the scissor is the clear's rectangle.
-// Depth and stencil are neither tested nor written. Pipelines are cached by the pass's formats, slot and mask.
-// Float and normalized targets only (the fragment output is a vec4): integer ones keep the all-channel clear.
+/**
+ * @file nvn_mask_clear.cpp
+ * @brief Channel-masked color attachment clear emulation via fullscreen quad draws (`docs/nvn/GLITCH-PLAN.md`, G6).
+ *
+ * Vulkan `vkCmdClearAttachments` always writes all four RGBA channels; when NVN `ClearColor` specifies a partial channel write mask (`mask != 0xF`), draws a minimal pipeline with `colorWriteMask` instead.
+ */
 #include <cstdlib>
 #include <cstring>
 #include <map>

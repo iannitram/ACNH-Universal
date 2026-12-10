@@ -1,5 +1,10 @@
-// Diagnostics for ACNH bring-up (NX_ALLOC_TRACE=1): the sizes the game's StandardAllocators are set up with, and
-// every allocation that fails, with the guest backtrace. Off by default: the wrappers then pass straight through.
+/**
+ * @file diag.cpp
+ * @brief Optional ACNH bring-up heap allocator tracing (`NX_ALLOC_TRACE=1`).
+ *
+ * Hooks `sead::StandardAllocator` initialization and allocation failures to log heap names, capacities, and call
+ * sites whenever tuning `budget.h` across game updates.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <cstdlib>

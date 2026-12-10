@@ -1,11 +1,9 @@
-// Maxwell block-linear -> linear (docs/nvn/TILING.md).
-//
-// Inside a GOB (64 bytes x 8 rows) the byte at (x, y) sits at
-//   (x / 32) * 256 + (y / 2) * 64 + ((x / 16) % 2) * 32 + (y % 2) * 16 + x % 16
-// so every aligned 16-byte piece of a GOB row is contiguous in memory: a row is 4 copies of 16 bytes, from offsets
-// 0, 32, 256 and 288 past the row's start ((y / 2) * 64 + (y % 2) * 16). The copies below work on those pieces
-// (one NEON load/store pair each on the M1), GOB by GOB, so the source is read in order, 512 bytes at a time, and
-// nothing divides per texel: block sizes are powers of two, handled with shifts.
+/**
+ * @file nvn_tiling.cpp
+ * @brief SIMD/lookup-accelerated Maxwell block-linear -> linear row deswizzler implementation.
+ *
+ * Converts Tegra X1 intra-GOB bit-swizzled texture data into tightly packed linear rows ready for `vkCmdCopyBufferToImage`.
+ */
 #include "nvn_tiling.h"
 
 #include <algorithm>

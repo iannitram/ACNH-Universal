@@ -1,8 +1,9 @@
-// ACNH 3.0.3 (main build id FF1D1C05670DB6021C85B624A710B963): 3.0.2's main with 16 bytes more code before
-// main+31c3b50, so the hooks from there on sit 0x10 further and the data (vtables, the budget table, the page turner
-// class) stays where 3.0.2 has it. Its hook list is games/acnh/hooks-3.0.3.txt (games/acnh/versions.txt); an offset
-// here does nothing in a build whose list does not have it. The 60 FPS and wide screen hooks are next to 3.0.2's
-// (native60.cpp, runtime/src/nvn/nvn_ultrawide.cpp); Pane::Calculate and the Phive guard are at 3.0.2's addresses.
+/**
+ * @file v3_0_3.cpp
+ * @brief Instruction-offset hooks and patches specific to ACNH 3.0.3 (`main` build ID `FF1D1C05670DB6021C85B624A710B963`).
+ *
+ * Handles the `+0x10` code shift introduced in 3.0.3 starting at `main+0x31c3b50` relative to 3.0.2.
+ */
 #include <nx/runtime.h>
 
 namespace nx {

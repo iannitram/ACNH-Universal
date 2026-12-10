@@ -1,4 +1,9 @@
-// See touch_input.h.
+/**
+ * @file touch_input.cpp
+ * @brief Implementation of iOS (`TARGET_OS_IPHONE`) multi-touch virtual gamepad controls and floating left/right sticks (`touch_input.h`).
+ *
+ * Verified by `tests/touch_input_test.cpp`.
+ */
 #include "touch_input.h"
 
 #include <algorithm>

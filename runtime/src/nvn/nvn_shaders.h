@@ -1,13 +1,9 @@
-// NVN shader stages -> the SPIR-V translated offline (docs/nvn/TRANSLATOR.md, "Runtime side").
-//
-// Every Maxwell code block of the game was translated ahead of time by Ryujinx's translator (tools/maxwell/
-// spirv_harness) into <data root>/spirv/<hash>.spv, <hash> = the first 16 hex digits of the SHA-1 of the whole code
-// block. At nvnProgramSetShaders time the runtime hashes the block the game hands in, loads that file and needs to
-// know what each descriptor of it stands for in NVN terms: which uniform block, which texture binding, which storage
-// buffer. That is what this file provides.
-//
-// Everything above "the runtime cache" is plain C++ with no dependency on the rest of the runtime, so that
-// tests/shader_cache_test.cpp can run the same code over all 12,717 shaders (build with -DNX_SHADERS_STANDALONE).
+/**
+ * @file nvn_shaders.h
+ * @brief Maxwell shader hashing (`Sha1`), NVN control-header parser (`ShaderControl`), SPIR-V reflection types, and `.spv` archive cache.
+ *
+ * Kept standalone under `NX_SHADERS_STANDALONE` so `tests/shader_cache_test.cpp` can parse and reflect thousands of shaders without linking the player runtime.
+ */
 #pragma once
 
 #include <cstddef>

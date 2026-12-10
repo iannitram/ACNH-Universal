@@ -1,9 +1,12 @@
-// The settings screen's pages: game, video, audio, controls, saves, about. Every choice is written to config.ini at
-// once (config.h); the ones the runtime can change live are applied here, the others say they need a restart.
-//
-// Layout: a cream card over the dimmed game, the pages as round coloured buttons down its left side (along its top
-// when the screen is narrow or portrait), each setting a row with its name and a short explanation on the left and
-// the control on the right (under them when narrow). Sizes are in design pixels times `scale` (ui.cpp).
+/**
+ * @file settings.cpp
+ * @brief Dear ImGui in-game settings overlay (`Game`, `Video`, `Audio`, `Controls`, `Saves`, `Online`, `Amiibo`, `Discord`, `About`).
+ *
+ * Renders the Animal Crossing-styled cream card board over the dimmed game frame (left sidebar on
+ * landscape/desktop, horizontal top strip on portrait mobile) with full keyboard, gamepad D-pad/shoulder,
+ * and touch drag-scroll navigation. Settings persist immediately to `config.ini` (`config.h`); live-reloadable
+ * knobs apply on the spot while restart-only options raise the restart banner.
+ */
 #include "../hle_ldn.h"
 #include "nx/env_flag.h"
 #include "../save_unlink.h"
@@ -888,12 +891,13 @@ void page_online() {
     if (s.players > 0) ImGui::TextUnformatted(trf("online.players", std::to_string(s.players)).c_str());
 }
 
-void page_video() {
-    // Essential settings stay visible. The Advanced toggle (session-only) reveals fine-tuning rows below.
+/** @brief Render the Screen (fullscreen/window/VSync) and Picture (resolution/aspect/live readout/mode) sections of Video settings. */
+void page_video_screen_and_picture() {
     section("video.section.screen");
-#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)  // a phone's or tablet's game is always the whole screen
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
     row("video.display", nullptr, [&](float w) {
-        combo("video.fullscreen", plat::kDefaultFullscreen, {{"0", tr("video.display.windowed")}, {"1", tr("video.display.fullscreen")}}, w);
+        combo("video.fullscreen", plat::kDefaultFullscreen,
+              {{"0", tr("video.display.windowed")}, {"1", tr("video.display.fullscreen")}}, w);
     });
     if (config_get("video.fullscreen", plat::kDefaultFullscreen) != "1")
         row("video.window_size", nullptr, [&](float w) {
@@ -906,12 +910,10 @@ void page_video() {
     row("video.vsync", "video.vsync.desc", [&](float w) { toggle("video.vsync", true, w); });
 
     section("video.section.picture");
-    // The screen's own first: the picture drawn at the window's rows and in its shape.
     Choices resolutions = {{"window", tr("video.resolution.window")}, {"native", console("video.resolution.native")}};
 #if defined(__ANDROID__)
     resolutions.insert(resolutions.begin(), {"auto", tr("video.resolution.auto")});
 #endif
-    // Below 540 for weak phones and integrated GPUs (#82): blurrier, but the 3D scene's cost falls with the rows.
     for (const char* r : {"360", "432", "480", "540", "720", "900", "1080", "1440"})
         resolutions.push_back({r, std::string(r) + "p"});
     resolutions.push_back({"2160", "2160p (4K)"});
@@ -925,13 +927,12 @@ void page_video() {
                {"19.5:9", trf("video.aspect.phone", "19.5:9")}},
               w);
     });
-    {   // What the two above give now: the 3D picture's rows and shape.
+    {
         const float s = nvn::uw_resolution(), k = nvn::uw_factor();
         const int rows = int(std::lround(s * (config_is_handheld() ? 720.0f : 1080.0f) * std::max(1.0f, 1.0f / k)));
         char now[160];
         std::snprintf(now, sizeof now, tr("video.picture.now"), int(std::lround(rows * 16.0f / 9.0f * k)), rows,
                       double(16.0f / 9.0f * k));
-        // And the size it is shown at: the screen's rows that hold the picture's shape (bars elsewhere).
         uint32_t sw = 0, sh = 0;
         plat::screen_size(sw, sh);
         char shown[200] = {};
@@ -955,11 +956,14 @@ void page_video() {
         ImGui::Dummy(ImVec2(0, 4 * g_scale));
     }
     row("video.mode", nullptr, [&](float w) {
-        const std::string mode_default = plat::default_video_mode();  // Android and iOS: by device class (#670, #693)
+        const std::string mode_default = plat::default_video_mode();
         combo("video.mode", mode_default.c_str(),
               {{"docked", console("video.render.docked")}, {"handheld", tr("video.render.handheld")}}, w);
     });
+}
 
+/** @brief Render the Performance section (preset, 30/60 FPS choice, AA method, and frame generation) and return the active AA `method`. */
+std::string page_video_performance() {
     section("video.section.performance");
     row("video.preset", PER_DEVICE("video.preset.desc"), [&](float w) {
         combo("video.preset", "custom",
@@ -968,7 +972,6 @@ void page_video() {
               w);
     });
     row("video.framerate", PER_DEVICE("video.framerate.desc"), [&](float w) {
-        // No choice yet: 60 with SpeedFix on (the computer default), else 30, as config_apply applies.
         const std::string speedfix = config_get("mods.speedfix", plat::kComputer ? "1" : "0");
         const bool speedfix_on = speedfix == "1" || speedfix == "on" || speedfix == "true";
         choice("video.frame_rate", config_get("video.frame_rate", speedfix_on ? "60" : "30"),
@@ -977,13 +980,11 @@ void page_video() {
                    if (v == "60") store("mods.speedfix", "1");
                });
     });
-    // Anti-aliasing method stays essential; its quality knobs live under Advanced.
     const std::string temporal = config_get("video.temporal", "off"), aa = config_get("video.antialiasing", "off");
 #if defined(_WIN32)
     const bool nvidia = nvn::gpu_is_nvidia();
     const std::string method = temporal != "off" ? temporal : aa == "fxaa" ? "fxaa" : "off";
 #else
-    const bool nvidia = false;
     const std::string method = aa == "fxaa" ? "fxaa" : "off";
 #endif
     row("video.aa", PER_DEVICE("video.aa.desc"), [&](float w) {
@@ -998,18 +999,16 @@ void page_video() {
             const bool temporal_m = m == "dlaa" || m == "fsr";
             store("video.temporal", temporal_m ? m : "off");
             if (m == "fxaa") store("video.antialiasing", "fxaa");
-            else if (aa == "fxaa") store("video.antialiasing", "off");  // supersampling kept otherwise
+            else if (aa == "fxaa") store("video.antialiasing", "off");
             if (!temporal_m && config_get("video.frame_gen", "off") == "fsr") store("video.frame_gen", "off");
         });
     });
-    // Built-in (nvn_framegen.cpp) always; lsfg-vk when it is installed (or already chosen).
-    bool lsfg = lsfg_available();
-    const char* fg_default = "off";  // nvn_framegen.cpp
-    std::string fg = config_get("video.frame_gen", fg_default);
+    const bool lsfg = lsfg_available();
+    const char* fg_default = "off";
+    const std::string fg = config_get("video.frame_gen", fg_default);
     Choices fg_choices = {{"off", console("video.framegen.off")}, {"builtin", tr("video.framegen.builtin")}};
     if (lsfg || fg == "lsfg") fg_choices.push_back({"lsfg", tr("video.framegen.lsfg")});
 #if defined(_WIN32)
-    // AMD FSR 3 (nvn_temporal.cpp): needs DLSS or FSR anti-aliasing (their depth and motion vectors).
     const bool temporal_on = config_get("video.temporal", "off") != "off";
     if (temporal_on || fg == "fsr") fg_choices.push_back({"fsr", tr("video.framegen.fsr")});
 #else
@@ -1017,50 +1016,63 @@ void page_video() {
 #endif
     const char* fg_desc = fg == "lsfg"  ? (lsfg ? "video.framegen.desc" : PER_DEVICE("video.framegen.missing"))
                           : fg == "fsr" ? (temporal_on ? "video.framegen.fsr.desc" : "video.framegen.fsr.needs")
-                                        : temporal_on ? "video.framegen.builtin.desc" : PER_DEVICE("video.framegen.builtin.only");
+                          : temporal_on ? "video.framegen.builtin.desc"
+                                        : PER_DEVICE("video.framegen.builtin.only");
     row("video.framegen", fg_desc, [&](float w) { combo("video.frame_gen", fg_default, fg_choices, w); });
+    return method;
+}
 
-    section("video.section.advanced");
-    static bool show_advanced = false;
-    row("video.advanced", "video.advanced.desc", [&](float w) { draw_toggle_pill(show_advanced, w); });
-    if (!show_advanced) return;
-
-    // Upscaling quality, supersampling, HDR, filtering, legacy FSR 1, GPU / shaders — tweak only if needed.
+/** @brief Render Advanced anti-aliasing, upscaling, HDR tonemap/luminance, anisotropy, and shadow quality settings. */
+void page_video_advanced_aa_and_hdr(const std::string& method) {
     section("video.section.aa");
     if (method != "fxaa")
         row("video.supersample", PER_DEVICE("video.supersample.desc"), [&](float w) {
             combo("video.antialiasing", "off",
-                  {{"off", tr("video.supersample.native")}, {"ssaa15", tr("video.supersample.15")}, {"ssaa2", tr("video.supersample.2")}}, w);
+                  {{"off", tr("video.supersample.native")},
+                   {"ssaa15", tr("video.supersample.15")},
+                   {"ssaa2", tr("video.supersample.2")}},
+                  w);
         });
     if (method == "dlaa" || method == "fsr") {
         row("video.upscale", "video.upscale.desc", [&](float w) {
             combo("video.upscale", "native",
                   {{"native", tr(method == "dlaa" ? "video.upscale.dlaa" : "video.upscale.native")},
-                   {"quality", tr("video.upscale.quality")}, {"balanced", tr("video.upscale.balanced")},
-                   {"performance", tr("video.upscale.performance")}, {"ultra", tr("video.upscale.ultra")}},
+                   {"quality", tr("video.upscale.quality")},
+                   {"balanced", tr("video.upscale.balanced")},
+                   {"performance", tr("video.upscale.performance")},
+                   {"ultra", tr("video.upscale.ultra")}},
                   w);
         });
-        if (method == "dlaa")  // nvn_temporal_dlss.cpp
+        if (method == "dlaa")
             row("video.dlss_model", "video.dlss_model.desc", [&](float w) {
-                combo("video.dlss_model", "4.5", {{"4.5", tr("video.dlss_model.45")}, {"4", tr("video.dlss_model.4")}}, w);
+                combo("video.dlss_model", "4.5", {{"4.5", tr("video.dlss_model.45")}, {"4", tr("video.dlss_model.4")}},
+                      w);
             });
         if (method == "fsr")
             row("video.fsr_version", nullptr, [&](float w) {
-                combo("video.fsr_version", "auto", {{"auto", tr("video.fsr_version.auto")}, {"3", tr("video.fsr_version.3")}}, w);
+                combo("video.fsr_version", "auto",
+                      {{"auto", tr("video.fsr_version.auto")}, {"3", tr("video.fsr_version.3")}}, w);
             });
-        // FSR's own RCAS, or ours after DLSS (nvn_temporal.cpp)
-        row("video.sharpness", nullptr, [&](float w) { slider("video.temporal_sharpness_pct", 0, 100, 60, "%d%%", w); });
+        row("video.sharpness", nullptr,
+            [&](float w) { slider("video.temporal_sharpness_pct", 0, 100, 60, "%d%%", w); });
     }
     row("video.hdr", PER_DEVICE("video.hdr.desc"), [&](float w) {
         combo("video.hdr", "off", {{"off", tr("video.hdr.off")}, {"scrgb", "scRGB"}, {"hdr10", "HDR10"}}, w);
     });
-    if (config_get("video.hdr", "off") != "off") {  // read live by the present pass (nvn_present.cpp)
+    if (config_get("video.hdr", "off") != "off") {
         row("video.hdr_tonemap", "video.hdr_tonemap.desc", [&](float w) {
-            combo("video.hdr_tonemap", "hdr", {{"hdr", tr("video.hdr_tonemap.hdr")}, {"renodrt", tr("video.hdr_tonemap.renodrt")}, {"vanilla", tr("video.hdr_tonemap.vanilla")}}, w);
+            combo("video.hdr_tonemap", "hdr",
+                  {{"hdr", tr("video.hdr_tonemap.hdr")},
+                   {"renodrt", tr("video.hdr_tonemap.renodrt")},
+                   {"vanilla", tr("video.hdr_tonemap.vanilla")}},
+                  w);
         });
-        row("video.hdr_peak", "video.hdr_peak.desc", [&](float w) { slider("video.hdr_peak_nits", 400, 4000, 1000, "%d nits", w); });
-        row("video.hdr_game", "video.hdr_game.desc", [&](float w) { slider("video.hdr_game_nits", 80, 500, 203, "%d nits", w); });
-        row("video.hdr_ui", "video.hdr_ui.desc", [&](float w) { slider("video.hdr_ui_nits", 80, 500, 203, "%d nits", w); });
+        row("video.hdr_peak", "video.hdr_peak.desc",
+            [&](float w) { slider("video.hdr_peak_nits", 400, 4000, 1000, "%d nits", w); });
+        row("video.hdr_game", "video.hdr_game.desc",
+            [&](float w) { slider("video.hdr_game_nits", 80, 500, 203, "%d nits", w); });
+        row("video.hdr_ui", "video.hdr_ui.desc",
+            [&](float w) { slider("video.hdr_ui_nits", 80, 500, 203, "%d nits", w); });
         row("video.hdr_gamma", "video.hdr_gamma.desc", [&](float w) {
             combo("video.hdr_gamma", "2.2", {{"2.2", "2.2"}, {"srgb", "sRGB"}}, w);
         });
@@ -1069,25 +1081,30 @@ void page_video() {
         combo("video.anisotropy", "game",
               {{"game", console("video.aniso.game")}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "16x"}}, w);
     });
-    // Read live (issue #54; ported from upstream Nycolazs/ACNHRecomp PR #102, MIT): low draws the shadow maps at half
-    // size (nvn_ultrawide.cpp), off skips them (nvn_draw.cpp).
+    // Ported from upstream Nycolazs/ACNHRecomp PR #102 (MIT, issue #54): low halves shadow maps, off skips them.
     row("video.shadows", "video.shadows.desc", [&](float w) {
         combo("video.shadows", "on",
               {{"on", console("common.on")}, {"low", tr("video.shadows.low")}, {"off", tr("common.off")}}, w);
     });
+}
 
-    // FSR 1: a spatial upscale of the finished picture to a window larger than it (what DLSS and FSR do better).
+/** @brief Render Legacy spatial FSR 1, GPU adapter, shader compilation, and Android thermal/Turnip driver controls. */
+void page_video_legacy_and_device() {
     section("video.section.legacy");
     row("video.upscaler", PER_DEVICE("video.upscaler.desc"), [&](float w) {
-        combo("video.upscaler", plat::kDefaultUpscaler, {{"linear", tr("video.upscaler.linear")}, {"fsr", tr("video.upscaler.fsr")}}, w);
+        combo("video.upscaler", plat::kDefaultUpscaler,
+              {{"linear", tr("video.upscaler.linear")}, {"fsr", tr("video.upscaler.fsr")}}, w);
     });
     if (config_get("video.upscaler", plat::kDefaultUpscaler) == "fsr")
         row("video.sharpness", nullptr, [&](float w) { slider("video.fsr_sharpness_pct", 0, 100, 80, "%d%%", w); });
 
-#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)  // one GPU in a phone or tablet
+#if !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
     row("video.gpu", nullptr, [&](float w) {
         combo("video.gpu", "auto",
-              {{"auto", tr("common.auto")}, {"discrete", tr("video.gpu.discrete")}, {"integrated", tr("video.gpu.integrated")}}, w);
+              {{"auto", tr("common.auto")},
+               {"discrete", tr("video.gpu.discrete")},
+               {"integrated", tr("video.gpu.integrated")}},
+              w);
     });
 #endif
     row("video.shaders", "video.shaders.desc", [&](float w) { toggle("video.shader_prepare", true, w); });
@@ -1097,23 +1114,23 @@ void page_video() {
     row("video.async_shaders", "video.async_shaders.desc", [&](float w) { toggle("video.async_shaders", false, w); });
 #endif
 #if defined(__ANDROID__)
-    // Read live (platform/thermal.rs): no restart.
     row("video.thermal", "video.thermal.desc", [&](float w) {
         combo("video.thermal", "balanced",
-              {{"performance", tr("video.thermal.performance")}, {"balanced", tr("video.thermal.balanced")},
+              {{"performance", tr("video.thermal.performance")},
+               {"balanced", tr("video.thermal.balanced")},
                {"cool", tr("video.thermal.cool")}},
               w);
     });
     row("video.root_clocks", "video.root_clocks.desc", [&](float w) { toggle("video.root_clocks", false, w); });
-    // Read when Vulkan is loaded (platform_android_wrapper.cpp load_vulkan): a restart (issue #47).
     row("video.gpu_driver", "video.gpu_driver.desc", [&](float w) {
         combo("video.gpu_driver", "auto",
-              {{"auto", tr("common.auto")}, {"turnip", tr("video.gpu_driver.turnip")},
-               {"system", tr("video.gpu_driver.system")}, {"custom", tr("video.gpu_driver.custom")}},
+              {{"auto", tr("common.auto")},
+               {"turnip", tr("video.gpu_driver.turnip")},
+               {"system", tr("video.gpu_driver.system")},
+               {"custom", tr("video.gpu_driver.custom")}},
               w);
     });
-    // A custom driver without moving files by hand: picked here, copied into drivers/ and chosen.
-    static uint32_t s_driver_pick = 0;  // the request (plat::pick_result)
+    static uint32_t s_driver_pick = 0;
     row("video.gpu_driver.import", "video.gpu_driver.import.desc", [&](float w) {
         ImGui::BeginDisabled(s_driver_pick != 0);
         if (theme_button(tr("video.gpu_driver.import.button"), ImVec2(w, 0))) s_driver_pick = plat::import_gpu_driver();
@@ -1123,13 +1140,27 @@ void page_video() {
     if (std::string answer; s_driver_pick && plat::pick_result(s_driver_pick, answer)) {
         s_driver_pick = 0;
         if (answer.rfind("ok:", 0) == 0) {
-            store("video.gpu_driver", "custom");  // saved by store()
+            store("video.gpu_driver", "custom");
             toast(trf("video.gpu_driver.import.ok", answer.substr(3)));
         } else if (answer.rfind("error:", 0) == 0) {
             toast(trf("video.gpu_driver.import.failed", answer.substr(6)));
         }
     }
 #endif
+}
+
+/** @brief Render the Video settings tab across Screen, Picture, Performance, and collapsible Advanced sections. */
+void page_video() {
+    page_video_screen_and_picture();
+    const std::string method = page_video_performance();
+
+    section("video.section.advanced");
+    static bool show_advanced = false;
+    row("video.advanced", "video.advanced.desc", [&](float w) { draw_toggle_pill(show_advanced, w); });
+    if (!show_advanced) return;
+
+    page_video_advanced_aa_and_hdr(method);
+    page_video_legacy_and_device();
 }
 
 void page_audio() {
@@ -1670,139 +1701,108 @@ void settings_must_quit() { g_must_quit = true; }
 bool settings_quit_pending() { return g_must_quit; }
 bool settings_swapping() { return g_swapping; }
 
-bool settings_draw(float scale, ImFont* title, float opening) {
-    g_scale = scale, g_title_font = title;
-    if (g_show_online.exchange(false)) g_page = kOnlinePage;
-    static const bool cycle = nx::env_flag("NX_UI_CYCLE");  // tests: every page in turn, 10 s each
-    if (cycle) g_page = int(double(plat::monotonic_ns()) / 1e10) % kPageCount;
-    static const char* page = std::getenv("NX_UI_PAGE");  // tests: that page (0 game, 1 video, ...) when opened
-    static bool paged = false;
-    if (page && !paged) g_page = std::clamp(std::atoi(page), 0, kPageCount - 1), paged = true;
-    ImGuiIO& io = ImGui::GetIO();
-    ImVec2 ds = io.DisplaySize;
-    static int last_page = -1;
-    const bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
-    bool back_to_sidebar = false;
-    const bool cancel_capture = g_capturing >= 0 && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
+namespace {
+
+/** @brief Handle gamepad D-pad spatial traversal, sidebar focus return (`B`), and key-capture cancellation. */
+void settings_handle_gamepad_nav(float scale, float opening, bool popup, bool& cancel_capture, bool& back_to_sidebar) {
+    back_to_sidebar = false;
+    cancel_capture = g_capturing >= 0 && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
     if (cancel_capture) {
         g_capturing = -1;
         ui_cancel_key_capture();
         ImGui::ClearActiveID();
     }
-    if (!popup && g_capturing < 0 && !cancel_capture) {
-        if (opening == 0.0f) {
+    if (popup || g_capturing >= 0 || cancel_capture) return;
+    if (opening == 0.0f) {
+        g_nav_sidebar = true;
+        g_sidebar_index = g_page;
+        g_sidebar_focus = true;
+        g_nav_target = -1;
+    }
+    if (!g_nav_sidebar && opening > 0.0f && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+        ImGui::ClearActiveID();
+        g_nav_sidebar = true;
+        g_sidebar_index = g_page;
+        g_sidebar_focus = true;
+        g_nav_target = -1;
+        back_to_sidebar = true;
+    }
+    const int direction = (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) ? 1 : 0) -
+                          (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) ? 1 : 0);
+    const int horizontal = (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) ? 1 : 0) -
+                           (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ? 1 : 0);
+    ImGuiContext& ctx = *ImGui::GetCurrentContext();
+    const bool editing = ctx.ActiveId && ctx.ActiveId == ctx.NavId;
+    if (direction && g_nav_sidebar) {
+        const int next = g_sidebar_index + direction;
+        if (next < 0 || next >= kPageCount) {
+            g_nav_sidebar = false;
+            g_nav_target = next < 0 ? kResumeFocus : kQuitFocus;
+        } else {
+            g_sidebar_index = next;
+            g_sidebar_focus = true;
+        }
+    } else if (direction && g_nav_index == kResumeFocus) {
+        if (direction > 0) g_nav_target = g_nav_count > 0 ? 0 : kQuitFocus;
+    } else if (direction && g_nav_index == kQuitFocus) {
+        if (direction < 0) g_nav_target = g_nav_count > 0 ? g_nav_count - 1 : kResumeFocus;
+    } else if (direction && g_nav_count > 0) {
+        const int next = g_nav_index + direction;
+        g_nav_target = next < 0 ? kResumeFocus : next >= g_nav_count ? kQuitFocus : next;
+        ImGui::ClearActiveID();
+    }
+    if (horizontal && !editing) {
+        if (g_nav_sidebar && horizontal > 0 && g_nav_count > 0) {
+            g_nav_sidebar = false;
+            g_nav_target = std::clamp(g_nav_index, 0, g_nav_count - 1);
+        } else if (!g_nav_sidebar && g_nav_index < 0 && horizontal < 0) {
             g_nav_sidebar = true;
             g_sidebar_index = g_page;
             g_sidebar_focus = true;
             g_nav_target = -1;
-        }
-        if (!g_nav_sidebar && opening > 0.0f && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
-            ImGui::ClearActiveID();
-            g_nav_sidebar = true;
-            g_sidebar_index = g_page;
-            g_sidebar_focus = true;
-            g_nav_target = -1;
-            back_to_sidebar = true;
-        }
-        const int direction = (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) ? 1 : 0) -
-                              (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) ? 1 : 0);
-        const int horizontal = (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) ? 1 : 0) -
-                               (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ? 1 : 0);
-        ImGuiContext& ctx = *ImGui::GetCurrentContext();
-        const bool editing = ctx.ActiveId && ctx.ActiveId == ctx.NavId;
-        if (direction && g_nav_sidebar) {
-            int next = g_sidebar_index + direction;
-            if (next < 0 || next >= kPageCount) {
-                g_nav_sidebar = false;
-                g_nav_target = next < 0 ? kResumeFocus : kQuitFocus;
-            } else {
-                g_sidebar_index = next;
-                g_sidebar_focus = true;
+        } else if (!g_nav_sidebar && g_nav_index >= 0 && g_nav_index < g_nav_count) {
+            const ImVec2 origin = g_nav_positions[g_nav_index];
+            int neighbour = -1;
+            float best = 1e30f;
+            for (int i = 0; i < int(g_nav_positions.size()); ++i) {
+                const ImVec2 p = g_nav_positions[i];
+                const float dx = (p.x - origin.x) * horizontal;
+                if (dx > 1.0f && std::abs(p.y - origin.y) < 20.0f * scale && dx < best) neighbour = i, best = dx;
             }
-        } else if (direction && g_nav_index == kResumeFocus) {
-            if (direction > 0) g_nav_target = g_nav_count > 0 ? 0 : kQuitFocus;
-        } else if (direction && g_nav_index == kQuitFocus) {
-            if (direction < 0) g_nav_target = g_nav_count > 0 ? g_nav_count - 1 : kResumeFocus;
-        } else if (direction && g_nav_count > 0) {
-            int next = g_nav_index + direction;
-            g_nav_target = next < 0 ? kResumeFocus : next >= g_nav_count ? kQuitFocus : next;
-            ImGui::ClearActiveID();
-        }
-        if (horizontal && !editing) {
-            if (g_nav_sidebar && horizontal > 0 && g_nav_count > 0) {
-                g_nav_sidebar = false;
-                g_nav_target = std::clamp(g_nav_index, 0, g_nav_count - 1);
-            } else if (!g_nav_sidebar && g_nav_index < 0 && horizontal < 0) {
+            if (neighbour >= 0)
+                g_nav_target = neighbour;
+            else if (horizontal < 0) {
                 g_nav_sidebar = true;
                 g_sidebar_index = g_page;
                 g_sidebar_focus = true;
                 g_nav_target = -1;
-            } else if (!g_nav_sidebar && g_nav_index >= 0 && g_nav_index < g_nav_count) {
-                const ImVec2 origin = g_nav_positions[g_nav_index];
-                int neighbour = -1;
-                float best = 1e30f;
-                for (int i = 0; i < int(g_nav_positions.size()); ++i) {
-                    const ImVec2 p = g_nav_positions[i];
-                    float dx = (p.x - origin.x) * horizontal;
-                    if (dx > 1.0f && std::abs(p.y - origin.y) < 20.0f * scale && dx < best)
-                        neighbour = i, best = dx;
-                }
-                if (neighbour >= 0) g_nav_target = neighbour;
-                else if (horizontal < 0) {
-                    g_nav_sidebar = true;
-                    g_sidebar_index = g_page;
-                    g_sidebar_focus = true;
-                    g_nav_target = -1;
-                }
             }
         }
-        if (ctx.NavInputSource == ImGuiInputSource_Gamepad && !(editing && horizontal)) ImGui::NavMoveRequestCancel();
     }
-    bool portrait = ds.x < ds.y * 1.2f;
-    g_slider_held = false;  // set again by a slider still held (slider)
-    // Dim the game, in bark.
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ds, rgb(60, 45, 30, 130));
-    ImVec2 size = portrait ? ImVec2(ds.x * 0.96f, ds.y * 0.94f)
-                           : ImVec2(std::min(ds.x * 0.92f, 1180.0f * scale), std::min(ds.y * 0.9f, 680.0f * scale));
-    const float remaining = 1.0f - opening;
-    const float slide = 18.0f * scale * remaining * remaining * remaining;
-    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f + slide), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-    {  // the board's soft, flat drop under it
-        const ImVec2 at(std::floor(ds.x * 0.5f - size.x * 0.5f), std::floor(ds.y * 0.5f + slide - size.y * 0.5f));
-        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(at.x, at.y + 6 * scale),
-                                                      ImVec2(at.x + size.x, at.y + size.y + 6 * scale),
-                                                      rgb(138, 106, 58, 60), ImGui::GetStyle().WindowRounding);
-    }
-    bool open = true;
-    ImGui::Begin("##settings", nullptr,
-                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    {  // the board's stitched edge
-        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
-        theme_stitch(dl, ImVec2(wp.x + 8 * scale, wp.y + 8 * scale), ImVec2(wp.x + ws.x - 8 * scale, wp.y + ws.y - 8 * scale),
-                     std::max(0.0f, ImGui::GetStyle().WindowRounding - 7 * scale), scale);
-    }
-    // Header: the emblem and the title in bark, Resume at the right, the dashes under them.
-    {
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        float h = 56.0f * scale, w = ImGui::GetContentRegionAvail().x;
-        theme_emblem(dl, ImVec2(p.x + 22 * scale, p.y + h * 0.5f), 42 * scale);
-        ImGui::PushFont(title);
-        ImVec2 ts = ImGui::CalcTextSize(tr("app.title"));
-        dl->AddText(ImVec2(p.x + 52 * scale, p.y + (h - ts.y) * 0.5f), kThemeInk, tr("app.title"));
-        ImGui::PopFont();
-        std::string resume_text = touch_only() ? std::string(tr("common.resume"))
-                                               : std::string(tr("common.resume")) + " (" + nav_names().back + ")";
-        float bw = std::max(130.0f * scale, ImGui::CalcTextSize(resume_text.c_str()).x + 36 * scale);
-        ImGui::SetCursorScreenPos(ImVec2(p.x + w - bw - 4 * scale, p.y + (h - ImGui::GetFrameHeight()) * 0.5f - 2 * scale));
-        if (theme_button(resume_text.c_str(), ImVec2(bw, 0), kThemeSun)) open = false;
-        action_nav_item(kResumeFocus);
-        theme_dashes(dl, ImVec2(p.x, p.y + h + 8 * scale), w, scale);
-        ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 20 * scale));
-    }
-    // Gamepad shoulder buttons (L/R/ZL/ZR) & PageUp/PageDown to switch tabs from anywhere
+    if (ctx.NavInputSource == ImGuiInputSource_Gamepad && !(editing && horizontal)) ImGui::NavMoveRequestCancel();
+}
+
+/** @brief Draw the board header: leaf emblem, title typography, right-aligned Resume button, and dashed divider. */
+void settings_draw_header(ImDrawList* dl, float scale, ImFont* title, bool& open) {
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float h = 56.0f * scale, w = ImGui::GetContentRegionAvail().x;
+    theme_emblem(dl, ImVec2(p.x + 22 * scale, p.y + h * 0.5f), 42 * scale);
+    ImGui::PushFont(title);
+    const ImVec2 ts = ImGui::CalcTextSize(tr("app.title"));
+    dl->AddText(ImVec2(p.x + 52 * scale, p.y + (h - ts.y) * 0.5f), kThemeInk, tr("app.title"));
+    ImGui::PopFont();
+    const std::string resume_text =
+        touch_only() ? std::string(tr("common.resume")) : std::string(tr("common.resume")) + " (" + nav_names().back + ")";
+    const float bw = std::max(130.0f * scale, ImGui::CalcTextSize(resume_text.c_str()).x + 36 * scale);
+    ImGui::SetCursorScreenPos(ImVec2(p.x + w - bw - 4 * scale, p.y + (h - ImGui::GetFrameHeight()) * 0.5f - 2 * scale));
+    if (theme_button(resume_text.c_str(), ImVec2(bw, 0), kThemeSun)) open = false;
+    action_nav_item(kResumeFocus);
+    theme_dashes(dl, ImVec2(p.x, p.y + h + 8 * scale), w, scale);
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 20 * scale));
+}
+
+/** @brief Handle L/R/PageUp/PageDown tab cycling and draw the sidebar (landscape) or top strip (portrait) page tabs. */
+void settings_draw_tabs(float scale, float footer, bool portrait) {
     if (g_capturing < 0 && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
         const int previous_page = g_page;
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false) ||
@@ -1817,89 +1817,58 @@ bool settings_draw(float scale, ImFont* title, float opening) {
             g_sidebar_focus = true;
         }
     }
-    // Page buttons: a column on the left, or a row on top when narrow. The footer keeps its line below both.
-    float footer = ImGui::GetFrameHeightWithSpacing() + 14.0f * scale;  // + the buttons' lip (theme_button)
-    float tab_w = portrait ? ImGui::GetContentRegionAvail().x : 210.0f * scale;
+    const float tab_w = portrait ? ImGui::GetContentRegionAvail().x : 210.0f * scale;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * scale, portrait ? 0.0f : 8.0f * scale));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-    ImGui::BeginChild("##tabs", ImVec2(tab_w, portrait ? 64.0f * scale : -footer), ImGuiChildFlags_AlwaysUseWindowPadding,
+    ImGui::BeginChild("##tabs", ImVec2(tab_w, portrait ? 64.0f * scale : -footer),
+                      ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NavFlattened | (portrait ? ImGuiWindowFlags_HorizontalScrollbar : 0));
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
 
-    std::string glyph_style = config_get("controls.glyphs", "auto");
-    std::string kind = plat::controller_kind();
+    const std::string glyph_style = config_get("controls.glyphs", "auto");
+    const std::string kind = plat::controller_kind();
     std::string l_label = "L / LB", r_label = "R / RB";
     if (glyph_style == "playstation" || (glyph_style == "auto" && kind == "playstation")) {
-        l_label = "L1";
-        r_label = "R1";
+        l_label = "L1", r_label = "R1";
     } else if (glyph_style == "xbox" || (glyph_style == "auto" && kind == "xbox")) {
-        l_label = "LB";
-        r_label = "RB";
+        l_label = "LB", r_label = "RB";
     } else if (glyph_style == "switch" || (glyph_style == "auto" && kind == "switch")) {
-        l_label = "L";
-        r_label = "R";
+        l_label = "L", r_label = "R";
     }
-    if (kind.empty()) l_label = "PgUp", r_label = "PgDn";  // no controller: the keys that change the tab
-    // The arrows are drawn (bumper_label): the UI font has no ◀ ▶, which showed as "?".
-    const std::string& l_text = l_label;
-    const std::string& r_text = r_label;
+    if (kind.empty()) l_label = "PgUp", r_label = "PgDn";
 
-    bool l_down = ImGui::IsKeyDown(ImGuiKey_GamepadL1) || ImGui::IsKeyDown(ImGuiKey_GamepadL2) || ImGui::IsKeyDown(ImGuiKey_PageUp);
-    bool r_down = ImGui::IsKeyDown(ImGuiKey_GamepadR1) || ImGui::IsKeyDown(ImGuiKey_GamepadR2) || ImGui::IsKeyDown(ImGuiKey_PageDown);
+    const bool l_down =
+        ImGui::IsKeyDown(ImGuiKey_GamepadL1) || ImGui::IsKeyDown(ImGuiKey_GamepadL2) || ImGui::IsKeyDown(ImGuiKey_PageUp);
+    const bool r_down = ImGui::IsKeyDown(ImGuiKey_GamepadR1) || ImGui::IsKeyDown(ImGuiKey_GamepadR2) ||
+                        ImGui::IsKeyDown(ImGuiKey_PageDown);
+
+    auto draw_bumper = [&](const char* id, const char* btn, const std::string& text, bool left, bool down, float bw,
+                           float bh) {
+        ImDrawList* bdl = ImGui::GetWindowDrawList();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushID(id);
+        if (ImGui::InvisibleButton(btn, ImVec2(bw, bh)))
+            g_page = (g_page + (left ? kPageCount - 1 : 1)) % kPageCount;
+        const float t = std::max(theme_hover(), down ? 1.0f : 0.0f);
+        bdl->AddRectFilled(p, ImVec2(p.x + bw, p.y + bh), theme_mix(kThemeBoard, kThemeSun, t), bh * 0.5f);
+        bdl->AddRect(p, ImVec2(p.x + bw, p.y + bh), theme_mix(kThemeSandDeep, kThemeSunDeep, t), bh * 0.5f, 0,
+                     1.5f * scale);
+        bumper_label(bdl, p, ImVec2(bw, bh), text, left, kThemeInk);
+        ImGui::PopID();
+    };
 
     if (touch_only()) {
-        // No page buttons: the pages below are touched directly.
+        // Touch-only devices tap page tabs directly without bumper pills.
     } else if (!portrait) {
-        float avail_w = ImGui::GetContentRegionAvail().x;
-        float gap = 8.0f * scale;
-        float bw = (avail_w - gap) * 0.5f;
-        float bh = 28.0f * scale;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-
-        ImVec2 p_l = ImGui::GetCursorScreenPos();
-        ImGui::PushID("bumper_l");
-        if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + kPageCount) % kPageCount;
-        const float l_t = std::max(theme_hover(), l_down ? 1.0f : 0.0f);
-        ImU32 l_bg = theme_mix(kThemeBoard, kThemeSun, l_t);
-        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeSunDeep, l_t);
-        ImU32 l_text_col = kThemeInk;
-        dl->AddRectFilled(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_bg, bh * 0.5f);
-        dl->AddRect(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_border, bh * 0.5f, 0, 1.5f * scale);
-        bumper_label(dl, p_l, ImVec2(bw, bh), l_text, true, l_text_col);
-        ImGui::PopID();
-
+        const float gap = 8.0f * scale;
+        const float bw = (ImGui::GetContentRegionAvail().x - gap) * 0.5f, bh = 28.0f * scale;
+        draw_bumper("bumper_l", "##l", l_label, true, l_down, bw, bh);
         ImGui::SameLine(0, gap);
-
-        ImVec2 p_r = ImGui::GetCursorScreenPos();
-        ImGui::PushID("bumper_r");
-        if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % kPageCount;
-        const float r_t = std::max(theme_hover(), r_down ? 1.0f : 0.0f);
-        ImU32 r_bg = theme_mix(kThemeBoard, kThemeSun, r_t);
-        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeSunDeep, r_t);
-        ImU32 r_text_col = kThemeInk;
-        dl->AddRectFilled(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_bg, bh * 0.5f);
-        dl->AddRect(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_border, bh * 0.5f, 0, 1.5f * scale);
-        bumper_label(dl, p_r, ImVec2(bw, bh), r_text, false, r_text_col);
-        ImGui::PopID();
-
+        draw_bumper("bumper_r", "##r", r_label, false, r_down, bw, bh);
         ImGui::Dummy(ImVec2(0, 6.0f * scale));
     } else {
-        float bh = 52.0f * scale;
-        float bw = 64.0f * scale;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-
-        ImVec2 p_l = ImGui::GetCursorScreenPos();
-        ImGui::PushID("bumper_l");
-        if (ImGui::InvisibleButton("##l", ImVec2(bw, bh))) g_page = (g_page - 1 + kPageCount) % kPageCount;
-        const float l_t = std::max(theme_hover(), l_down ? 1.0f : 0.0f);
-        ImU32 l_bg = theme_mix(kThemeBoard, kThemeSun, l_t);
-        ImU32 l_border = theme_mix(kThemeSandDeep, kThemeSunDeep, l_t);
-        ImU32 l_text_col = kThemeInk;
-        dl->AddRectFilled(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_bg, bh * 0.5f);
-        dl->AddRect(p_l, ImVec2(p_l.x + bw, p_l.y + bh), l_border, bh * 0.5f, 0, 1.5f * scale);
-        bumper_label(dl, p_l, ImVec2(bw, bh), l_text, true, l_text_col);
-        ImGui::PopID();
+        draw_bumper("bumper_l", "##l", l_label, true, l_down, 64.0f * scale, 52.0f * scale);
         ImGui::SameLine();
     }
 
@@ -1907,11 +1876,12 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         if (portrait && k) ImGui::SameLine();
         ImGui::PushID(k);
         const char* label = tr(kPages[k].key);
-        float bh = 52.0f * scale;
-        float bw = portrait ? std::max(140.0f * scale, ImGui::CalcTextSize(label).x + bh + 24 * scale) : -1;
-        ImVec2 p = ImGui::GetCursorScreenPos();
+        const float bh = 52.0f * scale;
+        const float bw = portrait ? std::max(140.0f * scale, ImGui::CalcTextSize(label).x + bh + 24 * scale) : -1;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
         ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
-        bool activate = ImGui::InvisibleButton("##p", ImVec2(bw < 0 ? ImGui::GetContentRegionAvail().x : bw, bh), ImGuiButtonFlags_EnableNav);
+        bool activate = ImGui::InvisibleButton("##p", ImVec2(bw < 0 ? ImGui::GetContentRegionAvail().x : bw, bh),
+                                               ImGuiButtonFlags_EnableNav);
         ImGui::PopStyleColor();
         if (g_sidebar_focus && g_sidebar_index == k) {
             ImGui::ClearActiveID();
@@ -1921,14 +1891,11 @@ bool settings_draw(float scale, ImFont* title, float opening) {
             ImGui::SetScrollHereY();
             g_sidebar_focus = false;
         }
-        // Preserve the requested destination until its tab has received focus.
         if (ImGui::IsItemFocused() && !g_sidebar_focus) {
             g_nav_sidebar = true;
             g_sidebar_index = k;
         }
-        // Confirming a tab enters its content, including when it is already selected.
-        activate |= ImGui::IsItemFocused() && !g_sidebar_focus &&
-                    ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
+        activate |= ImGui::IsItemFocused() && !g_sidebar_focus && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
         if (activate) {
             ImGui::ClearActiveID();
             g_page = k;
@@ -1936,57 +1903,48 @@ bool settings_draw(float scale, ImFont* title, float opening) {
             g_nav_index = 0;
             g_nav_target = 0;
         }
-        // The Importer's rows: the chosen page sun yellow on its lip, the others on the board, sand when hovered; a
-        // tinted badge with the page's icon; a lagoon edge under keyboard or controller focus.
-        bool sel = g_page == k;
+        const bool sel = g_page == k;
         const float t = theme_hover();
         const bool focus = ImGui::IsItemFocused();
-        ImVec2 q = ImGui::GetItemRectMax();
+        const ImVec2 q = ImGui::GetItemRectMax();
         ImDrawList* cl = ImGui::GetWindowDrawList();
         const float lip = 4.0f * scale;
-        if (sel) theme_lip(cl, p, ImVec2(q.x - p.x, bh - lip), lip, (bh - lip) * 0.5f, kThemeSun, kThemeSunDeep, kThemeSunDeep, 1.5f * scale, false);
-        else if (t > 0) cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), theme_mix(kThemeBoard, kThemeSand, t), (bh - lip) * 0.5f);
+        if (sel)
+            theme_lip(cl, p, ImVec2(q.x - p.x, bh - lip), lip, (bh - lip) * 0.5f, kThemeSun, kThemeSunDeep,
+                      kThemeSunDeep, 1.5f * scale, false);
+        else if (t > 0)
+            cl->AddRectFilled(p, ImVec2(q.x, q.y - lip), theme_mix(kThemeBoard, kThemeSand, t), (bh - lip) * 0.5f);
         if (focus) cl->AddRect(p, ImVec2(q.x, q.y - lip), kThemeLagoonDeep, (bh - lip) * 0.5f, 0, 3.0f * scale);
         const ImVec2 c(p.x + (bh - lip) * 0.5f, p.y + (bh - lip) * 0.5f);
         const float r = (bh - lip) * 0.36f;
         cl->AddCircleFilled(c, r, theme_shade(kPages[k].color, 1.62f));
         cl->AddCircle(c, r - 1.0f * scale, theme_shade(kPages[k].color, 1.25f), 0, 2.0f * scale);
         theme_icon(cl, kPages[k].icon, c, r * 0.62f, theme_shade(kPages[k].color, 0.68f));
-        ImVec2 ts = ImGui::CalcTextSize(label);
+        const ImVec2 ts = ImGui::CalcTextSize(label);
         cl->AddText(ImVec2(p.x + bh + 2 * scale, p.y + (bh - lip - ts.y) * 0.5f), kThemeInk, label);
         ImGui::PopID();
     }
 
-    if (portrait) {
+    if (portrait && !touch_only()) {
         ImGui::SameLine();
-        float bh = 52.0f * scale;
-        float bw = 64.0f * scale;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-
-        ImVec2 p_r = ImGui::GetCursorScreenPos();
-        ImGui::PushID("bumper_r");
-        if (ImGui::InvisibleButton("##r", ImVec2(bw, bh))) g_page = (g_page + 1) % kPageCount;
-        const float r_t = std::max(theme_hover(), r_down ? 1.0f : 0.0f);
-        ImU32 r_bg = theme_mix(kThemeBoard, kThemeSun, r_t);
-        ImU32 r_border = theme_mix(kThemeSandDeep, kThemeSunDeep, r_t);
-        ImU32 r_text_col = kThemeInk;
-        dl->AddRectFilled(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_bg, bh * 0.5f);
-        dl->AddRect(p_r, ImVec2(p_r.x + bw, p_r.y + bh), r_border, bh * 0.5f, 0, 1.5f * scale);
-        bumper_label(dl, p_r, ImVec2(bw, bh), r_text, false, r_text_col);
-        ImGui::PopID();
+        draw_bumper("bumper_r", "##r", r_label, false, r_down, 64.0f * scale, 52.0f * scale);
     }
     ImGui::EndChild();
     if (!portrait) ImGui::SameLine();
-    // The page: a sand panel with a stitched edge that stays put, the rows scrolling inside the stitch (an inner
-    // child: a child's own padding is not a clip, so rows scrolled under the panel's edge showed past the stitch).
+}
+
+/** @brief Draw the stitched sand content panel and dispatch the currently selected settings tab (`g_page`). */
+void settings_draw_active_page(float scale, float footer, int& last_page) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale, 14.0f * scale));
     ImGui::BeginChild("##page_panel", ImVec2(0, -footer), ImGuiChildFlags_AlwaysUseWindowPadding,
-                      ImGuiWindowFlags_NavFlattened | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+                      ImGuiWindowFlags_NavFlattened | ImGuiWindowFlags_NoScrollbar |
+                          ImGuiWindowFlags_NoScrollWithMouse);
     {
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
         ImDrawList* pl = ImGui::GetWindowDrawList();
         pl->PushClipRect(wp, ImVec2(wp.x + ws.x, wp.y + ws.y), false);
-        theme_stitch(pl, ImVec2(wp.x + 6 * scale, wp.y + 6 * scale), ImVec2(wp.x + ws.x - 6 * scale, wp.y + ws.y - 6 * scale),
+        theme_stitch(pl, ImVec2(wp.x + 6 * scale, wp.y + 6 * scale),
+                     ImVec2(wp.x + ws.x - 6 * scale, wp.y + ws.y - 6 * scale),
                      std::max(0.0f, ImGui::GetStyle().ChildRounding - 5 * scale), scale);
         pl->PopClipRect();
     }
@@ -2017,63 +1975,64 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         default: page_about(); break;
     }
     g_page_navigation = false;
-    // Tests: NX_UI_SCROLL=<0..1> scrolls the page that far down (headless dumps show the rows further down).
     if (static const char* sc = std::getenv("NX_UI_SCROLL"); sc && ImGui::GetScrollMaxY() > 0)
         ImGui::SetScrollY(float(std::atof(sc)) * ImGui::GetScrollMaxY());
     drag_scroll();
     ImGui::EndChild();  // ##page
     ImGui::EndChild();  // ##page_panel
-    // Footer: restart note or toast, controller prompt bar, and quit.
-    {
+}
+
+/** @brief Draw the footer bar (toasts, restart banner, controller hints, version, Quit button) and modal popups. */
+void settings_draw_footer_and_modals(const ImVec2& ds, float scale, bool popup, bool cancel_capture,
+                                     bool back_to_sidebar, bool& open) {
 #if defined(__ANDROID__)
-        run_pending();  // here, drawn every frame while the screen is open
+    run_pending();
 #endif
-        const char* msg = nullptr;
-        if (ImGui::GetTime() < g_toast_until)
-            msg = g_toast.c_str();
-        else if (g_restart_note)
-            msg = tr("common.restart_needed");
-        if (msg) {
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kThemeLeafDeep), "%s", msg);
+    const char* msg = nullptr;
+    if (ImGui::GetTime() < g_toast_until)
+        msg = g_toast.c_str();
+    else if (g_restart_note)
+        msg = tr("common.restart_needed");
+    if (msg) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kThemeLeafDeep), "%s", msg);
+        ImGui::SameLine();
+#if defined(__ANDROID__)
+        if (g_restart_note && msg == tr("common.restart_needed")) {
+            if (theme_button(tr("common.restart_now"), ImVec2(0, 0), kThemeSun)) {
+                game_clock_save();
+                save_settings();
+                ask_after_notice(Pending::restart);
+            }
             ImGui::SameLine();
-#if defined(__ANDROID__)
-            // A phone app is not quit and started again by hand easily: the game starts again from here.
-            if (g_restart_note && msg == tr("common.restart_needed")) {
-                if (theme_button(tr("common.restart_now"), ImVec2(0, 0), kThemeSun)) {
-                    game_clock_save();  // a faster or stopped clock's last seconds (saved every 10 s otherwise)
-                    save_settings();
-                    ask_after_notice(Pending::restart);
-                }
-                ImGui::SameLine();
-            }
+        }
 #endif
-        } else {
-            ImGui::AlignTextToFramePadding();
-            if (!touch_only()) {
-                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kThemeInkSoft), "%s", nav_hint(nav_names()).c_str());
-                ImGui::SameLine();
-            }
+    } else {
+        ImGui::AlignTextToFramePadding();
+        if (!touch_only()) {
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kThemeInkSoft), "%s", nav_hint(nav_names()).c_str());
+            ImGui::SameLine();
         }
-        float qw = ImGui::CalcTextSize(tr("common.quit_game")).x + 30 * scale;
-        float right_x = ImGui::GetWindowContentRegionMax().x - qw;
-        const char* ver = NX_VERSION_STRING;
-        if (ver && *ver) {
-            float vw = ImGui::CalcTextSize(ver).x;
-            float vx = right_x - vw - 14.0f * scale;
-            if (vx > ImGui::GetCursorPosX() + 8.0f * scale) {
-                ImGui::SetCursorPosX(vx);
-                ImGui::AlignTextToFramePadding();
-                ImGui::TextColored(ImVec4(0.50f, 0.45f, 0.38f, 0.85f), "%s", ver);
-                ImGui::SameLine();
-            }
-        }
-        ImGui::SetCursorPosX(right_x);
-        if (theme_button(tr("common.quit_game"), ImVec2(qw, 0), kThemeCoral)) g_quit_confirm = true;
-        action_nav_item(kQuitFocus);
     }
-    if (g_quit_confirm) ImGui::OpenPopup("quit");
+    const float qw = ImGui::CalcTextSize(tr("common.quit_game")).x + 30 * scale;
+    const float right_x = ImGui::GetWindowContentRegionMax().x - qw;
+    const char* ver = NX_VERSION_STRING;
+    if (ver && *ver) {
+        const float vw = ImGui::CalcTextSize(ver).x;
+        const float vx = right_x - vw - 14.0f * scale;
+        if (vx > ImGui::GetCursorPosX() + 8.0f * scale) {
+            ImGui::SetCursorPosX(vx);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(ImVec4(0.50f, 0.45f, 0.38f, 0.85f), "%s", ver);
+            ImGui::SameLine();
+        }
+    }
+    ImGui::SetCursorPosX(right_x);
+    if (theme_button(tr("common.quit_game"), ImVec2(qw, 0), kThemeCoral)) g_quit_confirm = true;
+    action_nav_item(kQuitFocus);
+
     if (g_quit_confirm) {
+        ImGui::OpenPopup("quit");
         const float width = std::max(1.0f, std::min(400.0f * scale, ds.x - 32.0f * scale));
         ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, ds.y));
@@ -2084,17 +2043,19 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         const float yes_w = std::max(90.0f * scale, ImGui::CalcTextSize(tr("common.yes")).x + 24.0f * scale);
         const float no_w = std::max(90.0f * scale, ImGui::CalcTextSize(tr("common.no")).x + 24.0f * scale);
         const float gap = 12.0f * scale;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (ImGui::GetContentRegionAvail().x - yes_w - no_w - gap) * 0.5f));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
+                             std::max(0.0f, (ImGui::GetContentRegionAvail().x - yes_w - no_w - gap) * 0.5f));
         if (theme_button(tr("common.yes"), ImVec2(yes_w, 0), kThemeCoral)) {
             game_clock_save();
             save_settings();
-            olsc_backup_on_exit();  // as when the window is closed
+            olsc_backup_on_exit();
             plat::exit_process(0);
         }
         ImGui::SameLine(0, gap);
-        bool cancel = theme_button(tr("common.no"), ImVec2(no_w, 0));
+        const bool cancel = theme_button(tr("common.no"), ImVec2(no_w, 0));
         ImGui::SetItemDefaultFocus();
-        if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             g_quit_confirm = false, ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
@@ -2104,7 +2065,6 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         if (theme_button(tr("common.quit_game"))) game_clock_save(), plat::exit_process(0);
         ImGui::EndPopup();
     }
-    // Cancel (B / Escape) closes the screen when nothing else wants it (never after an import: see g_must_quit).
     if (g_must_quit) open = true;
     if (g_capturing < 0 && !cancel_capture && !popup && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId) &&
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
@@ -2112,8 +2072,63 @@ bool settings_draw(float scale, ImFont* title, float opening) {
         open = false;
     if (g_must_quit) open = true;
 #if defined(__ANDROID__)
-    if (g_pending != Pending::none) open = true;  // let the saving toast finish and the pending restart/start run
+    if (g_pending != Pending::none) open = true;
 #endif
+}
+
+}  // namespace
+
+/** @brief Render the in-game settings overlay card and return `true` while the overlay remains open. */
+bool settings_draw(float scale, ImFont* title, float opening) {
+    g_scale = scale, g_title_font = title;
+    if (g_show_online.exchange(false)) g_page = kOnlinePage;
+    static const bool cycle = nx::env_flag("NX_UI_CYCLE");
+    if (cycle) g_page = int(double(plat::monotonic_ns()) / 1e10) % kPageCount;
+    static const char* page = std::getenv("NX_UI_PAGE");
+    static bool paged = false;
+    if (page && !paged) g_page = std::clamp(std::atoi(page), 0, kPageCount - 1), paged = true;
+
+    const ImVec2 ds = ImGui::GetIO().DisplaySize;
+    static int last_page = -1;
+    const bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    bool back_to_sidebar = false, cancel_capture = false;
+    settings_handle_gamepad_nav(scale, opening, popup, cancel_capture, back_to_sidebar);
+
+    const bool portrait = ds.x < ds.y * 1.2f;
+    g_slider_held = false;
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ds, rgb(60, 45, 30, 130));
+    const ImVec2 size = portrait ? ImVec2(ds.x * 0.96f, ds.y * 0.94f)
+                                 : ImVec2(std::min(ds.x * 0.92f, 1180.0f * scale),
+                                          std::min(ds.y * 0.9f, 680.0f * scale));
+    const float remaining = 1.0f - opening;
+    const float slide = 18.0f * scale * remaining * remaining * remaining;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f + slide), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    {
+        const ImVec2 at(std::floor(ds.x * 0.5f - size.x * 0.5f), std::floor(ds.y * 0.5f + slide - size.y * 0.5f));
+        ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(at.x, at.y + 6 * scale),
+                                                      ImVec2(at.x + size.x, at.y + size.y + 6 * scale),
+                                                      rgb(138, 106, 58, 60), ImGui::GetStyle().WindowRounding);
+    }
+
+    bool open = true;
+    ImGui::Begin("##settings", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    {
+        const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+        theme_stitch(dl, ImVec2(wp.x + 8 * scale, wp.y + 8 * scale),
+                     ImVec2(wp.x + ws.x - 8 * scale, wp.y + ws.y - 8 * scale),
+                     std::max(0.0f, ImGui::GetStyle().WindowRounding - 7 * scale), scale);
+    }
+
+    settings_draw_header(dl, scale, title, open);
+    const float footer = ImGui::GetFrameHeightWithSpacing() + 14.0f * scale;
+    settings_draw_tabs(scale, footer, portrait);
+    settings_draw_active_page(scale, footer, last_page);
+    settings_draw_footer_and_modals(ds, scale, popup, cancel_capture, back_to_sidebar, open);
+
     ImGui::End();
     return open;
 }

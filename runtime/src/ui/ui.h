@@ -1,8 +1,9 @@
-// The settings screen: Dear ImGui drawn over the presented picture (ui.cpp), with the pages in settings.cpp.
-//
-// Threads: the platform's main thread owns SDL events and the pad; the presenter draws. Events and pad edges are
-// queued by the main thread (ui_event, ui_pad) and turned into ImGui input on the presenter's thread (ui_record), so
-// ImGui is only ever touched by one thread.
+/**
+ * @file ui.h
+ * @brief Thread-safe Dear ImGui Vulkan overlay controller bridging main-thread SDL/touch/IME input to presenter-thread rendering.
+ *
+ * Queues keyboard, mouse, controller, touch, and Android soft-keyboard (`TextInput`) events from the OS main thread and replays them into Dear ImGui exclusively on the presenter thread (`ui_record`).
+ */
 #pragma once
 
 #include <cstdint>

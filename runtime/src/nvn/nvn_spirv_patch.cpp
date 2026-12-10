@@ -1,11 +1,9 @@
-// Vertex inputs with integer formats (docs/nvn/DEBUG.md #20). The offline translator declares every vertex input as a
-// float vec4 (TRANSLATOR.md, "What only the runtime knows"): on Maxwell an attribute of an integer format arrives in
-// the shader as the integer's bits, and the code reinterprets them (skinning: `floatBitsToInt(blend_index) * 48`).
-// With a float input, Vulkan/Metal convert the integer to a float value (3 -> 3.0 = 0x40400000), so every bone index
-// was garbage and skinned models (every character) were drawn with matrices read from past the palette.
-//
-// patch_int_inputs() rewrites a module so the chosen locations are declared as ivec4/uvec4 and every load is bitcast
-// back to the float the rest of the code expects: the Maxwell semantics exactly.
+/**
+ * @file nvn_spirv_patch.cpp
+ * @brief Runtime SPIR-V patcher converting `float`/`vec4` vertex inputs to `int`/`uint` where the bound NVN vertex attribute format is integer.
+ *
+ * Fixes Vulkan validation and GPU faults (`DEBUG.md`, #20) caused by offline shader translation typing untyped register inputs as `float` prior to knowing pipeline vertex-attribute formats.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstring>

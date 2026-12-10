@@ -1,14 +1,9 @@
-// Texture storage layout (docs/NVN.md, N4): how many bytes of a memory pool an NVN texture occupies, and how it is
-// aligned. The SDK driver computes this through its device's surface-layout object, which only its own
-// nvnDeviceInitialize (talking to the GPU kernel driver) sets up, so we compute it here: Maxwell block-linear.
-//
-// Format facts come from the driver's own format table (sdk+0xd34198 in SDK 16.2, sdk+0xb7f7d8 in SDK 20.5 (ACNH);
-// 0x30 bytes per NVNformat; found by its contents, see find_format_table):
-//   word 2: block width (byte 0), block height (byte 1); word 4: bytes per block (byte 0).
-// Block linear: the image is cut into GOBs of 64 bytes x 8 rows; GOBs stack vertically into blocks of
-// 1..16 GOBs (the block height, picked per mip level from the level's height); a level's rows of blocks are
-// 64-byte aligned in width and block-aligned in height. Pre-tiled data (BNTX) is laid out the same way, so the
-// sizes must not come out smaller than the real driver's.
+/**
+ * @file nvn_texture_layout.cpp
+ * @brief Maxwell block-linear and linear `TextureLayout` calculator (`docs/NVN.md`, N4).
+ *
+ * Computes exact per-mip GOB block heights, layer strides, and linear staging offsets matching Tegra X1 hardware and BNTX packaged assets.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstdlib>

@@ -1,14 +1,9 @@
-// NVN command-buffer binds and state setters beyond the single ones in nvn_state.cpp (docs/NVN.md, N6): the plural
-// forms (and their "Deferred" variants, which bind the same way here) record one single bind per element, so the
-// replay needs nothing new. Signatures from Wonder's call sites (nvn_trace.txt):
-//   BindTextures[Deferred](cmd, stage, first, count, const NVNtextureHandle*)
-//   BindUniformBuffers[Deferred] / BindStorageBuffers[Deferred](cmd, stage, first, count, const NVNbufferRange*)
-//     with NVNbufferRange {u64 address; u64 size}
-//   BindVertexBuffers(cmd, first, count, const NVNbufferRange*)
-//   SetViewports(cmd, first, count, const float* {x, y, w, h}), SetScissors(cmd, first, count, const int* {x, y, w, h})
-//   SetDepthRanges(cmd, first, count, const float* {near, far})
-//   SetRasterizerDiscard(cmd, NVNboolean), SetRenderEnable(cmd, NVNboolean)
-// Only viewport/scissor/depth range 0 are replayed (one viewport).
+/**
+ * @file nvn_binds.cpp
+ * @brief Plural, deferred, and multi-slot NVN command-buffer bind commands (`docs/NVN.md`, N6).
+ *
+ * Records batch vertex, uniform, storage, texture, and image array bindings into `CommandBuffer` streams alongside `nvn_state.cpp`.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <cmath>

@@ -1,13 +1,9 @@
-// The settings screen's frame: Dear ImGui over the presented picture (ui.h). The pages are in settings.cpp.
-//
-// Drawn with dynamic rendering straight into the swapchain image after the game's frame was blitted there, so it
-// costs nothing while closed and needs no extra image. Input does not go through ImGui's SDL backend (it calls SDL
-// from the thread that draws, and SDL wants its video calls on the main thread on macOS): the main thread queues
-// what happened and this file feeds ImGui on the presenter's thread.
-//
-// Size: everything is laid out in "design pixels" for a 1280x720 window and scaled by the window's size, so the
-// same screen reads the same on a 13" laptop, a 4K monitor or (later) a phone; below an aspect of 1.2 the pages
-// stack vertically (settings.cpp).
+/**
+ * @file ui.cpp
+ * @brief Vulkan dynamic-rendering / render-pass Dear ImGui backend, input router, shortcut detector (`F1`/`F2`/`F12`/controller combo), and toast renderer.
+ *
+ * Draws the settings card and notifications directly over the swapchain image in `VK_IMAGE_LAYOUT_PRESENT_SRC_KHR` (applying Android pre-rotation matrices when needed) while gating game pad input whenever the overlay is open.
+ */
 #include "ui/ui.h"
 #include "nx/env_flag.h"
 

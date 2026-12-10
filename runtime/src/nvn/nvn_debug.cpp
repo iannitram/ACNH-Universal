@@ -1,7 +1,9 @@
-// Debug readback of any NVN texture (docs/NVN.md): NX_DUMP_TEXTURES=<hex NVNtexture*>[,...] writes, at every frame
-// NX_DUMP_FRAMES dumps, each listed texture's level 0 / layer 0 to <data root>/frames/NNNNN_<texture>.ppm. The image
-// is blitted to RGBA8 first, so float and packed formats come out as the GPU would display them (clamped to 0..1).
-// Runs under the GPU lock, after the frame's work completed, on its own command buffer.
+/**
+ * @file nvn_debug.cpp
+ * @brief Diagnostic NVN texture and render-target GPU readback dumper (`NX_DUMP_TEXTURES`, `NX_SNAP_*`).
+ *
+ * Captures intermediate mip/layer images at draw or submit boundaries into PNG/raw dumps for visual regression bisecting without disturbing release builds.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cmath>

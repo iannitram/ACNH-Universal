@@ -1,4 +1,9 @@
-// The VkImage behind an NVN texture, and its layout transitions (split from nvn_vk.cpp). Under the GPU lock.
+/**
+ * @file nvn_image.cpp
+ * @brief `GpuImage` (`VkImage` + `VkDeviceMemory` + per-level/layer/format `VkImageView` cache) lifecycle and barrier transitions.
+ *
+ * Allocates host Vulkan images for NVN textures, manages `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` view reinterpretation, and emits image memory barriers across layout transitions.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstdlib>

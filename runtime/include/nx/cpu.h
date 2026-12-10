@@ -1,7 +1,17 @@
-﻿// Guest CPU context and helpers used by recompiled AArch64 code.
-//
-// Guest memory is host memory: the module is mapped at NX_BASE and every guest pointer is a host pointer.
-// Both sides are little endian, so loads and stores are plain (unaligned-safe) memory accesses.
+/**
+ * @file cpu.h
+ * @brief Guest AArch64 CPU register context, flat memory accessors, and arithmetic/SIMD helpers for recompiled code.
+ *
+ * Architectural invariants (part of `NX_GAME_ABI` — hashed alongside `module.h` and `runtime.h`):
+ *   - **Identity-mapped guest pointers**: Recompiled NSO modules are mapped at `NX_BASE` inside reserved host
+ *     virtual address ranges (`0x40_0000_0000` on Linux/Windows/Android, `0x100_0000_0000` on macOS to clear the
+ *     dyld shared cache and malloc zones, or `nx_guest_base()` on physical iOS devices under `NX_COMPACT_LAYOUT`).
+ *     Because both guest (Switch AArch64) and supported hosts are little-endian 64-bit, `ld<T>` and `st<T>` compile
+ *     down to single unaligned-safe `memcpy` loads and stores with zero software MMU translation overhead.
+ *   - **`setjmp` / `longjmp` via C++ unwinding**: Guest `longjmp` throws `nx::LongJmp`, unwinding host + Rust
+ *     `extern "C-unwind"` frames back to the `try`/`catch` emitted by the recompiler around the matching `setjmp`
+ *     call site (requiring `/EHs` rather than `/EHsc` under MSVC/clang-cl, #682).
+ */
 #pragma once
 
 #include <bit>
@@ -48,6 +58,7 @@ extern "C" __attribute__((visibility("default"))) uint64_t nx_guest_base();
 
 namespace nx {
 
+/** @brief 128-bit AArch64 NEON/FP vector register (`V0`..`V31`) viewed across lane widths. */
 union alignas(16) V128 {
     uint8_t u8[16];
     int8_t s8[16];
@@ -61,6 +72,7 @@ union alignas(16) V128 {
     double f64[2];
 };
 
+/** @brief Per-guest-thread AArch64 architectural state passed by reference to every recompiled function. */
 struct CPU {
     uint64_t x[32];  // x[31] is SP; XZR is handled by the recompiler
     V128 v[32];
@@ -85,6 +97,7 @@ void trace_sp(CPU& c, uint64_t pc);  // debug (NX_TRACE_SP at recompile time)
 // A guest longjmp throws LongJmp; the recompiled function that called setjmp on that buffer catches it, restores
 // the callee-saved registers it saved at setjmp time and resumes right after the setjmp call.
 
+/** @brief Unwind payload thrown by guest `longjmp` to resume at the matching recompiled `setjmp` caller. */
 struct LongJmp {
     uint64_t buf;
     uint64_t val;

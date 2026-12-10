@@ -1,8 +1,9 @@
-// Clip-space depth -1..1 in the vertex shader (docs/nvn/DEBUG-2.md #67). NVN depth mode 0 (what Wonder uses) puts
-// clip z in -w..w, Vulkan in 0..w. VK_EXT_depth_clip_control is meant to take the difference, but on MoltenVK the world
-// map's depth linearization read half the distance (the stored depth was clip z as is): the player composite then took
-// the player for hidden behind the scenery (a flat silhouette, issue #50). What Ryujinx does without the extension is
-// done here instead: before each return of the vertex entry point, gl_Position.z = (z + w) / 2.
+/**
+ * @file nvn_spirv_clip.cpp
+ * @brief Runtime SPIR-V vertex-shader patcher mapping OpenGL/NVN `[-w, +w]` clip-space Z to Vulkan `[0, +w]` when `VK_EXT_depth_clip_control` is absent.
+ *
+ * Appends `z = (z + w) * 0.5` on `gl_Position` before vertex exit (`docs/nvn/DEBUG-2.md`, #67; MoltenVK / mobile GPUs).
+ */
 #include <cstdlib>
 #include "nx/env_flag.h"
 #include <map>

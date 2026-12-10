@@ -1,4 +1,9 @@
-// Problem reports (bug_report.h).
+/**
+ * @file bug_report.cpp
+ * @brief Implementation of one-click diagnostic problem-report archive creation (`bug_report.h`).
+ *
+ * Collects current and prior crash/session logs, OS/GPU metadata, and `config.ini` into `<data_root>/bug_reports/`.
+ */
 #include "bug_report.h"
 #include "nx/env_flag.h"
 

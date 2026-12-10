@@ -1,6 +1,9 @@
-// In-game clock: the host's time plus the time-travel offset (game.time_travel_* in config.ini, or NX_TIME_OFFSET
-// set before the game, which wins). With a custom time, game.clock_speed (2-60) makes it run that many times faster,
-// and 0 stops it.
+/**
+ * @file game_clock.h
+ * @brief Emulated Switch system/network/user clock interface with non-destructive time-travel offset support.
+ *
+ * Backed by `crates/runtime/src/time.rs`; lets players offset ACNH's in-game date/time or speed in `config.ini` without altering their host OS clock.
+ */
 #pragma once
 
 #include <cstdint>

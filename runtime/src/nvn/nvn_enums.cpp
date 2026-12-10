@@ -1,7 +1,9 @@
-// NVN enums -> Vulkan (docs/nvn/API.md). NVN numbers its enums like OpenGL, starting at 1; checked against the values
-// Wonder's decoded state objects carry (NX_NVN_STATES=1): blend ONE,ZERO = 2,1 and SRC_ALPHA,ONE_MINUS_SRC_ALPHA =
-// 5,6, equation ADD = 1, constant color 0x61; depth LESS 2, EQUAL 3, LEQUAL 4, GREATER 5, ALWAYS 8; polygon FILL 2;
-// cull 0 none .. 3 both; primitives as GL (4 triangles); index types 0 u8, 1 u16, 2 u32.
+/**
+ * @file nvn_enums.cpp
+ * @brief Translation tables mapping NVN state enums (blend factors/ops, depth/stencil funcs, topology, polygon modes, sampler wrap/filter) to Vulkan equivalents.
+ *
+ * Verified against OpenGL-numbered NVN SDK headers and decoded `sdk` driver state bitfields (`docs/nvn/API.md`).
+ */
 #include "nvn.h"
 
 namespace nx::nvn {

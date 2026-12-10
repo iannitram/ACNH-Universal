@@ -1,8 +1,9 @@
-// "Fix Save Linked Account" (settings, Online page): clears the online account an ACNH save was linked to, so a save
-// played on another network (Rustendo, Pretendo, a console) loads here instead of "linked to a different account".
-// The game is restarted around the change: request_restart() relaunches this process with NX_UNLINK_SAVE=1,
-// and run_if_requested() makes the change at boot, before the game opens the save. The save as it was is copied first
-// to <user>/backups/save-link-fix/<island> <date time> (never pruned, not in the Saves page's backup list).
+/**
+ * @file save_unlink.h
+ * @brief ACNH save-file Nintendo Account unlinker (`"Fix Save Linked Account"` in Online settings).
+ *
+ * Clears stale linked-account bindings inside encrypted `<name>Header.dat` / `<name>.dat` save pairs so imported saves load without account-mismatch errors.
+ */
 #pragma once
 
 #include <string>

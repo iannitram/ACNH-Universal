@@ -1,5 +1,9 @@
-// The x86-64 level of a game library, from the files beside it (game/<platform>/, written by gamelib.cpp): the one
-// rule the launcher (level_rule.rs), the preparation (gamelib.cpp) and the player (files/ffi_extra.rs) share.
+/**
+ * @file library_level.h
+ * @brief x86-64 microarchitecture level tag reader checking prepared `libacnh_game` metadata against the host CPU.
+ *
+ * Prevents `SIGILL` crashes when an `x86-64-v3` (AVX2) game library is opened on an older `x86-64-v2` processor.
+ */
 #pragma once
 
 #include <filesystem>

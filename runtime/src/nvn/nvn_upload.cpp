@@ -1,5 +1,9 @@
-// Texture uploads (nvn_pipeline.h): guest pool memory into the host image, untiled, widened where the host stores a
-// format wider than NVN does, and checked against what the copies read (docs/nvn/DEBUG.md #50).
+/**
+ * @file nvn_upload.cpp
+ * @brief Guest `NVNmemoryPool` -> host `GpuImage` texture untiling, format widening (`R8` glyph alpha, `RGB8`, ASTC, BC), and Vulkan staging upload.
+ *
+ * Spills large textures (such as the `2048x8192` glyph atlas) to dedicated staging buffers so normal per-submit upload rings never overflow.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstdlib>

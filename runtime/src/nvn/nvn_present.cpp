@@ -1,11 +1,9 @@
-// The NVN present pass (docs/nvn/ANDROID-PORT.md A2; DEBUG-2.md #79): the window texture drawn into the swapchain
-// image by a render pass instead of vkCmdBlitImage.
-// - Rotated by the swapchain's preTransform: phones scan out portrait, and a pre-rotated image goes to the display
-//   controller as is (the compositor rotates otherwise, on the GPU whenever system UI is on top).
-// - Fit with bars: a 16:9 picture on a 19.5:9 screen keeps its shape.
-// - Alpha 1: an Android surface may take the image's alpha as transparency (compositeAlpha INHERIT), and the game's
-//   final image has no meaningful alpha.
-// NX_PRESENT_PASS=1 turns it on (FSR and FXAA do too), =0 off (the blit).
+/**
+ * @file nvn_present.cpp
+ * @brief Swapchain presentation render pass: aspect letterboxing, spatial FSR 1 EASU/RCAS upscaling, Android pre-rotation, and HDR scRGB/HDR10 output.
+ *
+ * Draws the guest's presented window `Texture` into the host swapchain image (and optional FSR 3 HUD-less framebuffers) with live-tunable RenoDRT / HDR tonemapping and luminance scaling.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

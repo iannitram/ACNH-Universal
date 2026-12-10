@@ -1,17 +1,9 @@
-// Texture incarnations (nvn.h, docs/nvn/DEBUG.md #55). A submit is replayed on the thread that submits it (or the
-// replay thread) while the game's other threads keep calling nvnTextureInitialize / nvnTextureFinalize: Wonder
-// re-initializes the structs of its dynamic-resolution targets every frame with new sizes and memory. Looked up by
-// guest address, one texture could then change in the middle of a replay: a pass rendered into the old image and a
-// later draw sampled the new one (fresh, stale), or sizes no longer matched (the intermittent horizon band).
-//
-// Every change of a texture's registry entry records the object it retires, with an epoch, under objects_lock. A
-// replay takes a mark (the epoch) when it begins, and its lookups return the object that was current at the mark: the
-// one retired by the first change after it, else the current one. Retired objects are deferred objects, freed by
-// drain_objects under the GPU lock (no replay then), which forgets the records at the same time.
-//
-// Thread roles: game threads (HLE procs: Initialize/Finalize, getters, pool registration, recording) never set a mark
-// and see the current object; only gpu_submit sets one, for its own thread. Lock order is unchanged: the GPU lock,
-// then objects_lock; nothing here waits for the GPU lock.
+/**
+ * @file nvn_incarnation.cpp
+ * @brief Copy-on-reinitialize NVN texture incarnation tracking (`docs/nvn/DEBUG.md`, #55).
+ *
+ * Preserves earlier `Texture` metadata snapshots when the game thread destroys and re-initializes an `NVNtexture` at the same guest address before an asynchronous replay worker finishes replaying older submits.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstdlib>

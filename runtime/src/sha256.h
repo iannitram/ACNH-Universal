@@ -1,5 +1,9 @@
-// SHA-256 (FIPS 180-4), streamed: a release package's checksum (the launcher's update). Plain code on every platform:
-// the launcher links no crypto library, and a system tool (openssl, certutil) may be missing.
+/**
+ * @file sha256.h
+ * @brief Self-contained streaming FIPS 180-4 SHA-256 implementation.
+ *
+ * Zero external crypto-library dependencies so every target and standalone test computes deterministic digests.
+ */
 #pragma once
 
 #include <cstddef>

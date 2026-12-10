@@ -1,11 +1,3 @@
-// The app's first screen: copies the prepared game into the app's private storage (<files>/game/, read-only)
-// and starts the game (android.app.NativeActivity, lib<game>.so), with saves/settings/logs in <files>/root/.
-// The APK holds no game, and prepares none: the game comes prepared from the owner's own Dropbox (GameDownload),
-// a paired hub on the home network (HubPull), or a folder prepared on a computer and copied to the device. The
-// launcher icon's shortcut "Change game folder" (res/xml/shortcuts.xml) opens this screen again, ending the game
-// first when it runs (#838).
-// Save sync (issue #81, Relay): before the game starts, the island is pulled from the owner's Dropbox through
-// save-relay, with its dialogs here; "Set up save sync" signs in (the first start also offers it once).
 package io.github.acnhrecomp;
 
 import android.app.Activity;
@@ -39,6 +31,16 @@ import java.util.List;
 
 import static io.github.acnhrecomp.Screen.t;
 
+/**
+ * Primary Android {@code MAIN/LAUNCHER} entry activity managing game-folder provisioning, cloud save
+ * pre-launch synchronization ({@link Relay}), and handoff into {@code android.app.NativeActivity}.
+ *
+ * <p>The APK ships zero game assets and performs zero on-device recompilation: {@code Home} installs a
+ * user-prepared game into private read-only app storage ({@code <files>/game/}) from Dropbox
+ * ({@link GameDownload}), a paired local desktop hub ({@link HubPull}), or a local folder picker, checks
+ * ARMv8.1 LSE atomics support before loading {@code libacnh.so}, and coordinates clean process shutdown
+ * when invoked via the {@code "Change game folder"} launcher shortcut (#838).
+ */
 public class Home extends Activity {
     // What this phone's processor lacks ("" when nothing): the app is built for armv8.2-a+crypto, and its atomic
     // instructions (ARMv8.1) stop it on an older one with an illegal instruction, already as it loads.

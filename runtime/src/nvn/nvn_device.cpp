@@ -1,5 +1,9 @@
-// NVN device (docs/NVN.md, phases N2-N3). Values come from what the game checks and from the SDK's own NVN driver
-// (recompiled in sdk; NX_NVN_REAL=1 records where each of its procs lives, see nvn_trace.cpp).
+/**
+ * @file nvn_device.cpp
+ * @brief `NVNdevice` initialization and `nvnDeviceGetInteger` capability reporting (`docs/NVN.md`, N2-N3).
+ *
+ * Returns Maxwell-compatible alignment, pool, and bindless handle limits expected by Nintendo's `agl`/`nn::gfx` layers while initializing the host Vulkan device.
+ */
 #include <map>
 #include <mutex>
 

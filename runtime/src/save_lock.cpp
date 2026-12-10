@@ -1,3 +1,9 @@
+/**
+ * @file save_lock.cpp
+ * @brief Cross-platform OS file-descriptor / `LockFileEx` implementation of `user/save.lock` (`save_lock.h`).
+ *
+ * Serializes save-directory access between running game sessions and profile/sync tools.
+ */
 #include "save_lock.h"
 
 #include <chrono>

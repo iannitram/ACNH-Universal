@@ -1,23 +1,9 @@
-// olsc:u — Island Backup (nn::olsc, "save data backup"), kept on this computer.
-//
-// The online cloud-save service is reserved to its official applications (and limited to Splatoon 3, 5 MB), so the
-// backup the game makes is a local one: <data root>/user/backups/<island folder>/<stamp>.auto/, listed and restored by the
-// settings screen with the others (saves/mod.rs: the 3 newest automatic ones of each island are kept, apart from the
-// player's own, so automatic backups never push those out). ACNH keeps one island per console, so each
-// island (save profile) has one Island Backup, whatever user the game names; only the island being played is backed up.
-//
-// Like the Switch, the system side makes the backup, not the game: when the player has turned Island Backup on (the
-// game sets the system setting, cmd 14), the save is backed up if main.dat changed since the last Island Backup: at
-// boot (olsc Initialize, before the game writes), back at the title screen after Save and quit (cmd 13), and when the
-// player quits: the settings screen's Quit game, or the window closed (olsc_backup_on_exit, from the SDL quit event on
-// Windows, Linux and macOS; Android has no such event).
-//
-// A restore the game asks for (cmd 26) swaps the save under the running game, like the settings screen's restore: the
-// settings screen then opens and only offers to quit, so the game cannot write the old island over the restored one.
-//
-// Local state, per island (user/backups/<island folder>/island_backup.txt): the setting (each save has its own Island
-// Backup option, which the game sends at boot), the game's 0x400-byte custom block (island name and the like, shown in
-// the restore list), and the Island Backup's name, time, custom block and main.dat stamp.
+/**
+ * @file hle_olsc.cpp
+ * @brief Local offline `olsc:u` (`nn::olsc` Island Backup) HLE service keeping ACNH's built-in backup flow on local storage.
+ *
+ * Allows ACNH's title-screen Island Backup / restore feature to save and restore local snapshots alongside `<data_root>/user/` without contacting Nintendo servers.
+ */
 #include <algorithm>
 #include <atomic>
 #include <chrono>

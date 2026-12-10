@@ -1,6 +1,9 @@
-// ASTC LDR decoder (nvn_astc.h), written from the Khronos Data Format Specification, "ASTC Compressed Texture Image
-// Formats": block mode, partitions, colour endpoint modes, integer sequence encoding, weight infill, void extent.
-// HDR endpoint modes and HDR void extents decode to the error colour: Wonder's textures are LDR.
+/**
+ * @file nvn_astc.cpp
+ * @brief Khronos Data Format Specification-compliant software ASTC LDR decompression engine.
+ *
+ * Implements Bounded Integer Sequence Encoding (BISE), multi-partition weight/endpoint unquantization, dual-plane interpolation, and error-magenta fallback for invalid/HDR blocks.
+ */
 #include "nvn_astc.h"
 
 #include <algorithm>

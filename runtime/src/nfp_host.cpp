@@ -1,3 +1,9 @@
+/**
+ * @file nfp_host.cpp
+ * @brief Implementation of virtual NFC / Amiibo tag state, event signaling, and per-tag application-area persistence (`nfp_host.h`).
+ *
+ * Loads 540-byte `.bin` tags, synthesizes `TagInfo` / `ModelInfo` / `RegisterInfo` / `AdminInfo` structs, and persists ACNH villager memory updates beside the tag.
+ */
 #include "nfp_host.h"
 #include "nx/env_flag.h"
 

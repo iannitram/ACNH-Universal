@@ -1,3 +1,9 @@
+/**
+ * @file amiibo_importer.h
+ * @brief In-game Amiibo `.bin` tag picker and virtual `nn::nfp` loader tab (`settings.cpp`).
+ *
+ * Coordinates asynchronous file selection between the presenter thread (`settings_page_amiibo`) and the main event thread (`amiibo_importer_poll`).
+ */
 #pragma once
 
 namespace nx::ui {

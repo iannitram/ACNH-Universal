@@ -1,5 +1,9 @@
-// An Amiibo dump the player picked, put in the folder where they are kept (Android: the picked file is only an address
-// the picker's activity may read, so the game needs a copy; the desktop hosts open the picked file itself). POSIX.
+/**
+ * @file amiibo_import.h
+ * @brief Validator and atomic file copier importing user-selected Amiibo `.bin` files into private storage.
+ *
+ * Ensures Android SAF `content://` streams and desktop picks are size-checked and copied safely into `<data_root>/amiibo/`.
+ */
 #pragma once
 
 #include <cstdint>

@@ -1,5 +1,9 @@
-// user/save.lock: the launcher's work on the saves and a running game keep out of each other's way, also between
-// programs. The system lets go of the lock when its program ends, however it ends.
+/**
+ * @file save_lock.h
+ * @brief Advisory OS file lock (`user/save.lock`) preventing concurrent save mutations between launcher utilities and a running game.
+ *
+ * Automatically released by the OS kernel if a process terminates unexpectedly.
+ */
 #pragma once
 
 #include <cstdint>

@@ -1,6 +1,9 @@
-// Problem reports: the logs of this session and the previous one (where a crash or a hang is), config.ini and a few
-// lines about the machine, gathered in a folder (and a .zip of it) on the desktop, to attach to a GitHub issue. Never
-// any game data: no dumps, saves or shaders.
+/**
+ * @file bug_report.h
+ * @brief Diagnostic bundle generator packaging current/previous session logs, sanitized `config.ini`, and hardware summary.
+ *
+ * Produces a single shareable `.zip` (or folder fallback) from the About settings tab without including game assets or personal tokens.
+ */
 #pragma once
 
 #include <string>

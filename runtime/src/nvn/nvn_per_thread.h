@@ -1,7 +1,9 @@
-// The replay's per-thread state (docs/PARALLEL_REPLAY.md): a copy per replaying thread, the replay thread's in slot 0
-// (also every other thread's: what one global was) and the parallel replay's workers' in 1-3. The slot comes from the
-// thread pointer register: thread_local in a shared library goes through the dynamic TLS resolver on each access,
-// which made the replay 15% slower on a Snapdragon 865, and Android refuses the initial-exec model in an app's library.
+/**
+ * @file nvn_per_thread.h
+ * @brief Zero-overhead register-indexed per-replay-thread storage (`PerThread<T>`) avoiding Android dynamic TLS (`__tls_get_addr`) penalties.
+ *
+ * Reads `tpidr_el0` directly on Android AArch64 to map the primary replay thread (`slot 0`) and up to 3 parallel replay workers (`slots 1..3`) without shared-library TLS resolver overhead (~15% replay speedup on Snapdragon 865).
+ */
 #pragma once
 
 #include <cstdint>

@@ -1,4 +1,10 @@
-// Lp::UI, the framework of the game's pages
+/**
+ * @file lp.h
+ * @brief Guest AArch64 memory layouts for `Lp::UI` (`FocusNavigator`, `FocusNode`, `FocusCursor`, `PaneAccessor`, `PaneGroup`).
+ *
+ * `Lp::UI` backs ACNH's controller-focused menu pages that do not register `guiTouchManager` hit nodes; exposing its
+ * intrusive `FocusNode` lists and `1920x1080` layout-space bounds lets mouse/touch clicks focus and activate menu items.
+ */
 #pragma once
 
 #include <cstddef>

@@ -1,5 +1,9 @@
-// The Vulkan side of NVN, shared between nvn_vk.cpp (device, images, submit, present) and nvn_draw.cpp (pipelines,
-// resources, draws). Everything here runs under the GPU lock taken by gpu_submit / gpu_present.
+/**
+ * @file nvn_vk.h
+ * @brief Internal Vulkan backend types (`GpuImage`, `Upload`, `HdrOutput`, `TlsArray`) and cross-TU renderer interfaces.
+ *
+ * Shared across `nvn_vk.cpp`, `nvn_image.cpp`, `nvn_draw.cpp`, `nvn_frames.cpp`, and `nvn_present.cpp` under the recursive GPU lock.
+ */
 #pragma once
 
 #include <atomic>

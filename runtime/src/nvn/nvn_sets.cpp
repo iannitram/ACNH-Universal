@@ -1,7 +1,9 @@
-// The descriptor sets of a draw or dispatch (split from nvn_draw.cpp): the textures its bindings name, resolved once
-// per draw (gather_textures), the sets built from the bound state (build_sets) and bound (bind_sets), and the draw's
-// shared inputs. The replay's CPU shortcuts of docs/nvn/PERF-PLAN.md live here and in nvn_draw.cpp; NX_DRAW_SLOW
-// turns them off (draw_slow, nvn_draw_state.h). Everything here runs under the GPU lock, one draw at a time.
+/**
+ * @file nvn_sets.cpp
+ * @brief Per-draw/dispatch Vulkan descriptor-set resolution, UBO/SSBO ring upload, bindless handle lookup, and descriptor-update-template caching.
+ *
+ * Resolves NVN uniform banks (including Ryujinx's support buffer), storage buffers, bindless texture+sampler pairs, and storage images into sets `0..3` with dynamic-offset caching.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cmath>

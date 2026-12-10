@@ -1,9 +1,9 @@
-// BC texture decoding on the CPU (docs/nvn/ANDROID-PORT.md D1, DEBUG-2.md #85): for GPUs without
-// textureCompressionBC (Mali, most Android phones but Adreno and Xclipse), a BC texture is decoded when it is uploaded
-// and stored as RGBA8 (BC1-3, BC7), R8 (BC4) or RG8 (BC5), UNORM, SNORM or sRGB as the BC format was. D1's ASTC
-// side table (transcoded on the Mac) is meant to replace this for the game's own files; this stays the fallback.
-// BC6H (HDR) is not decoded: its images stay unsupported, and are logged.
-// NX_FORCE_BC_DECODE=1: decode even where the GPU has BC (checking it on the Mac against the native path).
+/**
+ * @file nvn_bc.cpp
+ * @brief Software BC1..BC7 (DXTn/RGTC/BPTC) block decompression fallback for mobile GPUs without `textureCompressionBC`.
+ *
+ * Enables Arm Mali and mobile Vulkan drivers that omit desktop BC formats to upload ACNH's compressed BNTX textures as `RGBA8` / `R16G16B16A16_SFLOAT` (`docs/nvn/ANDROID-PORT.md`, D1).
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <cstdlib>

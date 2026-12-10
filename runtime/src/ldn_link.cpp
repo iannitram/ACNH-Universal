@@ -1,13 +1,11 @@
-// The link between consoles for local play (docs/LOCAL_PLAY.md): what the wireless network is on a Switch, carried as
-// ldn_mitm carries it (github.com/spacemeowx2/ldn_mitm, its protocol in ldn_net.h), so that this game plays with a
-// Switch running ldn_mitm on the same network as well as with other computers running this project.
-//
-// UDP port 11452, open while a network is searched or hosted: a host answers Scan with its NetworkInfo. A search sends
-// Scan to the LAN's broadcast and to each address of online.join / NX_LDN_JOIN (host[:port], comma separated: a virtual
-// LAN that carries no broadcast), again to those that have not answered. Each step is in the log ("ldn: Scan to",
-// "ldn: Scan from", "ldn: TCP"). A station keeps one TCP connection to the host's port 11452: Connect with its NodeInfo,
-// then the host sends SyncNetwork with the NetworkInfo at every change. The game's own packets do not go through here:
-// every node has its real address and hle_vsock.cpp sends UDP to the others directly.
+/**
+ * @file ldn_link.cpp
+ * @brief `ldn_mitm`-compatible TCP control + UDP broadcast discovery link for Switch Local Play (`docs/LOCAL_PLAY.md`).
+ *
+ * Emulates Horizon's ad-hoc wireless island beacon/station protocol over standard LAN or VPN (Tailscale/ZeroTier/Radmin) networks.
+ *
+ * Attribution: ldn_mitm carries it (github.com/spacemeowx2/ldn_mitm, its protocol in ldn_net.h), so that this game plays with a
+ */
 #include <algorithm>
 #include <atomic>
 #include <chrono>

@@ -1,15 +1,9 @@
-// NVN rasterizer state the game sets on the command buffer rather than in a state object (docs/NVN.md, N6): stencil
-// reference and masks, polygon offset, depth bounds and depth clamp. Recorded here (they were trace stubs, so the
-// stencil reference stayed 0 and polygon offset was never applied), kept in the replay state, and applied to each
-// draw as Vulkan dynamic state (stencil, depth bias) or through the pipeline key (depth clamp).
-// Signatures from Wonder's call sites (nvn_trace.txt):
-//   SetStencilRef / SetStencilMask / SetStencilValueMask(cmd, NVNface faces, int value): faces 1 front, 2 back,
-//     3 front and back, the same bits as VkStencilFaceFlags. ValueMask is the compare mask (glStencilFuncSeparate's
-//     mask), Mask the write mask (glStencilMaskSeparate). Wonder: ValueMask(3, 0xff), Mask(3, 0xff), Ref(2, 0),
-//     Ref(1, 0).
-//   SetPolygonOffsetClamp(cmd, float factor [s0], float units [s1], float clamp [s2])  (glPolygonOffsetClamp)
-//   SetDepthBounds(cmd, NVNboolean enable, float min [s0], float max [s1])  (Wonder: disabled)
-//   SetDepthClamp(cmd, NVNboolean enable)  (Wonder: 0)
+/**
+ * @file nvn_raster.cpp
+ * @brief Dynamic Vulkan rasterizer state helper (`raster_dynamic`) for stencil references/masks and `EQUAL`-depth polygon-offset slack.
+ *
+ * Applies per-face NVN stencil state and small depth-bias workarounds where host float depth rounding differs slightly from Maxwell's rasterizer.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <cstdlib>

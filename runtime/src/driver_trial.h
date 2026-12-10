@@ -1,11 +1,9 @@
-// Android: a GPU driver that ends the game before it shows anything can't be changed back in the settings screen. A
-// driver is on trial until the game has run for a while with it (platform_android_wrapper.cpp); one that ended the game
-// kStarts times in a row before that is replaced by the last that worked, else by "auto".
-//
-// The state is a small text file: the last driver that worked, the one on trial, its starts so far, and 1 until the
-// player was told of a change, a line each.
-// A driver is video.gpu_driver's value; "custom" also names its file ("custom:<name>:<size>:<time>"), so that another
-// file is another driver. When the file can't be read or written, the player's choice stands.
+/**
+ * @file driver_trial.h
+ * @brief Crash-safe boot trial state machine for custom Android Turnip/Vulkan GPU drivers.
+ *
+ * Marks a newly selected custom driver on trial until the first frame is presented, reverting automatically to `auto` if the driver crashes on startup (`tests/driver_trial_test.cpp`).
+ */
 #pragma once
 
 #include <cstdlib>

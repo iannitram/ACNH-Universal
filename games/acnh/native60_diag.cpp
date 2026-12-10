@@ -1,6 +1,10 @@
-// Temporary diagnostics for docs/NATIVE60.md (NX_NATIVE60_TRACE): what moves the player.
-//   <root>/scan1: candidate Vector3f near the camera target (heap scan); <root>/scan2: those that changed since;
-//   <root>/watchnow + "<address>" in <root>/watchaddr: writes "<address>" to watch.txt and raises SIGTRAP.
+/**
+ * @file native60_diag.cpp
+ * @brief Diagnostic instruction/movement tracers for 60 FPS timestep bring-up (`NX_NATIVE60_TRACE`, `docs/NATIVE60.md`).
+ *
+ * Watches player position deltas and candidate update functions across 30 Hz vs. 60 Hz runs to isolate unscaled
+ * per-frame velocities during game-update porting.
+ */
 #include <cmath>
 #include "nx/env_flag.h"
 #include <csignal>

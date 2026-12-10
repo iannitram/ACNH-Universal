@@ -1,4 +1,9 @@
-// Shared between the Android platform files (platform_android*.cpp).
+/**
+ * @file platform_android.h
+ * @brief Internal declarations shared across Android `NativeActivity` host modules (`platform_android_*.cpp`).
+ *
+ * Coordinates `ANativeWindow` access, JNI environment attachment, input/touch dispatch, AAudio lifecycle, and controller rumble.
+ */
 #pragma once
 
 #include <android/input.h>

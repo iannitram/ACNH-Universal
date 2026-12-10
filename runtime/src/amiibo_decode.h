@@ -1,3 +1,9 @@
+/**
+ * @file amiibo_decode.h
+ * @brief Keyless NTAG215 Amiibo dump parser extracting plaintext UID, character/model IDs, and Mii/register metadata.
+ *
+ * Reads unencrypted NTAG215 pages from 540-byte `.bin` dumps without requiring proprietary Nintendo retail keys.
+ */
 #pragma once
 
 #include <array>

@@ -1,7 +1,12 @@
-// What the home screen (Home) does when it comes up, as far as a game already running in this process decides it.
-// Plain Java with no Android classes, so tests/HomeArrivalTest.java checks it on a computer.
 package io.github.acnhrecomp;
 
+/**
+ * Pure-Java decision table governing how {@link Home} behaves when launched while {@code libacnh.so}
+ * may already be running a {@code NativeActivity} in the same process (#758, #838).
+ *
+ * <p>Isolated from Android SDK types so {@code tests/HomeArrivalTest.java} can verify every state
+ * transition directly under desktop CTest.
+ */
 final class HomeArrival {
     private HomeArrival() {}
 
@@ -16,6 +21,9 @@ final class HomeArrival {
     // `cpuOk`: the native code runs on this processor (without it there is no game to run). `error`: the game itself
     // sent Home a reason it cannot start, which is shown. `gameRunning`: Home.nativeGameRunning. `pick`: the intent's
     // pick extra.
+    /**
+     * Select the arrival action ({@link #CARRY_ON}, {@link #BACK_TO_GAME}, or {@link #END_GAME}) for {@link Home}.
+     */
     static int decide(boolean cpuOk, boolean error, boolean gameRunning, boolean pick) {
         if (!cpuOk || error || !gameRunning) return CARRY_ON;
         return pick ? END_GAME : BACK_TO_GAME;

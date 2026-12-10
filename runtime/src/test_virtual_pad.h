@@ -1,9 +1,9 @@
-// A TEST-ONLY scripted virtual gamepad for the macOS player (issue #124): a script of attach, press, axis and detach
-// steps drives SDL's gamepad path without a physical controller. It is off unless NX_TEST_VIRTUAL_PAD names a script
-// file, and it never touches Apple's GameController framework (that still needs real hardware).
-//
-// The parser half is plain C++20 with no SDL, so its unit test builds on Linux and Windows too. The SDL half
-// (test_virtual_pad_start, test_virtual_pad_poll) is compiled only into the macOS player.
+/**
+ * @file test_virtual_pad.h
+ * @brief Test-only scripted virtual SDL3 gamepad driver (`NX_PAD_SCRIPT`, `#124`, `tests/test_virtual_pad_test.cpp`).
+ *
+ * Replays deterministic attach, button-press, analog-axis, and hotplug-detach timelines for automated integration tests.
+ */
 #pragma once
 
 #include <cstdint>

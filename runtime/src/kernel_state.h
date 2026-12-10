@@ -1,5 +1,9 @@
-// The kernel's own state, shared by kernel/state.rs (handles, threads), kernel/svc.rs (waits, svc calls) and
-// kernel/diag.rs (hang report, stall sampler, backtraces). Not for the rest of the runtime: kernel.h is the interface.
+/**
+ * @file kernel_state.h
+ * @brief Internal kernel state declarations shared across handle management, `svc*` waits, and stall/hang diagnostics.
+ *
+ * Exposes thread, mutex/condvar wait, and diagnostic helpers bridging `kernel_wrapper.cpp` and `crates/runtime/src/kernel/`.
+ */
 #pragma once
 
 #include <atomic>

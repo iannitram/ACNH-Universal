@@ -1,5 +1,11 @@
-// Runtime-selected compact guest window for iOS. The largest-gap walk follows the approach
-// described by LASRecomp (peiikai/LASRecomp, MIT); the final fixed reservation is atomic.
+/**
+ * @file compact_layout.cpp
+ * @brief Mach VM region scanner selecting the largest contiguous free address range for iOS `NX_COMPACT_LAYOUT`.
+ *
+ * Probes Mach virtual memory on physical iPhone/iPad devices (`<= 5 GiB` unentitled address ceiling) to place `nx_guest_base()` reliably.
+ *
+ * Attribution: described by LASRecomp (peiikai/LASRecomp, MIT); the final fixed reservation is atomic.
+ */
 #include <nx/runtime.h>
 #include "compact_layout.h"
 

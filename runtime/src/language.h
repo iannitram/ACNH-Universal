@@ -1,9 +1,9 @@
-// The console language, shared by the am (appletOE) and set (settings) services.
-//
-// The player picks it in <data root>/language.txt or with NX_LANGUAGE; both take the Switch's own code (es, es-419,
-// en-US, ...) or a readable name (spanish, castellano, latino, ...). NN::settings::LanguageCode packs the code as a
-// short ASCII string, little endian, and the console only accepts the codes below (Ryujinx's
-// Ryujinx.Horizon/Sdk/Settings/LanguageCode.cs): note "es", "ja", "fr", ... are two letters, not "es-ES".
+/**
+ * @file language.h
+ * @brief Horizon console language enum/code table (`en-US`, `ja`, `fr`, `de`, `es`, `it`, `nl`, `zh-CN`, `zh-TW`, `ko`, `ru`, ...) shared by `set` and `appletOE`.
+ *
+ * Packs 8-byte NUL-padded Horizon `LanguageCode` values from `<data_root>/language.txt`, `config.ini`, or `NX_LANGUAGE`.
+ */
 #pragma once
 
 #include <cctype>

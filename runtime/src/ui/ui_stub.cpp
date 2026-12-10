@@ -1,4 +1,9 @@
-// Builds without Dear ImGui (or a platform without SDL3 yet): no settings screen; config.ini still applies.
+/**
+ * @file ui_stub.cpp
+ * @brief No-op `nx::ui` stub linked when Dear ImGui sources are absent (`private/third_party/imgui`).
+ *
+ * Allows headless CI and minimal player builds to compile and honor `config.ini` without interactive overlay dependencies.
+ */
 #include "ui/amiibo_importer.h"
 #include "ui/ui.h"
 

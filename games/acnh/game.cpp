@@ -1,8 +1,11 @@
-// Animal Crossing: New Horizons (01006F8002326000): what the shared runtime needs to know about the game.
-// Any version builds (games/acnh/versions.txt, docs/VERSIONS.md); the addresses below are 3.0.2's (3.0.3 shares the
-// Phive guard's). The hooks only run in a build recompiled with a hook list that has them, and what runs without a
-// hook is applied only when main is a known build.
-// The game draws through NVN; what we know about it is in docs/ACNH.md.
+/**
+ * @file game.cpp
+ * @brief Animal Crossing: New Horizons (`01006F8002326000`) title descriptor, version detection, memory budget patching, and NookKit virtual file injection.
+ *
+ * Implements `nx::game::kInfo` and lifecycle hooks (`after_init`, `renderer_start`, `first_frame`): fingerprints the
+ * loaded NSO version (`1.0.0`, `2.0.7`, `3.0.2`, `3.0.3`, or unknown fallback), shifts `cOthers` memory into `cSys` /
+ * `cScene`, activates version-specific redundant-clear elision (`bind_clears`), and applies NookKit mod patches.
+ */
 #include <atomic>
 #include <cstdlib>
 #include <cstring>

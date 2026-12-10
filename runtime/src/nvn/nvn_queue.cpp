@@ -1,10 +1,9 @@
-// NVN queues, command buffers, windows and syncs (docs/NVN.md, N3). Synchronously every command completes at
-// submit: fences are signaled right away, the window hands out its textures in turn, and presents are counted. With
-// NX_ASYNC_GPU a fence is the submit it follows, and waiting for it waits for that submit (nvn_frames.cpp). With
-// NX_PIPELINED the GPU work is in flight when a submit returns but its compute results are in guest memory, so
-// syncs and nvnQueueFinish have nothing to wait for, as synchronously (gpu_serial() is 0). Return
-// values follow the SDK driver (nvnSyncWait sdk+45a960: 0 once the fence has passed; nvnWindowAcquireTexture
-// sdk+45e050: 0 on success).
+/**
+ * @file nvn_queue.cpp
+ * @brief `NVNqueue`, `NVNwindow`, and `NVNsync` implementation: command submission, texture presentation, VSync frame pacing, and frame-rate capping.
+ *
+ * Coordinates synchronous, pipelined, or worker-thread replay (`nvn_worker.cpp`), drives `FrameCap` / `SlowPresents`, and updates per-frame CPU/GPU telemetry.
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <mutex>

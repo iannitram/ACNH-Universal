@@ -1,5 +1,9 @@
-// The 1x1 stand-in images sampled where a texture has no usable image (nvn_pipeline.h). Split from nvn_pipeline.cpp
-// (700-line rule).
+/**
+ * @file nvn_dummy.cpp
+ * @brief Fallback `1x1` Vulkan images and views bound when a shader descriptor references an uninitialized or zero NVN handle.
+ *
+ * Satisfies Vulkan non-null descriptor rules across 1D/2D/3D/Cube/Array sampler, storage, and depth-compare bindings without requiring `nullDescriptor` hardware support.
+ */
 #include <cstdlib>
 #include "nx/env_flag.h"
 #include <map>

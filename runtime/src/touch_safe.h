@@ -1,8 +1,9 @@
-// Pure helpers of the on-screen touch controls on iPhone and iPad (touch_input.cpp), kept free of SDL and the
-// runtime so tests/touch_safe_test.cpp checks them on the Mac.
-//
-// The layout (input/) is drawn for a whole screen; on a phone with a notch or a home indicator it is laid
-// out in the safe area instead, and a touch or a drawn circle is mapped between the window and that area.
+/**
+ * @file touch_safe.h
+ * @brief SDL-free geometric helpers for iOS on-screen touch deadzones, safe-area clamping, and floating stick math.
+ *
+ * Compiled standalone by `tests/touch_safe_test.cpp`.
+ */
 #pragma once
 
 #include <algorithm>

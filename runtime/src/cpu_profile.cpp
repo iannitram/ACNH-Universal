@@ -1,8 +1,9 @@
-// A sampling CPU profiler for the recompiled code (NX_CPU_PROFILE=<interval in us>, e.g. 1000). macOS's `sample` takes
-// seconds per sample on a binary this size; here a thread sends SIGPROF to the registered threads (the game thread that
-// presents, the replay thread) at that interval, the handler stores the interrupted pc in a ring, and every 20 s the
-// counts per pc are written to <data root>/cpu_profile_<thread>.txt with the image slide, for tools/cpu_profile.py to
-// name the functions (their symbols are local: dladdr cannot).
+/**
+ * @file cpu_profile.cpp
+ * @brief Low-overhead guest PC sampling profiler (`NX_CPU_PROFILE=<interval_us>`).
+ *
+ * Samples guest `CPU` program counters across worker threads and symbolizes hot recompiled functions without macOS `sample` multi-second stalls.
+ */
 #include <signal.h>
 #include <pthread.h>
 #include <unistd.h>

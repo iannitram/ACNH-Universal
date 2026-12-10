@@ -1,9 +1,9 @@
-// The Animal Crossing look shared by the settings screen (ui.cpp, settings.cpp) and the launcher (launcher/):
-// ImGui colours and rounded shapes, the menu fonts and the small vector icons.
-//
-// Sizes are "design pixels" for a 1280x720 window times a scale (theme_scale), so a screen reads the same on a 13"
-// laptop, a 4K monitor or a portrait phone. docs/UI_DESIGN.md is the design every menu follows: its colours, type,
-// parts, states and sizes; a new menu or control is built from it.
+/**
+ * @file theme.h
+ * @brief Shared Animal Crossing-inspired Dear ImGui visual system: palette, DPI scaling, font atlas builder, and vector primitives.
+ *
+ * Expresses all dimensions in `1280x720` design pixels multiplied by `theme_scale(w, h)` so cards, stitched borders, tactile lipped buttons, and vector icons read identically across phones, laptops, and 4K displays (`docs/UI_DESIGN.md`).
+ */
 #pragma once
 
 #include <string>

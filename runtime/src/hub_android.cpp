@@ -1,6 +1,9 @@
-// Hub pairing and prepared-game pull in the Android app (issue #80): the JNI side of crates/runtime's
-// hub_android.rs. HubPull.java calls these natives to discover hubs, pair by comparing six digits, and pull the
-// prepared game library and data into <files>/game/ through appgame::install.
+/**
+ * @file hub_android.cpp
+ * @brief JNI bridge connecting `io.github.acnhrecomp.HubPull` to `crates/runtime/src/hub_android.rs` (`#80`).
+ *
+ * Forwards LAN mDNS/UDP hub discovery, pairing verification, and prepared-game streaming into `<files>/game/`.
+ */
 #include <jni.h>
 
 #include <cstdint>

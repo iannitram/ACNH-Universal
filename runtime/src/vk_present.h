@@ -1,7 +1,9 @@
-// The present pass of a virtual swapchain: draws the game's image (a virtual swapchain image) into the host
-// swapchain image, rotated to the display's own orientation. Phones scan out portrait; a landscape image would be
-// rotated by the compositor, which falls back to the GPU for that whenever system UI (volume, notifications) shows
-// on top. Pre-rotated, the display controller takes it as is.
+/**
+ * @file vk_present.h
+ * @brief Virtual-swapchain presentation pass blitting/rotating guest swapchain images onto the host `VkSwapchainKHR`.
+ *
+ * Handles Android surface pre-rotation and aspect scaling for Vulkan-bridged titles.
+ */
 #pragma once
 
 #include <vector>

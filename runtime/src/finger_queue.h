@@ -1,9 +1,9 @@
-// A finger's touches on their way to the game's touch screen (input/; Android). The game samples its screen once a
-// frame and fingers come and go faster: what begins, ends and cancels a touch waits here, and each sample takes one in
-// order. Only moves merge. One touch at a time: each ends, or is cancelled, before the next begins.
-// What waits gets old when the game stops sampling (a stall): it would press what is on the screen by then. A touch
-// that ended more than kMaxAgeNs ago is dropped whole, or cancelled if the game saw it start; after a stall one click
-// at most is left. A touch still down is kept, however long: its finger is there. Not thread-safe.
+/**
+ * @file finger_queue.h
+ * @brief Sub-frame touch press/release queue ensuring short taps are never lost between 30/60 Hz guest input polls.
+ *
+ * Buffers touch down/up transitions so a tap completed within a single frame still delivers at least one pressed sample to `nn::hid` (`tests/finger_queue_test.cpp`).
+ */
 #pragma once
 
 #include <cstddef>

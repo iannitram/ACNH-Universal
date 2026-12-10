@@ -1,5 +1,9 @@
-// The bytes a JPEG picture takes: rows of `width` rounded up to `align` pixels, 4 bytes each (RGBA8: the formats the
-// game uses). Shared by the encoder's SetPixelData and the decoder's Decode (upstream 5165414 and 0e127d8).
+/**
+ * @file jpeg_size.h
+ * @brief Row-aligned RGBA8 byte-size calculator (`decoded_size`) for `nn::image::JpegDecoder` texture invalidation.
+ *
+ * Computes exact byte spans written by CPU JPEG decoding so `textures_written` marks the entire target dirty (`tests/jpeg_size_test.cpp`).
+ */
 #pragma once
 
 #include <algorithm>

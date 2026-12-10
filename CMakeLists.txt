@@ -502,12 +502,16 @@ endforeach()
 set(NX_RUNTIME_SOURCES
     runtime/src/compact_layout.cpp
     runtime/src/files_wrapper.cpp
+    runtime/src/host/game_loader_dynamic.cpp
     runtime/src/sampler.cpp
     runtime/src/loader_wrapper.cpp
     runtime/src/bug_report.cpp
     runtime/src/memory_wrapper.cpp
     runtime/src/kernel_wrapper.cpp
+    runtime/src/host/ipc_service_host.cpp
     runtime/src/services_wrapper.cpp
+    runtime/src/host/services_host.cpp
+    runtime/src/host/services_movie_host.cpp
     runtime/src/input_wrapper.cpp
     runtime/src/touch_layout_wrapper.cpp
     runtime/src/hle_vsock.cpp
@@ -523,6 +527,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/glyphs.cpp
     runtime/src/touch_input.cpp
     runtime/src/platform_wrapper.cpp
+    runtime/src/host/platform_android_thermal.cpp
     runtime/src/frame_stats.cpp
     runtime/src/nvn/nvn_caps.cpp
     runtime/src/nvn/nvn_renderpass.cpp
@@ -958,7 +963,7 @@ else()
     message(STATUS "Dear ImGui not found in ${NX_IMGUI_DIR}: no settings screen")
     target_sources(${NX_GAME} PRIVATE runtime/src/ui/ui_stub.cpp runtime/src/ui/i18n.cpp)
 endif()
-target_sources(${NX_GAME} PRIVATE runtime/src/saves_wrapper.cpp)
+target_sources(${NX_GAME} PRIVATE runtime/src/saves_wrapper.cpp runtime/src/host/hle_account.cpp)
 target_link_libraries(${NX_GAME} PRIVATE nx_save_storage)
 target_sources(${NX_GAME} PRIVATE runtime/src/hle_olsc.cpp)  # the Island Backup, kept with the saves (saves/mod.rs)
 

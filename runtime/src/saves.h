@@ -1,10 +1,9 @@
-// Save data management for the settings screen: the device save (ACNH keeps one island per
-// console, see crates/core/src/saves.rs),
-// finding the saves of emulators on this computer and of Switch backup tools (JKSV, Checkpoint) on a mounted SD card,
-// importing and exporting them, and timestamped backups. Paths are UTF-8. Nothing here throws.
-//
-// Call these while the game is not running (or restart it after an import or restore): the game writes the save in
-// place and keeps files open, so swapping the folder under it would lose or mix writes.
+/**
+ * @file saves.h
+ * @brief High-level save backup, restore, import/export, and external emulator-save discovery API for the Saves settings tab.
+ *
+ * Implemented by `saves_wrapper.cpp` delegating to `crates/runtime/src/saves/`.
+ */
 #pragma once
 
 #include <string>

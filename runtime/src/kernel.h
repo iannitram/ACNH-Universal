@@ -1,4 +1,9 @@
-// Kernel objects shared by kernel/state.rs and kernel/ipc.rs.
+/**
+ * @file kernel.h
+ * @brief Host C++ representations of Horizon kernel synchronization and memory objects (`KObject`, `KThread`, `KEvent`, `KSession`, `KSharedMemory`, `KTransferMemory`).
+ *
+ * Mirrors handle-table entries managed by `crates/runtime/src/kernel/` for fast C++ HLE service access.
+ */
 #pragma once
 
 #include <atomic>

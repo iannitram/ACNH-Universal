@@ -1,20 +1,9 @@
-// Object motion vectors for temporal anti-aliasing (nvn_temporal.cpp): the skinned models' pipelines (characters,
-// animals, anything with a bone palette: a draw whose vertex shader reads an integer attribute) tell where each pixel
-// was a frame ago, which the camera alone cannot (the player's head bob, a villager's walk).
-//
-// Vertex shader, before each return of the entry point: gl_Position goes to a history buffer at this frame's slot for
-// the vertex, and the same vertex's position of the last frame is read from the last frame's slot; both go to the
-// fragment shader (locations 30 and 31, which no ACNH shader uses: its highest is 15). Fragment shader, before each
-// return: the two positions, without their frames' jitter, give the motion in UV (the last frame's minus this one's,
-// as the camera's motion vectors); it goes to a per-pixel buffer with the fragment's depth in the high half of one
-// atomicMin, so the nearest fragment of a skinned model wins; the merge (motion.comp) takes it where that depth is the
-// scene's own (nothing else drawn over it), the camera's motion elsewhere.
-//
-// Everything per draw comes in push constants, the two buffers by address (buffer device address), so the game's
-// descriptor sets are untouched (MotionPush, nvn_temporal.cpp). Every pipeline has the patch when object motion is on
-// (any draw that moves may use it): what a draw does not use is branched over, so the draws without (most of them)
-// cost a few push constant reads. The modules get the PhysicalStorageBuffer64
-// addressing model, Int64 and Int64Atomics (the fragment's packed depth and motion).
+/**
+ * @file nvn_spirv_motion.cpp
+ * @brief Runtime SPIR-V vertex/fragment patcher recording per-vertex clip-space history and per-pixel object motion / reactive masks for Temporal AA.
+ *
+ * Uses Vulkan physical storage buffer addresses (`MotionPush`) and 64-bit/32-bit atomic min-depth packing so moving characters, tools, and insects produce crisp DLSS/FSR motion vectors.
+ */
 #include <cstring>
 #include <map>
 #include <set>

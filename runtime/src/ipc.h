@@ -1,4 +1,9 @@
-// HIPC/CMIF service framework.
+/**
+ * @file ipc.h
+ * @brief Horizon HIPC / CMIF command context (`IpcCtx`), buffer descriptor (`Buffer`), and `Service` dispatch declarations.
+ *
+ * Provides typed argument extraction (`arg<T>`), response marshalling (`push<T>`, `push_object`), and `sm:` `ServiceRegistrar` hooks backed by `crates/runtime/src/kernel/ipc.rs`.
+ */
 #pragma once
 
 #include <cstring>

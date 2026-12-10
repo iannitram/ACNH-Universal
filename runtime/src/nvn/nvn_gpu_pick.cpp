@@ -1,5 +1,9 @@
-// The GPU choice (nvn_gpu_pick.h): the rule, and the Vulkan side that lists the devices and logs the pick.
-// NX_GPU_PICK_STANDALONE builds the rule alone, for tests/gpu_pick_test.cpp.
+/**
+ * @file nvn_gpu_pick.cpp
+ * @brief Vulkan physical-device enumeration wrapper applying `pick_gpu` (`nvn_gpu_pick.h`) and logging adapter selection.
+ *
+ * Supports standalone compilation under `NX_GPU_PICK_STANDALONE` for unit testing without a Vulkan loader.
+ */
 #include "nvn_gpu_pick.h"
 
 #include <cctype>

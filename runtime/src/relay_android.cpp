@@ -1,8 +1,9 @@
-// Save sync in the Android app (issue #81): the JNI side of crates/runtime's relay_android.rs. The home screen
-// (android/java/.../Relay.java) calls the Rust loop through the natives here, and the loop calls back for its log
-// lines, the relay.ask setting, the home screen's dialogs (Relay.ask) and the network (the Java host's http, the one
-// save-relay's own JNI glue, third_party/save-relay/save_relay_jni.c, uses for the sign-in). No secret, account or
-// path is ever logged here: the requests and answers that cross are passed on, never printed.
+/**
+ * @file relay_android.cpp
+ * @brief JNI bridge connecting `io.github.acnhrecomp.Relay` to `crates/runtime/src/relay_android.rs` (`#81`).
+ *
+ * Exposes pre-game pull, background push, credential-store file callbacks, and interactive `BridgePrompt` JSON round-trips.
+ */
 #include <android/log.h>
 #include <jni.h>
 

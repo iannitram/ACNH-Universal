@@ -1,4 +1,9 @@
-// Sockets on the PC hosts, for local play (ldn_link.cpp, hle_vsock.cpp) and the launcher's address test (ldn_lan.cpp).
+/**
+ * @file ldn_net.h
+ * @brief Cross-platform POSIX / Winsock2 non-blocking TCP & UDP socket abstraction for Local Play (`tests/ldn_net_test.cpp`).
+ *
+ * Unifies BSD sockets and `ws2_32` behind RAII handles for `ldn_link.cpp`, `hle_vsock.cpp`, and `ldn_lan.cpp`.
+ */
 #pragma once
 
 #ifdef _WIN32

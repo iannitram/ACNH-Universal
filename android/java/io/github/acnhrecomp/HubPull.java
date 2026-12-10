@@ -1,5 +1,3 @@
-// Hub pairing and prepared-game pull into <files>/game/ (issue #80).
-// Calls crates/runtime's hub_android.rs through runtime/src/hub_android.cpp.
 package io.github.acnhrecomp;
 
 import android.app.Activity;
@@ -16,6 +14,12 @@ import java.util.List;
 
 import static io.github.acnhrecomp.Screen.t;
 
+/**
+ * LAN hub discovery, mutual pairing UI, and prepared-game pull into {@code <files>/game/} (#80).
+ *
+ * <p>Bridges Android {@link AlertDialog} workflows on the UI thread to {@code crates/runtime/src/hub_android.rs}
+ * via JNI ({@code runtime/src/hub_android.cpp}).
+ */
 final class HubPull {
     interface Status {
         void onMessage(String text, boolean error);

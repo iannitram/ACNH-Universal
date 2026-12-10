@@ -1,7 +1,11 @@
-// Is a saved pipeline-cache blob safe to hand to vkCreatePipelineCache? Checks the VkPipelineCacheHeaderVersionOne
-// layout from the Vulkan spec (headerSize, headerVersion, vendorID, deviceID, pipelineCacheUUID) and a size cap.
-// Mali and Adreno drivers do not all survive a truncated or stale blob. No Vulkan header: the layout is read by hand.
-// Header validation idea from Timqt/d2r-android nvn_vulkan_pipeline_cache.inc (MIT); written fresh here.
+/**
+ * @file nvn_pipeline_cache_blob.h
+ * @brief Vulkan-header-free validator (`pipeline_cache_blob_valid`) for `VkPipelineCacheHeaderVersionOne` disk blobs.
+ *
+ * Rejects truncated, oversized (>64 MiB), or mismatched `(vendorID, deviceID, pipelineCacheUUID)` cache files that would otherwise crash mobile Mali/Adreno drivers on startup.
+ *
+ * Attribution: Header validation idea from Timqt/d2r-android nvn_vulkan_pipeline_cache.inc (MIT); written fresh here.
+ */
 #pragma once
 #include <cstddef>
 #include <cstdint>

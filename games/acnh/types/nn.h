@@ -1,4 +1,10 @@
-// nn::ui2d, the SDK's layouts
+/**
+ * @file nn.h
+ * @brief Guest AArch64 memory layouts for Horizon SDK `nn::ui2d::Pane` hierarchies and `usd1` extended user data.
+ *
+ * Used to inspect pane visibility, cumulative alpha (`global_alpha`), `3x4` global transform matrices, and safe-edge
+ * layout anchoring during ultrawide UI layout and mouse/touch hit testing.
+ */
 #pragma once
 
 #include <cstddef>

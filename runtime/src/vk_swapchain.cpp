@@ -1,6 +1,9 @@
-// Swapchain bridges (Hades): the game's swapchains on host ones, a virtual swapchain where the host hands out more
-// images than the game's fixed arrays of 3, acquire/present with the window taken away and given back (Android),
-// frame timing and NX_SCREENSHOT captures. Split from vk_bridge.cpp (700-line rule).
+/**
+ * @file vk_swapchain.cpp
+ * @brief Guest-to-host `VkSwapchainKHR` bridge supporting virtual swapchains when host `minImageCount` exceeds fixed guest image arrays.
+ *
+ * Coordinates acquire/present semaphores, aspect scaling, and screenshot capture for direct-Vulkan guest titles.
+ */
 #include <algorithm>
 #include <atomic>
 #include <chrono>

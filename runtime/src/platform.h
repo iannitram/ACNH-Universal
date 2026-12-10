@@ -1,6 +1,9 @@
-// What the runtime needs from the host OS. The Linux, macOS and iOS hosts are Rust
-// (crates/runtime/src/platform/unix.rs and unix_main.rs); platform_android_wrapper.cpp and, on Windows,
-// platform_win_host.cpp (with crates/runtime/src/platform/windows.rs and windows_main.rs) implement it.
+/**
+ * @file platform.h
+ * @brief Cross-platform OS abstraction (`nx::plat`): virtual memory, threads, monotonic clocks, SDL3/Android windowing, audio, gamepads, pickers, and thermal hints.
+ *
+ * Implemented by `platform_wrapper.cpp` + `platform_unix_host.cpp` / `platform_win_host.cpp` (desktop & iOS) and `platform_android_*.cpp` (Android).
+ */
 #pragma once
 
 #include <cstddef>

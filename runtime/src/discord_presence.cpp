@@ -1,18 +1,9 @@
-// Discord Rich Presence: "Playing <application name>", the time since the game started, what the player is doing
-// ("Day dreaming of <island>" at the title screen, "Living life on <island>", "Visiting <island>" in local play,
-// "Dreaming" in the Dream Suite), where (from the room and island models and the title music the game loads:
-// discord_presence_file, called by files/mod.rs), and the season and time of day from the host clock (the island's
-// clock). It talks to the Discord client over its local IPC: \\.\pipe\discord-ipc-N on Windows; elsewhere, a Unix
-// socket discord-ipc-N in $XDG_RUNTIME_DIR, then in the Flatpak (Discord, Canary, Vesktop) and Snap folders there;
-// without it, in $TMPDIR or /tmp. A frame is {u32 opcode, u32 length} and JSON.
-//
-// config.ini, [discord]: enabled (default 0: the Application ID below is upstream's, so the player turns it on; the settings' Discord page, applied within 2 s), client_id (the Application ID of a Discord application, default
-// ACNHRecomp's: its name is what Discord shows), island (the island's name; else the save's), hemisphere
-// (north / south), large_image (default kEmblem)
-// and the small images winter, spring, summer, autumn (defaults: those names): Rich Presence art assets of that
-// application, or image URLs. trace = 1 logs the models that set the place to <data root>/discord_trace.txt. The texts
-// are in the settings screen's language (ui/i18n.cpp, "discord.*"). Discord started after the game is picked up within
-// 20 s.
+/**
+ * @file discord_presence.cpp
+ * @brief Opt-in Discord Rich Presence IPC client (`discord.enabled`, **off by default**).
+ *
+ * Connects to the local Discord desktop IPC pipe only when explicitly enabled by the player in Settings, reporting elapsed play time and island name.
+ */
 #include <atomic>
 #include <chrono>
 #include <cstdint>

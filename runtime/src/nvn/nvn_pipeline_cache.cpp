@@ -1,10 +1,11 @@
-// A VkPipelineCache kept on disk (<data root>/pipelines_<vendor>_<device>_<uuid>.bin), and the cost of what the replay
-// creates on the fly. Pipelines are compiled the first time a draw needs them, inside the replay: the course's
-// stutters when new objects come in (16-42 ms replays on the RTX 3050). The blob's header is checked
-// here before the driver sees it (nvn_pipeline_cache_blob.h; idea from Timqt/d2r-android nvn_vulkan_pipeline_cache.inc,
-// MIT), and the file name carries the start of pipelineCacheUUID, so a file of an old driver is never opened. Saved
-// every 600 presents when it grew, to a .tmp file that is synced and then renamed over the old one.
-// NX_PIPELINE_CACHE=0: no cache (bisecting, or to measure first-run stutter).
+/**
+ * @file nvn_pipeline_cache.cpp
+ * @brief Persistent on-disk `VkPipelineCache` serializer (`pipelines_<vendor>_<device>_<uuid>.bin`) and pre-warm scheduler.
+ *
+ * Validates loaded cache headers via `nvn_pipeline_cache_blob.h` before passing blobs to the Vulkan driver and flushes updated caches atomically.
+ *
+ * Attribution: MIT), and the file name carries the start of pipelineCacheUUID, so a file of an old driver is never opened. Saved
+ */
 #include <cstdio>
 #include "nx/env_flag.h"
 #include <cstdlib>

@@ -1,11 +1,9 @@
-// ACNH 1.0.0, the base game (main build id 7FC1BAFF976AECA414520CB89F4616CB): the fixes of the other builds, at this
-// build's own addresses (found from 2.0.7's by their code, branch and data offsets masked). Its hook list is
-// games/acnh/hooks-1.0.0.txt (games/acnh/versions.txt); an offset here does nothing in a build whose list does not
-// have it. docs/VERSIONS.md.
-//
-// This build has no PC keyboard text entry: its software keyboard does not read the USB keyboard (no
-// nn::hid::GetKeyCode; GetKeyboardState is only read by the engine's keyboard/mouse device, main+19b8e90). Names
-// are typed with clicks on the on-screen keys.
+/**
+ * @file v1_0_0.cpp
+ * @brief Instruction-offset hooks and patches specific to ACNH 1.0.0 (`main` build ID `7FC1BAFF976AECA414520CB89F4616CB`).
+ *
+ * Mirrors the camera, ultrawide projection, clear-on-bind, and pointer hooks of newer updates at 1.0.0's base-game addresses.
+ */
 #include <nx/runtime.h>
 
 namespace nx {

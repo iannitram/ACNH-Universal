@@ -1,7 +1,10 @@
-// 60 fps with the game's own logic stepping at 60 Hz (video.frame_rate = 60native: NX_NATIVE60=1 with the present
-// interval at 1). ACNH advances every system by a fixed step per frame; here each system
-// whose step lives in one place gets half of it per frame, through instruction hooks (games/acnh/hooks.txt). What is
-// covered and what is not: docs/NATIVE60.md. NX_NATIVE60_TRACE=1 logs what the hooks see (a few lines per site).
+/**
+ * @file native60.cpp
+ * @brief Native 60 Hz simulation pacing and SpeedFix animation/physics timestep hooks (`docs/NATIVE60.md`).
+ *
+ * Coordinates `video.frame_rate = 60` (`mods.speedfix = 1`) so ACNH's 30 Hz-authored logic, cloth/camera damping,
+ * audio/UI timers, and present intervals advance at true 60 FPS without double-speed gameplay.
+ */
 #include <atomic>
 #include "nx/env_flag.h"
 #include <cstdlib>

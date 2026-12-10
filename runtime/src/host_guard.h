@@ -1,20 +1,9 @@
-// Catch-and-convert for C++ exceptions at the edge to Rust (issue #682).
-//
-// The Rust runtime calls C++ host callbacks and exported host functions through `extern "C"` pointers. A C++
-// exception that leaves such a function would unwind through a Rust frame that cannot unwind: Rust aborts there
-// ("panic in a function that cannot unwind"), or, through a plain call, it is undefined. So a host callback that
-// can throw something from `std` (bad_alloc, system_error, a filesystem_error, ...) is wrapped here: the exception is
-// logged and the process ends through `nx::fatal`, as the C++ host's own catch at the game thread does.
-//
-// Two forms:
-//   h.log = nx::guarded<host_log>;                          // a callback table entry
-//   extern "C" void acnh_platform_host_x() try { ... } NX_HOST_GUARD_CATCH("acnh_platform_host_x")   // an exported function
-//
-// What is NOT caught, on purpose:
-//   * Anything else than std::exception and nx::LongJmp: a forced unwind (glibc's pthread_exit unwinds with
-//     abi::__forced_unwind, which a catch (...) that does not rethrow turns into an abort) must pass through.
-//   * A callback that is meant to unwind (the guest longjmp, the guest call): these stay `extern "C-unwind"` in Rust
-//     and are never wrapped (`call_guest`, `game_longjmp`, the thread's exit).
+/**
+ * @file host_guard.h
+ * @brief C++ exception-to-`nx::fatal` boundary guard (`nx::guarded<Fn>`, `NX_HOST_GUARD_CATCH`) at the Rust FFI edge (`#682`).
+ *
+ * Prevents unexpected C++ exceptions (`std::bad_alloc`, `std::filesystem_error`, etc.) from unwinding undefinedly across non-`C-unwind` Rust FFI frames (`tests/host_guard_test.cpp`).
+ */
 #pragma once
 
 #include <cstdint>

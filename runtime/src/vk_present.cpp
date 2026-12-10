@@ -1,3 +1,9 @@
+/**
+ * @file vk_present.cpp
+ * @brief Implementation of the virtual-swapchain presentation render pass and rotation shader (`vk_present.h`).
+ *
+ * Draws guest swapchain images onto rotated or resized host surfaces.
+ */
 #include "vk_present.h"
 
 #include <cstring>

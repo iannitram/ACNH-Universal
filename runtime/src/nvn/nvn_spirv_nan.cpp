@@ -1,8 +1,9 @@
-// NaN texture coordinates read texel 0. Maxwell's texture unit turns a NaN coordinate into
-// 0 when it converts it to fixed point; Apple's GPU does not (MoltenVK passes the NaN on). ACNH's tone mapping divides
-// by the luminance, so a black pixel looks up its colour-grading LUT at NaN: on the Switch the LUT's first texel
-// (black), on the Mac its last (white) - the tent's dark surroundings came out white. Before each sample a float
-// coordinate is replaced by select(isnan(c), 0, c). NX_NAN_COORDS=0: off.
+/**
+ * @file nvn_spirv_nan.cpp
+ * @brief Runtime SPIR-V texture-coordinate sanitizer replacing `NaN` UVs with `0.0` to match Maxwell hardware texture units.
+ *
+ * Prevents undefined NaN propagation black-outs on Apple Silicon / Metal and strict desktop drivers when shaders pass uninitialized or `0/0` coordinates.
+ */
 #include <cstdlib>
 #include "nx/env_flag.h"
 #include <map>

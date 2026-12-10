@@ -1,5 +1,9 @@
-// The replay of recorded NVN command lists into a Vulkan command buffer (split from nvn_vk.cpp): render targets,
-// clears, calls into other lists, copies; draws and state go to nvn_draw.cpp.
+/**
+ * @file nvn_replay.cpp
+ * @brief Top-level NVN command-listwalker (`replay_commands`) dispatching recorded `Cmd` streams into a `VkCommandBuffer`.
+ *
+ * Manages nested `CallCommands`, render-target switches (`SetRenderTargets`), barrier/copy commands, and open-pass termination at submit boundaries.
+ */
 #include <cstdio>
 #include "nx/env_flag.h"
 #include <cstdlib>

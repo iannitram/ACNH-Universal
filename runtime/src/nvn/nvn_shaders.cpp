@@ -1,14 +1,12 @@
-// NVN shader stages -> offline-translated SPIR-V (nvn_shaders.h, docs/nvn/TRANSLATOR.md "Runtime side").
-//
-// The meaning of each binding comes from the translator's own naming and numbering (Ryujinx.Graphics.Shader,
-// Translation/ResourceManager.cs): uniform buffers are "<stage>_c<k>" at binding stageSlot * 18 + 1 + k, storage
-// buffers "<stage>_s<slot>", textures "<stage>_t_tcb_<word hex>" (handle in the texture bank c[2]) or
-// "<stage>_t_cb<k>_<word hex>" (handle in c[k]), images "<stage>_i_..." likewise with a format suffix. The one thing
-// neither the names nor the numbers carry is the c[0] offset a storage buffer's address was loaded from; that comes
-// from the harness's results.tsv (apply_harness).
-//
-// SPIR-V freed after load (shader_for): Rafacasari/ACNHRecomp ae3953b (MIT),
-// https://github.com/Rafacasari/ACNHRecomp/commit/ae3953b352a8957e52af3a91c4a50f4f4aa2c6a1 (#742).
+/**
+ * @file nvn_shaders.cpp
+ * @brief Implementation of FIPS 180-4 SHA-1 shader hashing, NVN `0x98761234` control-section decoding, and `spirv.pak` / loose `.spv` loading.
+ *
+ * Maps Maxwell code blocks at runtime to their offline-translated SPIR-V modules and precomputed descriptor binding tables.
+ *
+ * Attribution: SPIR-V freed after load (shader_for): Rafacasari/ACNHRecomp ae3953b (MIT),
+ * Attribution: https://github.com/Rafacasari/ACNHRecomp/commit/ae3953b352a8957e52af3a91c4a50f4f4aa2c6a1 (#742).
+ */
 #include "nvn_shaders.h"
 #include "nx/env_flag.h"
 

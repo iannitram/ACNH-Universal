@@ -1,3 +1,9 @@
+/**
+ * @file nvn_aspect.cpp
+ * @brief Implementation of pure aspect-ratio quantization, frustum widening, UI safe-edge insets, and swapchain letterbox rectangles.
+ *
+ * Snaps aspect factors within 2% of 16:9 to `1.0` and quantizes `k` to `1/256` steps so minor window resizes do not thrash render-target allocations.
+ */
 #include "nvn_aspect.h"
 
 #include <algorithm>

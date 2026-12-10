@@ -1,34 +1,11 @@
-// Submits that are not waited for (the design, and what stays synchronous and why:
-// private/wonder/patches/async_submit.md). The synchronous path waits for every submit's fence before returning to
-// the game, so the submitting thread stalls for the whole GPU time of each frame. Here a submit or a present takes one
-// of a few slots (command buffers, fences, descriptor pool, the stretch of the upload ring its replay filled, the
-// compute results to copy back) and returns once queued. A slot is retired (its fences waited, 2 s at most, as the
-// synchronous path) when it is reused, when the ring needs its memory back, or when something waits for it.
-//
-// Replays copy everything the GPU reads from guest memory into the ring at submit time, so the game may change its
-// memory while a submit runs. Only compute results flow back (write-backs). Two modes use the slots:
-//
-// NX_PIPELINED (the default since DEBUG.md #61; docs/nvn/PERF-PLAN.md step 3): "pipelined fences". The
-// replay and vkQueueSubmit stay on the submitting thread; the fence of the frame's work is not waited for. A submit
-// with dispatches is split after its last DispatchCompute into two command buffers: the first part is queued at the
-// split, while the rest is still being replayed, and only its fence is waited for, after the rest is queued. Its
-// write-backs are copied before gpu_submit returns, so guest memory holds the compute results exactly when it does
-// synchronously, and nothing the game waits on (nvnSyncWait, nvnQueueFinish, pool invalidation and finalization) has
-// anything left to wait for: gpu_serial() is 0, as synchronously, and those calls never take the GPU lock. At most
-// g_max_replays submits are in flight (the oldest is waited for before another is queued).
-// NX_PIPELINED_NO_SPLIT=1: no split (a submit with write-backs is waited for whole).
-//
-// Chunks (docs/nvn/android-perf/PLAN.md R1): a submit's replay is also queued in parts while it is recorded, at the
-// first point with no render pass open after NX_SUBMIT_CHUNK_DRAWS draws (at twice that, a pass is ended for it), so
-// the GPU starts on a frame a few milliseconds into its replay instead of at its end (or at the split). At most
-// kMaxParts command buffers per submit; each begins with the barrier that orders it after everything queued before.
-// Default 150 on Android, 0 (off) elsewhere: MoltenVK encodes Metal inside each vkQueueSubmit.
-//
-// NX_ASYNC_GPU=<frames in flight> (the older experiment): a submit that has write-backs is retired before the next
-// replay begins (it may read them) and before a wait on it returns; the game's waits retire slots under the GPU lock.
-//
-// Also the images of destroyed textures (freed once the submits that could use them are retired) are handled here, in
-// every mode.
+/**
+ * @file nvn_frames.cpp
+ * @brief Pipelined multi-frame-in-flight command-buffer, descriptor-pool, and upload-ring slot manager (`NX_ASYNC_GPU` / `NX_PIPELINED`).
+ *
+ * Allows CPU command replay of submit `N+1` to overlap GPU execution of submit `N` while retiring temporary staging buffers and `GpuImage` graves safely after fence completion.
+ *
+ * Attribution: first point with no render pass open after NX_SUBMIT_CHUNK_DRAWS draws (at twice that, a pass is ended for it), so
+ */
 #include <algorithm>
 #include "nx/env_flag.h"
 #include <atomic>

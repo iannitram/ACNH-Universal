@@ -1,8 +1,9 @@
-// NVN's alpha test (nvnColorStateSetAlphaTest, nvnCommandBufferSetAlphaRef): Vulkan has none, and Ryujinx's
-// translator leaves it to the host's fixed function (its support buffer's alpha test field is declared, not read). The
-// fragment module gets it here: before each return of the entry point, the alpha of colour output 0 is compared with
-// the reference and the fragment discarded when the comparison fails. The map app's land is drawn through a dot
-// pattern with an alpha test: without it the pattern's transparent gaps covered the land with sea (docs/STATUS.md).
+/**
+ * @file nvn_spirv_alpha.cpp
+ * @brief Runtime SPIR-V fragment-shader patcher injecting NVN fixed-function alpha testing (`nvnColorStateSetAlphaTest`).
+ *
+ * Vulkan lacks fixed-function alpha test; rewrites fragment outputs to `OpKill` (`discard`) when output alpha fails the configured comparison against `alpha_ref`.
+ */
 #include <cstring>
 
 #include "nvn_pipeline.h"

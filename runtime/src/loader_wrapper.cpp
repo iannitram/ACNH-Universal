@@ -1,5 +1,9 @@
-// Thin C++ wrapper forwarding loader, dispatch, HLE registry, logging, game_abi, and boot
-// to crates/runtime/src/loader/ (`acnh_loader_*`).
+/**
+ * @file loader_wrapper.cpp
+ * @brief Thin C++ FFI forwarding layer for module loading, indirect-call dispatch (`nx::call`), `svc`, `mrs`/`msr`, `NX_HLE`/`NX_HOOK`, and `acnh_loader_boot`.
+ *
+ * Also compiles into standalone `NX_GAME_ABI_ONLY` mode for dynamic game shared libraries (`libacnh_game.{so,dylib}` / `acnh_game.dll`) to export `nx_game_abi` and `nx_game_longjmp`.
+ */
 #if defined(NX_GAME_ABI_ONLY)
 
 #include <nx/cpu.h>

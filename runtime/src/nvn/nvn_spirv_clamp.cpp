@@ -1,8 +1,9 @@
-// HDR: a UNORM colour target clamps what a fragment shader writes to 0..1 (and NaN to 0); the RGBA16F the game's RGB10A2
-// screen target becomes with HDR (nvn_image.cpp) does not. The UI and the transitions' overlays drawn over the tonemap's
-// picture write past 1 (a white flash with a gain of several) and relied on it: as floats they flashed at the display's
-// peak. Their fragment module gets the clamp back here: before each return of the entry point, every float colour
-// output is loaded, NClamp'ed to 0..1 (NaN gives 0) and stored again. The tonemap replacements are left alone.
+/**
+ * @file nvn_spirv_clamp.cpp
+ * @brief Runtime SPIR-V fragment-shader patcher clamping `0..1` (and `NaN -> 0`) on promoted `RGBA16F` HDR render targets.
+ *
+ * Preserves UNORM hardware saturation semantics when ACNH's `RGB10A2_UNORM` targets are promoted to floating-point `RGBA16F` for linear HDR output.
+ */
 #include <cstring>
 
 #include "nvn_pipeline.h"

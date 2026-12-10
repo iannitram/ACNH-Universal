@@ -1,5 +1,9 @@
-// Which Vulkan device Wonder runs on (docs/nvn/WINDOWS-PLAN.md, gap 8). A laptop has two: on the PC this was written
-// on, the loader lists the integrated Intel GPU first and the NVIDIA one second, so "the first device" was the slow one.
+/**
+ * @file nvn_gpu_pick.h
+ * @brief Pure-function physical GPU selection rule (`pick_gpu`) shared with `tests/gpu_pick_test.cpp`.
+ *
+ * Prefers discrete GPUs over integrated adapters by default (avoiding Optimus/hybrid-laptop iGPU slowdowns) while honoring `NX_GPU` / `video.gpu` index, type, or case-insensitive substring overrides.
+ */
 #pragma once
 
 #include <cstddef>

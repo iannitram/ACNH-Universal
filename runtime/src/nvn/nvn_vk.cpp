@@ -1,10 +1,15 @@
-// NVN's GPU side on Vulkan (docs/NVN.md, N3): the host device, a VkImage per NVN texture the GPU touches, the
-// replay of recorded command lists, and presenting a window texture on the host swapchain.
-//
-// First version: every submit is recorded into one Vulkan command buffer and waited for (NX_PIPELINED, NX_ASYNC_GPU:
-// into a slot's, not waited for, nvn_frames.cpp); image layouts are tracked per image, in submission order. The image
-// behind a texture is nvn_image.cpp. On macOS this is MoltenVK: the instance enumerates portability drivers and the
-// device enables VK_KHR_portability_subset.
+/**
+ * @file nvn_vk.cpp
+ * @brief Host Vulkan instance, device, swapchain, upload ring, and queue submission lifecycle (`docs/NVN.md`, N3).
+ *
+ * Manages the Vulkan runtime behind NVN emulation across Linux, Windows, macOS/iOS (MoltenVK portability
+ * subset), and Android (Adreno/Turnip, Mali, Xclipse):
+ *   - Dynamically loads `vkGetInstanceProcAddr` and negotiates Vulkan 1.1..1.3 core & extension chains
+ *     (`dynamic_rendering`, `depth_clip_control`, `index_type_uint8`, `fragment_shader_interlock`,
+ *     `robustness2` for Intel Windows OOB zeroing, and FSR 4 / DLSS NGX hooks).
+ *   - Maintains the host-visible per-submit bump upload ring (`64`..`256` MB), swapchain/HDR surface
+ *     formats (`scRGB` / `HDR10` / `SDR`), and GPU-hang breadcrumb diagnostics (`hang_note` / `gpu_hung`).
+ */
 #if !defined(_WIN32)
 #include <unistd.h>  // _exit (stdlib.h on Windows)
 #endif
@@ -183,14 +188,11 @@ bool has_extension(const std::vector<VkExtensionProperties>& list, const char* n
 void* g_gipa = nullptr;  // vkGetInstanceProcAddr, for surfaces made later (make_surface)
 bool make_surface();
 
-bool init() {
-    if (g_ready || g_failed) return g_ready;
-    g_failed = true;  // until everything below succeeds
-    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(plat::vulkan_get_instance_proc_addr());
+/** @brief Phase 1 of `init()`: load the Vulkan ICD/loader, enable surface/HDR/portability/TAA extensions, and create `g_instance`. */
+bool init_loader_and_instance(PFN_vkGetInstanceProcAddr& gipa, std::vector<std::string>& taa_device) {
+    gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(plat::vulkan_get_instance_proc_addr());
     if (!gipa) {
         log("nvn/vk: no Vulkan loader");
-        // Nothing would ever be drawn: the game ran on unseen, its sound playing (Discord: a driver updated without a
-        // restart). Said and ended instead.
         if (!plat::headless())
             fatal("Vulkan, which the game draws with, could not be loaded on this computer (vulkan-1.dll / libvulkan "
                   "not found). Update or reinstall your graphics card's driver, restart the computer, then try again.");
@@ -207,21 +209,20 @@ bool init() {
     p_enum_instance_ext(nullptr, &n, iext.data());
     std::vector<const char*> exts = {VK_KHR_SURFACE_EXTENSION_NAME, plat::vulkan_surface_extension()};
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-    // HDR colour spaces on the surface (video.hdr): only listed by vkGetPhysicalDeviceSurfaceFormatsKHR with it.
     if (has_extension(iext, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
         exts.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     if (has_extension(iext, "VK_KHR_portability_enumeration")) {
         exts.push_back("VK_KHR_portability_enumeration");
         ici.flags |= 0x00000001;  // VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
     }
-    // Temporal AA's (video.temporal = dlaa: NGX's), where the loader has them; the device's are added below.
-    static std::vector<std::string> taa_instance, taa_device;
+    static std::vector<std::string> taa_instance;
+    taa_instance.clear(), taa_device.clear();
     temporal_vk_extensions(taa_instance, taa_device);
     for (const std::string& e : taa_instance)
-        if (has_extension(iext, e.c_str()) && std::find_if(exts.begin(), exts.end(), [&](const char* x) {
-                                                  return e == x;
-                                              }) == exts.end())
+        if (has_extension(iext, e.c_str()) &&
+            std::find_if(exts.begin(), exts.end(), [&](const char* x) { return e == x; }) == exts.end())
             exts.push_back(e.c_str());
+
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = nx::game::kInfo.title;
     app.apiVersion = VK_API_VERSION_1_3;
@@ -233,32 +234,33 @@ bool init() {
         if (auto p = gipa(g_instance, g_entries[k].name)) *g_entries[k].pfn = p;
     p_enum_physical = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(gipa(g_instance, "vkEnumeratePhysicalDevices"));
     p_create_device = reinterpret_cast<PFN_vkCreateDevice>(gipa(g_instance, "vkCreateDevice"));
+    return true;
+}
 
-    n = 0;
+/** @brief Phase 2 of `init()`: pick `g_physical`, query memory properties, create `g_surface`, and locate the graphics+present queue family. */
+bool init_physical_device_and_surface(PFN_vkGetInstanceProcAddr gipa, VkPhysicalDeviceProperties& props,
+                                      std::vector<VkQueueFamilyProperties>& families) {
+    uint32_t n = 0;
     p_enum_physical(g_instance, &n, nullptr);
     std::vector<VkPhysicalDevice> gpus(n);
     p_enum_physical(g_instance, &n, gpus.data());
     gpus.resize(n);
-    g_physical = pick_physical_device(gpus);  // NX_GPU, default: the first discrete GPU (nvn_gpu_pick.cpp)
+    g_physical = pick_physical_device(gpus);
     if (!g_physical) {
         log("nvn/vk: no GPU");
         return false;
     }
-    VkPhysicalDeviceProperties props{};
     p_vkGetPhysicalDeviceProperties(g_physical, &props);
     p_vkGetPhysicalDeviceMemoryProperties(g_physical, &g_memory);
     g_integrated = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     g_nvidia = props.vendorID == 0x10de;
-    // An integrated GPU shares the package's power budget with the CPU: ask the desktop for its performance profile
-    // (NX_POWER_PROFILE=1: also with a discrete GPU; 0: never). frame_stats.cpp.
-    if (g_integrated || (nx::env_flag("NX_POWER_PROFILE")))
-        plat::request_performance_profile();
+    if (g_integrated || (nx::env_flag("NX_POWER_PROFILE"))) plat::request_performance_profile();
 
     g_gipa = reinterpret_cast<void*>(gipa);
     if (!make_surface()) return false;
 
     p_vkGetPhysicalDeviceQueueFamilyProperties(g_physical, &n, nullptr);
-    std::vector<VkQueueFamilyProperties> families(n);
+    families.resize(n);
     p_vkGetPhysicalDeviceQueueFamilyProperties(g_physical, &n, families.data());
     g_family = UINT32_MAX;
     for (uint32_t k = 0; k < n; k++) {
@@ -273,50 +275,46 @@ bool init() {
         log("nvn/vk: no graphics + present queue");
         return false;
     }
+    return true;
+}
 
+/** @brief Phase 3 of `init()`: probe device extensions/driver quirks, build the feature `pNext` chain, and create `g_device` + `g_queue`. */
+bool init_logical_device(const std::vector<VkQueueFamilyProperties>& families,
+                         const std::vector<std::string>& taa_device) {
+    uint32_t n = 0;
     p_vkEnumerateDeviceExtensionProperties(g_physical, nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> dext(n);
     p_vkEnumerateDeviceExtensionProperties(g_physical, nullptr, &n, dext.data());
     std::vector<const char*> dexts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-    // Features: everything core the GPU has, dynamic rendering (1.3), 8-bit indices (NVN has them), clip-space
-    // depth -1..1 (NVN's default depth mode, what Wonder uses), and on MoltenVK the portability subset's own
-    // features, which must be enabled to be used.
+
     VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceIndexTypeUint8FeaturesEXT fu8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT};
-    VkPhysicalDeviceDepthClipControlFeaturesEXT fclip{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
-    struct {  // VkPhysicalDevicePortabilitySubsetFeaturesKHR, without its header (beta extensions)
+    VkPhysicalDeviceDepthClipControlFeaturesEXT fclip{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT};
+    struct {  // VkPhysicalDevicePortabilitySubsetFeaturesKHR without beta headers
         VkStructureType sType = VkStructureType(1000163000);
         void* pNext = nullptr;
         VkBool32 fields[15] = {};
     } fport;
-    // 1.1 and 1.2 too: the translated shaders declare DrawParameters (gl_BaseInstance/DrawIndex; ~3,100 of ACNH's
-    // blocks), and without shaderDrawParameters enabled the Intel driver drew nothing into ACNH's main target.
-    // Fragment shader interlock: the translator emits it where the host has it (StaticGpuAccessor).
     VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT finterlock{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
-    // The core feature structs of the version the device has: Qualcomm's own driver for the Adreno 6xx is Vulkan
-    // 1.1, where a 1.2 or 1.3 struct is invalid, and draw parameters then come in their own struct.
+
     VkPhysicalDeviceProperties dprops{};
     p_vkGetPhysicalDeviceProperties(g_physical, &dprops);
     const uint32_t api = dprops.apiVersion;
-    VkPhysicalDeviceShaderDrawParametersFeatures fdraw{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
+    VkPhysicalDeviceShaderDrawParametersFeatures fdraw{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES};
     VkPhysicalDeviceDynamicRenderingFeatures fdyn{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES};
     void** tail;
     if (api >= VK_API_VERSION_1_3) {
-        features.pNext = &f11;
-        f11.pNext = &f12;
-        f12.pNext = &f13;
-        tail = &f13.pNext;
+        features.pNext = &f11, f11.pNext = &f12, f12.pNext = &f13, tail = &f13.pNext;
     } else if (api >= VK_API_VERSION_1_2) {
-        features.pNext = &f11;
-        f11.pNext = &f12;
-        tail = &f12.pNext;
+        features.pNext = &f11, f11.pNext = &f12, tail = &f12.pNext;
     } else {
-        features.pNext = &fdraw;
-        tail = &fdraw.pNext;
+        features.pNext = &fdraw, tail = &fdraw.pNext;
     }
     if (api < VK_API_VERSION_1_3 && has_extension(dext, "VK_KHR_dynamic_rendering")) {
         dexts.push_back("VK_KHR_dynamic_rendering");
@@ -336,7 +334,7 @@ bool init() {
         dexts.push_back("VK_EXT_index_type_uint8");
         *tail = &fu8, tail = &fu8.pNext;
     }
-    if (has_extension(dext, "VK_GOOGLE_display_timing")) {  // when frames reach the screen (display_timing_log)
+    if (has_extension(dext, "VK_GOOGLE_display_timing")) {
         dexts.push_back("VK_GOOGLE_display_timing");
         g_display_timing = true;
     }
@@ -345,18 +343,17 @@ bool init() {
         *tail = &fclip, tail = &fclip.pNext;
     }
     if (zero_copy_device_extensions() && has_extension(dext, "VK_KHR_external_memory_fd") &&
-        has_extension(dext, "VK_EXT_external_memory_dma_buf")) {  // nvn_zero_copy.cpp
+        has_extension(dext, "VK_EXT_external_memory_dma_buf")) {
         dexts.push_back("VK_KHR_external_memory_fd");
         dexts.push_back("VK_EXT_external_memory_dma_buf");
     }
-    // Temporal AA (video.temporal = fsr, nvn_temporal.cpp): what AMD's FSR 4 shaders use where the GPU has it (its
-    // sample's list: cooperative matrices and 8-bit floats on RDNA 4, compute derivatives for the INT8 path of RDNA 2
-    // and 3). FSR 3.1 needs only core features; without these the loader offers 3.1 alone.
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR fcoop{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+
+    VkPhysicalDeviceCooperativeMatrixFeaturesKHR fcoop{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
     VkPhysicalDeviceShaderFloat8FeaturesEXT ff8{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR fderiv{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
-    if (temporal_capable()) {  // FSR may be turned on while the game runs
+    if (temporal_capable()) {
         if (has_extension(dext, "VK_KHR_cooperative_matrix")) {
             dexts.push_back("VK_KHR_cooperative_matrix");
             *tail = &fcoop, tail = &fcoop.pNext;
@@ -369,8 +366,6 @@ bool init() {
             dexts.push_back("VK_KHR_compute_shader_derivatives");
             *tail = &fderiv, tail = &fderiv.pNext;
         }
-        // DLSS's NGX (VK_NVX_binary_import, VK_NVX_image_view_handle, ...), names only. Not the EXT buffer device
-        // address: core 1.2's is enabled, and the two together are invalid.
         for (const std::string& e : taa_device)
             if (has_extension(dext, e.c_str()) && e != "VK_EXT_buffer_device_address" &&
                 std::find_if(dexts.begin(), dexts.end(), [&](const char* x) { return e == x; }) == dexts.end())
@@ -380,15 +375,7 @@ bool init() {
         dexts.push_back("VK_KHR_portability_subset");
         *tail = &fport, tail = &fport.pNext;
     }
-    // Reads past a uniform or storage binding: Maxwell returns 0, and the game's shaders do read past (constant reads
-    // beyond a short block, banks indexed with computed values: nvn_sets.cpp, uniform_info). The uploads are no longer
-    // zero-padded where the GPU has robustBufferAccess (nvn_sets.cpp, pad_min), which only promises values from
-    // "within the memory bound to the buffer": NVIDIA, AMD and Mesa return 0 there, but a driver may return other
-    // bytes of the buffer (here the 256 MB upload ring: the next blocks' data). The suspected cause of issue #49 (Intel
-    // HD 530/620/630, Windows only): the Dodo Airlines interior lit pink and green, villagers' clothes far too bright. On Intel's
-    // Windows driver robustBufferAccess2 (VK_EXT_robustness2, what DXVK uses for the same D3D rule) makes every such
-    // read 0; without it the uploads are padded as on the Mac. NX_ROBUST2=1: robustBufferAccess2 on any GPU that has
-    // it; NX_ROBUST2=0: never (Intel's Windows driver then pads).
+
     VkPhysicalDeviceRobustness2FeaturesEXT frob2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
     {
         VkPhysicalDeviceDriverProperties drv{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
@@ -398,13 +385,9 @@ bool init() {
             p_vkGetPhysicalDeviceProperties2(g_physical, &p2);
         }
         g_oob_not_zero = drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
-        // The driver's own name and build ("Mesa 26.2.5 (git-...)" for Turnip): a report then says which custom
-        // driver was in use (#74), not only the GPU.
         if (drv.driverName[0] || drv.driverInfo[0])
             log("nvn/vk: driver %.*s, %.*s", int(sizeof drv.driverName), drv.driverName, int(sizeof drv.driverInfo),
                 drv.driverInfo);
-        // Intel encodes its Windows driver version as major << 14 | minor: 101.2115 is 0x194843. The 101.2xxx branch
-        // is the legacy one (Gen9, Skylake to Comet Lake); Ice Lake, Iris Xe and Arc drivers are 101.4xxx and later.
         const uint32_t dv = dprops.driverVersion, major = dv >> 14, minor = dv & 0x3fff;
         g_intel_windows_legacy = g_oob_not_zero && (major < 101 || (major == 101 && minor < 3000));
         const char* e = std::getenv("NX_ROBUST2");
@@ -415,51 +398,51 @@ bool init() {
         }
     }
     p_vkGetPhysicalDeviceFeatures2(g_physical, &features);
-    frob2.robustImageAccess2 = VK_FALSE;  // buffers only: what Maxwell's constant and storage reads need
+    frob2.robustImageAccess2 = VK_FALSE;
     frob2.nullDescriptor = VK_FALSE;
-    if (frob2.robustBufferAccess2 && !features.features.robustBufferAccess) frob2.robustBufferAccess2 = VK_FALSE;  // VUID
+    if (frob2.robustBufferAccess2 && !features.features.robustBufferAccess) frob2.robustBufferAccess2 = VK_FALSE;
     g_robust2 = frob2.robustBufferAccess2 == VK_TRUE;
     if (g_robust2) {
         VkPhysicalDeviceRobustness2PropertiesEXT rp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_PROPERTIES_EXT};
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         p2.pNext = &rp;
         p_vkGetPhysicalDeviceProperties2(g_physical, &p2);
-        // Bounds are checked at the range rounded up to these (powers of two, at most 256): bindings are sized to them.
         g_robust2_align = std::max<uint64_t>({16, rp.robustUniformBufferAccessSizeAlignment,
                                               rp.robustStorageBufferAccessSizeAlignment});
         if (g_robust2_align > 256 || (g_robust2_align & (g_robust2_align - 1))) g_robust2_align = 256;
     }
-    {   // The translated shaders assume Maxwell's warp of 32 (TRANSLATOR.md). Intel runs subgroups of 8, 16 or 32 as its
-        // compiler chooses; where the size can be pinned (core 1.3 subgroup size control), compute pipelines pin 32.
-        VkPhysicalDeviceSubgroupSizeControlProperties sgc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+    {
+        VkPhysicalDeviceSubgroupSizeControlProperties sgc{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         p2.pNext = &sgc;
         p_vkGetPhysicalDeviceProperties2(g_physical, &p2);
         const char* e = std::getenv("NX_SUBGROUP32");
-        bool can = f13.subgroupSizeControl && sgc.minSubgroupSize <= 32 && sgc.maxSubgroupSize >= 32 &&
-                   (sgc.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
-        g_require_sg32 = can && nx::env_flag_value(e);  // experimental, off by default: no visible effect on the Intel silhouettes
+        const bool can = f13.subgroupSizeControl && sgc.minSubgroupSize <= 32 && sgc.maxSubgroupSize >= 32 &&
+                         (sgc.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
+        g_require_sg32 = can && nx::env_flag_value(e);
         log("nvn/vk: subgroup sizes %u..%u, compute subgroup size %s", sgc.minSubgroupSize, sgc.maxSubgroupSize,
             g_require_sg32 ? "pinned to 32" : "left to the driver");
     }
     g_depth_clip_control = fclip.depthClipControl;
     g_fragment_interlock = finterlock.fragmentShaderPixelInterlock;
-    g_dynamic_rendering = api >= VK_API_VERSION_1_3 ? f13.dynamicRendering == VK_TRUE : fdyn.dynamicRendering == VK_TRUE;
+    g_dynamic_rendering =
+        api >= VK_API_VERSION_1_3 ? f13.dynamicRendering == VK_TRUE : fdyn.dynamicRendering == VK_TRUE;
     log("nvn/vk: Vulkan %u.%u device, dynamic rendering %s", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api),
         g_dynamic_rendering ? "yes" : "no: render pass objects");
     g_features = features.features;
-    // NX_ASTC_DECODE=1|linear|srgb: the CPU decoder even where the GPU has ASTC (to compare the two on one GPU).
     set_astc_native(g_features.textureCompressionASTC_LDR);
     log("nvn/vk: ASTC %s", astc_native() ? "native" : "decoded to RGBA8 at upload (no textureCompressionASTC_LDR)");
     log("nvn/vk: depthClamp %u, depthBiasClamp %u, depthBounds %u, depth clip control %u (extension %u)",
         g_features.depthClamp, g_features.depthBiasClamp, g_features.depthBounds, g_depth_clip_control,
         has_extension(dext, "VK_EXT_depth_clip_control") ? 1u : 0u);
     log("nvn/vk: portability: format reinterpretation %u, format swizzle %u", fport.fields[2], fport.fields[3]);
-    log("nvn/vk: reads past a buffer binding: %s", g_robust2 ? "0 (robustBufferAccess2)"
-                                                   : g_oob_not_zero ? "padded with zeros (driver without robustBufferAccess2)"
-                                                                    : "robustBufferAccess");
-    log_device_caps(g_physical, dext);  // nvn_caps.cpp
-    // The game's queue, and AMD frame generation's present, image acquire and async compute queues (nvn_temporal.cpp).
+    log("nvn/vk: reads past a buffer binding: %s",
+        g_robust2        ? "0 (robustBufferAccess2)"
+        : g_oob_not_zero ? "padded with zeros (driver without robustBufferAccess2)"
+                         : "robustBufferAccess");
+    log_device_caps(g_physical, dext);
+
     std::vector<uint32_t> queue_counts(families.size(), 0);
     queue_counts[g_family] = 1;
     ffx_fg_queue_requests(g_physical, g_surface, families, g_family, queue_counts);
@@ -480,13 +463,17 @@ bool init() {
     if (!check(p_create_device(g_physical, &dci, nullptr, &g_device), "vkCreateDevice")) return false;
     p_vkGetDeviceQueue(g_device, g_family, 0, &g_queue);
     ffx_fg_device_ready(g_device, g_queue);
-    vk_defer_install();  // nvn_vk_defer.cpp
+    vk_defer_install();
     temporal_device_ready();
-    static const bool ui_off = !nx::env_flag("NX_UI", true);  // NX_UI=0: no settings screen
-    if ((!plat::headless() || nx::env_flag("NX_UI_OPEN")) && !ui_off)  // the settings screen (ui/ui.cpp)
-        ui::ui_vulkan_ready(reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_gipa), g_instance, g_physical, g_device, g_family,
-                            g_queue, g_dynamic_rendering);
+    static const bool ui_off = !nx::env_flag("NX_UI", true);
+    if ((!plat::headless() || nx::env_flag("NX_UI_OPEN")) && !ui_off)
+        ui::ui_vulkan_ready(reinterpret_cast<PFN_vkGetInstanceProcAddr>(g_gipa), g_instance, g_physical, g_device,
+                            g_family, g_queue, g_dynamic_rendering);
+    return true;
+}
 
+/** @brief Phase 4 of `init()`: allocate command pool/buffer, sync primitives, host upload ring, and frame/descriptor pools. */
+void init_sync_and_upload_ring(const VkPhysicalDeviceProperties& props) {
     VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     pci.queueFamilyIndex = g_family;
@@ -502,32 +489,40 @@ bool init() {
     p_vkCreateSemaphore(g_device, &sci, nullptr, &g_acquired);
     p_vkCreateSemaphore(g_device, &sci, nullptr, &g_rendered);
 
-    // A busy submit reached 67 MB: the 2048x8192 glyph atlas's first upload (R8 widened to RGBA8), which now has a
-    // staging buffer of its own (nvn_upload.cpp); the scripted run's other submits stay under ~12 MB. Android: 64 MB
-    // (docs/nvn/android-perf/PIPELINES-1810.md: 0 "upload buffer full" lines at 64 and at 32 MB on the PC; staging_wanted
-    // spills bigger uploads to staging buffers in proportion to the ring).
     {
 #if defined(__ANDROID__)
-        // Arm Mali: its dma-buf pools cannot be mapped (no zero copy), so more goes through uploads: one submit
-        // entering the Resident Services tent uploaded 144 MB and wrapped the 64 MB ring into a GPU hang (#12).
-        // Samsung Xclipse (0x144D, RDNA): a scene load (the island, and back out of a building)
-        // uploaded 117-131 MB in one submit (#50's log: ~17,000 "upload buffer full" lines over three loads); the wrap wrote the load's last data over
-        // its first before the GPU had copied it, and the textures staged there stayed garbled (glitched outdoors).
+        // Arm Mali (0x13B5) and Samsung Xclipse (0x144D) stage full scene loads (~130..144 MB) through the ring.
         uint64_t ring_mb = props.vendorID == 0x13B5 || props.vendorID == 0x144D ? 256 : 64;
 #else
         uint64_t ring_mb = 256;
 #endif
-        if (const char* e = std::getenv("NX_UPLOAD_RING_MB"))  // config.txt; 16..1024
+        if (const char* e = std::getenv("NX_UPLOAD_RING_MB"))
             if (long v = std::atol(e); v >= 16 && v <= 1024) ring_mb = uint64_t(v);
         log("nvn/vk: upload ring %llu MB", (unsigned long long)ring_mb);
         make_upload_buffer(ring_mb << 20);
     }
     if (async_gpu())
-        frame_init(g_pool, g_family, g_upload, g_upload_ptr, g_upload_size);  // the upload buffer: the slots' ring
+        frame_init(g_pool, g_family, g_upload, g_upload_ptr, g_upload_size);
     else
         g_descriptors = make_descriptor_pool();
     log("nvn/vk: %s, Vulkan %u.%u, queue family %u", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
         VK_API_VERSION_MINOR(props.apiVersion), g_family);
+}
+
+/** @brief Lazily initialize the Vulkan loader, instance, physical/logical device, surface, and upload ring once. */
+bool init() {
+    if (g_ready || g_failed) return g_ready;
+    g_failed = true;
+    PFN_vkGetInstanceProcAddr gipa = nullptr;
+    std::vector<std::string> taa_device;
+    if (!init_loader_and_instance(gipa, taa_device)) return false;
+
+    VkPhysicalDeviceProperties props{};
+    std::vector<VkQueueFamilyProperties> families;
+    if (!init_physical_device_and_surface(gipa, props, families)) return false;
+    if (!init_logical_device(families, taa_device)) return false;
+    init_sync_and_upload_ring(props);
+
     g_failed = false;
     g_ready = true;
     return true;

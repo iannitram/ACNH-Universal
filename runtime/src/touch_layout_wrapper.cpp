@@ -1,6 +1,9 @@
-// The drawn touch controls (touch_layout.h): thin forwarders to crates/runtime/src/input/ (the layout, the right
-// stick, where a touch on no control goes). Apart from input_wrapper.cpp, so tests/touch_layout_test.cpp links them
-// with the Rust archive alone.
+/**
+ * @file touch_layout_wrapper.cpp
+ * @brief Thin C++ FFI forwarding layer for customizable on-screen touch button layouts (`touch_layout.h`) -> `crates/runtime/src/input/`.
+ *
+ * Verified by `tests/touch_layout_test.cpp`.
+ */
 #include "touch_layout.h"
 
 #include <cstddef>

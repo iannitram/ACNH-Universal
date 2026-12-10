@@ -1,3 +1,9 @@
+/**
+ * @file save_storage.cpp
+ * @brief Implementation of UTF-8 ACNH `device_save` validation, UTF-16 island-name extraction, and atomic directory backups (`save_storage.h`).
+ *
+ * Operates without exceptions across Windows, macOS, Linux, iOS, and Android.
+ */
 #include "save_storage.h"
 
 #include <algorithm>

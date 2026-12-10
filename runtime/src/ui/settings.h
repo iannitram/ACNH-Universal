@@ -1,4 +1,9 @@
-// The settings screen's pages (settings.cpp), drawn by ui.cpp inside an ImGui frame.
+/**
+ * @file settings.h
+ * @brief Entry points between the Vulkan ImGui frame wrapper (`ui.cpp`) and the settings pages (`settings.cpp`).
+ *
+ * Exposes overlay drawing (`settings_draw`), startup shortcut hints (`settings_hint`), live HDR tuning (`hdr_panel_draw`), and post-save-import quit locking (`settings_must_quit`).
+ */
 #pragma once
 
 struct ImFont;

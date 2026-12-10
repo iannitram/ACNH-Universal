@@ -1,4 +1,9 @@
-// The shared Animal Crossing look (theme.h): style, fonts and icons.
+/**
+ * @file theme.cpp
+ * @brief Implementation of `nx::ui` palette helpers, custom vector icons/emblems, tactile button widgets, and CJK-aware font atlas assembly.
+ *
+ * Merges embedded Latin (`Fredoka-600`, `Nunito-700`), icon (`Lucide-launcher`), and CJK/Hangul (`ui_cjk_font.cpp`) glyph ranges tailored to the active UI language.
+ */
 #include "ui/theme.h"
 
 #include <algorithm>

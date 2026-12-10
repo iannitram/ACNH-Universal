@@ -1,9 +1,9 @@
-// The GPU's busy time per frame at the real load (NX_GPU_PROFILE=3; docs/nvn/android-perf/PHASE4.md G0). The per-pass
-// profile (NX_GPU_PROFILE=1, nvn_debug.cpp) waits for every submit, so the GPU idles between frames and its clock
-// drops: it measured a slower GPU than the game runs on. Here each queued part of a submit or present gets a timestamp
-// at its start and its end in its slot's own query pool, and the results are read when the slot is retired (its
-// fences passed: no wait). Logged every 60 presents: busy = the parts' summed lengths, span = first start to last
-// end of each slot, and the GPU clock from sysfs when readable.
+/**
+ * @file nvn_gpu_busy.cpp
+ * @brief Vulkan timestamp-query profiler measuring true per-frame and per-pass GPU execution time (`NX_GPU_PROFILE=3`).
+ *
+ * Splits command submissions or brackets passes with `vkCmdWriteTimestamp` to attribute GPU bottlenecks accurately on mobile tilers and desktop GPUs.
+ */
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
