@@ -5,32 +5,33 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::first_run::{route_text, system_relay_setup, FirstRun};
+use crate::first_run::{system_relay_setup, FirstRun};
 use crate::hub_host::HubController;
-use crate::input::{key_nav, poll_nav, DeviceEvent, Devices, Stick};
+use crate::input::Devices;
 use crate::play::{Player, Runner, Session};
-use crate::relay_setup::{RecheckWhenClosed, RelaySettings};
-use crate::ui::{from_slint, to_slint};
-use crate::vm::continue_page::Page;
+use crate::relay_setup::RelaySettings;
+use crate::ui::to_slint;
 use crate::vm::settings::SettingsVm;
-use crate::vm::{ContinuePageVm, Nav};
+use crate::vm::ContinuePageVm;
 use crate::MainWindow;
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::{backup, savecard};
-use slint::{ComponentHandle, SharedString, Timer, TimerMode, Weak};
+use slint::{ComponentHandle, Weak};
 
 mod about;
 mod first_run;
 mod fleet;
+mod frame_loop;
+mod input_wiring;
 pub mod layout;
 mod saves;
 mod settings;
 
 use first_run::render_first_run;
-use fleet::{close_pairing, show_hub};
-use settings::{show_links, show_relay_settings, Links};
+use fleet::show_hub;
+use settings::{show_links, Links};
 
 /// Platform-resolved configuration needed to start the Slint launcher shell.
 #[derive(Debug, Clone)]
@@ -41,6 +42,19 @@ pub struct ShellConfig {
     pub launcher: PathBuf,
     pub picture: PathBuf,
     pub fullscreen: bool,
+}
+
+/// Shared UI-thread controller handles wired across keyboard/pointer callbacks (`input_wiring`)
+/// and the 16 ms gamepad/worker frame pump (`frame_loop`).
+#[derive(Clone)]
+struct ShellHandles {
+    devices: Rc<RefCell<Devices>>,
+    first: Rc<RefCell<FirstRun>>,
+    relay: Rc<RefCell<RelaySettings>>,
+    links: Rc<RefCell<Links>>,
+    hub: Rc<RefCell<HubController>>,
+    session: Rc<RefCell<Session>>,
+    dirs: AppDirs,
 }
 
 /// The Continue page for this device: its island, its player and its folders.
@@ -108,61 +122,6 @@ fn render(window: &Weak<MainWindow>, session: &Session, dirs: &AppDirs) {
     }
 }
 
-/// Who takes a press: the open page's own handler, or the Continue page model (which also
-/// switches pages).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Route {
-    Continue,
-    Saves,
-    Fleet,
-    Settings,
-}
-
-/// Prev/Next go to the Continue page model, which moves between the pages, except while
-/// Settings' save sync sign-in pages are open: they take every key, so no page switch.
-fn route(page: Page, relay_flow_open: bool, nav: Nav) -> Route {
-    let switch = matches!(nav, Nav::Prev | Nav::Next);
-    match page {
-        Page::Settings if relay_flow_open || !switch => Route::Settings,
-        Page::Saves if !switch => Route::Saves,
-        Page::Fleet if !switch => Route::Fleet,
-        _ => Route::Continue,
-    }
-}
-
-/// What the Settings page's presses act on besides the session: its save sync rows, and its
-/// Steam and hub rows.
-struct SettingsParts<'a> {
-    relay: &'a mut RelaySettings,
-    links: &'a RefCell<Links>,
-}
-
-/// Hand a key or pad press to the open page: Saves, Fleet or Settings, else Continue.
-fn navigate(
-    window: &Weak<MainWindow>,
-    session: &mut Session,
-    settings: SettingsParts<'_>,
-    hub: &mut HubController,
-    first: &RefCell<FirstRun>,
-    dirs: &AppDirs,
-    nav: Nav,
-) {
-    let SettingsParts { relay, links } = settings;
-    match (
-        route(session.vm().page(), relay.flow_open(), nav),
-        window.upgrade(),
-    ) {
-        (Route::Saves, _) => saves::navigate(session, dirs, nav),
-        (Route::Fleet, Some(window)) => fleet::navigate(&window, session, hub, first, nav),
-        (Route::Settings, Some(window)) => {
-            settings::navigate(&window, session, relay, links, nav);
-        }
-        _ => {
-            session.nav(nav);
-        }
-    }
-}
-
 /// The Settings page's model: the profile saved in `launcher.ini` (the first run's choice or
 /// one picked in Settings), else `detected`, and the saved text size.
 fn settings_vm(
@@ -194,6 +153,19 @@ fn window_mode(config: &ShellConfig) -> crate::vm::layout::WindowMode {
     }
 }
 
+/// Load the cached island passport picture into `MainWindow` when present on disk.
+fn load_card_picture(window: &MainWindow, picture: &Path) {
+    if let Ok(image) = image::open(picture) {
+        let rgba = image.into_rgba8();
+        let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+        );
+        window.set_card_picture(slint::Image::from_rgba8(pixels));
+    }
+}
+
 /// Create the Slint `MainWindow`, attach all view models and input handlers, and run the event
 /// loop.
 pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
@@ -201,18 +173,10 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     window.window().set_fullscreen(config.fullscreen);
     layout::wire(&window, &config);
     about::set_about(&window);
+
     let devices = Rc::new(RefCell::new(Devices::default()));
     window.set_input_device(devices.borrow().current() as i32);
-    window.on_pointer_used({
-        let devices = Rc::clone(&devices);
-        let weak = window.as_weak();
-        move || {
-            devices.borrow_mut().apply(DeviceEvent::Touch);
-            if let Some(window) = weak.upgrade() {
-                window.set_input_device(devices.borrow().current() as i32);
-            }
-        }
-    });
+
     let settings = Rc::new(RefCell::new(settings_vm(
         &config,
         crate::vm::settings::detect_this_device(),
@@ -222,6 +186,7 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     window.set_speedfix(speedfix);
     settings::show_settings(&window, &settings.borrow(), window_mode(&config));
     settings::wire_switches(&window, &settings);
+
     let first = Rc::new(RefCell::new(FirstRun::new(config.vars.clone())));
     let links = Rc::new(RefCell::new(Links::new(
         config.vars.clone(),
@@ -230,6 +195,7 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     )));
     show_links(&window, &links.borrow().vm);
     settings::wire(&window, &settings, &links, &first, config.os);
+
     let relay = Rc::new(RefCell::new(RelaySettings::new(system_relay_setup())));
     settings::wire_relay(&window, &relay);
     let hub = Rc::new(RefCell::new(HubController::new(
@@ -238,221 +204,33 @@ pub fn run(config: ShellConfig) -> Result<(), Box<dyn std::error::Error>> {
     )));
     start_hub_if_asked(&mut hub.borrow_mut(), &config.dirs);
     show_hub(&window, &hub.borrow());
+
     window.set_first_run_open(first.borrow().needed());
     render_first_run(&window.as_weak(), &mut first.borrow_mut());
     first_run::wire(&window, &first, &relay);
-    if let Ok(image) = image::open(&config.picture) {
-        let rgba = image.into_rgba8();
-        let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-            rgba.as_raw(),
-            rgba.width(),
-            rgba.height(),
-        );
-        window.set_card_picture(slint::Image::from_rgba8(pixels));
-    }
+    load_card_picture(&window, &config.picture);
+
     let session = Rc::new(RefCell::new(session(&config)?));
     let dirs = config.dirs;
     render(&window.as_weak(), &session.borrow(), &dirs);
-
     saves::wire(&window, &session, &dirs);
     fleet::wire(&window, &session, &hub, &first, &dirs);
 
-    window.on_clicked({
-        let weak = window.as_weak();
-        let session = Rc::clone(&session);
-        let dirs = dirs.clone();
-        move |target| {
-            if weak
-                .upgrade()
-                .is_some_and(|window| window.get_first_run_open() || window.get_relay_flow_open())
-            {
-                return;
-            }
-            let mut session = session.borrow_mut();
-            session.click(from_slint(target));
-            render(&weak, &session, &dirs);
-        }
-    });
-
-    window.on_key({
-        let devices = Rc::clone(&devices);
-        let weak = window.as_weak();
-        let first = Rc::clone(&first);
-        let relay = Rc::clone(&relay);
-        let links = Rc::clone(&links);
-        let hub = Rc::clone(&hub);
-        let session = Rc::clone(&session);
-        let dirs = dirs.clone();
-        move |text: SharedString| {
-            devices.borrow_mut().apply(DeviceEvent::Keyboard);
-            if let Some(window) = weak.upgrade() {
-                window.set_input_device(devices.borrow().current() as i32);
-            }
-            // A text field takes its keys first: letters and digits, Space, Backspace, Enter
-            // and Esc, before the controller map sees them.
-            let first_open = weak.upgrade().is_some_and(|w| w.get_first_run_open());
-            {
-                let mut first = first.borrow_mut();
-                let mut relay = relay.borrow_mut();
-                if route_text(&mut first, first_open, &mut relay, &text) {
-                    if first_open {
-                        render_first_run(&weak, &mut first);
-                    } else if let Some(window) = weak.upgrade() {
-                        show_relay_settings(&window, &relay);
-                    }
-                    return true;
-                }
-            }
-            if first_open && first_run::key(&weak, &mut first.borrow_mut(), &text) {
-                return true;
-            }
-            let Some(nav) = key_nav(&text) else {
-                return false;
-            };
-            if nav == Nav::Quit {
-                quit_when_idle(&weak, &session.borrow());
-                return true;
-            }
-            if weak.upgrade().is_some_and(|w| w.get_first_run_open()) {
-                let mut first = first.borrow_mut();
-                first.nav(nav);
-                render_first_run(&weak, &mut first);
-                return true;
-            }
-            let mut session = session.borrow_mut();
-            let mut relay = relay.borrow_mut();
-            navigate(
-                &weak,
-                &mut session,
-                SettingsParts {
-                    relay: &mut relay,
-                    links: &links,
-                },
-                &mut hub.borrow_mut(),
-                &first,
-                &dirs,
-                nav,
-            );
-            if let Some(window) = weak.upgrade() {
-                show_relay_settings(&window, &relay);
-            }
-            render(&weak, &session, &dirs);
-            true
-        }
-    });
-
-    let close_session = Rc::clone(&session);
-    // Every frame: the gamepad's presses go in, and what the running job reported comes out.
-    let mut gilrs = gilrs::Gilrs::new().ok();
-    let mut stick = Stick::default();
-    let timer = Timer::default();
-    let weak = window.as_weak();
-    let mut was_first_open = window.get_first_run_open();
-    let mut was_settings_open = false;
-    let mut recheck = RecheckWhenClosed::default();
-    let mut fleet_tick = 0_u32;
-    timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
-        let mut navs = match gilrs.as_mut() {
-            Some(gilrs) => poll_nav(gilrs, &mut stick, &mut devices.borrow_mut()),
-            None => Vec::new(),
-        };
-        // Presses on a pad belong to this window only while it has the focus; the events are
-        // still drained above so they do not pile up.
-        if !weak.upgrade().is_some_and(|w| w.get_window_focused()) {
-            navs.clear();
-        }
-        if navs.contains(&Nav::Quit) {
-            navs.retain(|nav| *nav != Nav::Quit);
-            quit_when_idle(&weak, &session.borrow());
-        }
-        if let Some(window) = weak.upgrade() {
-            window.set_input_device(devices.borrow().current() as i32);
-        }
-        let first_open = weak.upgrade().is_some_and(|w| w.get_first_run_open());
-        if first_open {
-            let mut first = first.borrow_mut();
-            for nav in &navs {
-                first.nav(*nav);
-            }
-            if first.pump() || !navs.is_empty() {
-                render_first_run(&weak, &mut first);
-            }
-        }
-        // Pairing opened from a page (Fleet's Pair a device) ended: the page shows again. It is
-        // not the end of the first run, so nothing is refreshed for it.
-        let pairing_closed = close_pairing(&weak, &mut first.borrow_mut(), &hub.borrow());
-        if pairing_closed {
-            // Settings' Pair with a hub: the page shows the hub the pairing recorded.
-            links.borrow_mut().after_pairing();
-            if let Some(window) = weak.upgrade() {
-                show_links(&window, &links.borrow().vm);
-            }
-        }
-        let mut session = session.borrow_mut();
-        let now_open = weak.upgrade().is_some_and(|w| w.get_first_run_open());
-        if was_first_open && !now_open && !pairing_closed {
-            session.refresh_after_first_run();
-        }
-        was_first_open = now_open;
-        let mut relay = relay.borrow_mut();
-        if !first_open {
-            for nav in &navs {
-                navigate(
-                    &weak,
-                    &mut session,
-                    SettingsParts {
-                        relay: &mut relay,
-                        links: &links,
-                    },
-                    &mut hub.borrow_mut(),
-                    &first,
-                    &dirs,
-                    *nav,
-                );
-            }
-        }
-        let settings_open = session.vm().settings_open();
-        if settings_open && !was_settings_open {
-            relay.refresh();
-            links.borrow_mut().refresh();
-            if let Some(window) = weak.upgrade() {
-                show_links(&window, &links.borrow().vm);
-            }
-        }
-        let relay_changed = relay.pump();
-        // Settings set save sync up or turned it off: Continue checks it again once Settings
-        // has closed, so Back is never held up by the check.
-        if recheck.update(settings_open, relay.take_changed()) {
-            session.recheck_status();
-        }
-        if (settings_open != was_settings_open
-            || relay_changed
-            || (!navs.is_empty() && !first_open))
-            && (settings_open || relay.flow_open() || was_settings_open)
-        {
-            if let Some(window) = weak.upgrade() {
-                show_relay_settings(&window, &relay);
-            }
-        }
-        was_settings_open = settings_open;
-        fleet_tick = fleet_tick.wrapping_add(1);
-        let refresh_fleet = fleet_tick.is_multiple_of(60)
-            && weak
-                .upgrade()
-                .is_some_and(|window| window.get_view().fleet_open);
-        if refresh_fleet || (!navs.is_empty() && session.vm().fleet_open()) {
-            if let Some(window) = weak.upgrade() {
-                show_hub(&window, &hub.borrow());
-            }
-        }
-        if session.pump() || !navs.is_empty() || refresh_fleet {
-            render(&weak, &session, &dirs);
-        }
-    });
+    let handles = ShellHandles {
+        devices,
+        first,
+        relay,
+        links,
+        hub,
+        session: Rc::clone(&session),
+        dirs,
+    };
+    input_wiring::wire(&window, &handles);
+    let _timer = frame_loop::start(&window, handles);
 
     window
         .window()
-        .on_close_requested(move || close_response(close_session.try_borrow().ok().as_deref()));
+        .on_close_requested(move || close_response(session.try_borrow().ok().as_deref()));
 
     window.run()?;
     Ok(())
@@ -504,9 +282,7 @@ mod tests {
         std::fs::create_dir_all(&dirs.config).unwrap();
         std::fs::write(
             dirs.config.join("launcher.ini"),
-            "profile = amd-handheld
-text_size = larger
-",
+            "profile = amd-handheld\ntext_size = larger\n",
         )
         .unwrap();
         let vm = settings_vm(&config, desktop);
@@ -541,12 +317,7 @@ text_size = larger
         let mut hub = loopback(Os::Mac);
         assert!(!start_hub_if_asked(&mut hub, &dirs));
         std::fs::create_dir_all(&dirs.config).unwrap();
-        std::fs::write(
-            dirs.config.join("launcher.ini"),
-            "hub_autostart = 1
-",
-        )
-        .unwrap();
+        std::fs::write(dirs.config.join("launcher.ini"), "hub_autostart = 1\n").unwrap();
         assert!(start_hub_if_asked(&mut hub, &dirs));
         assert!(hub.is_on());
         hub.toggle();
@@ -561,47 +332,5 @@ text_size = larger
             close_response(None),
             slint::CloseRequestResponse::KeepWindowShown
         );
-    }
-}
-
-#[cfg(test)]
-mod route_tests {
-    use super::{route, Page, Route};
-    use crate::vm::Nav;
-
-    #[test]
-    fn prev_and_next_go_to_the_page_model_unless_sign_in_is_open() {
-        for nav in [Nav::Prev, Nav::Next] {
-            for page in [
-                Page::Continue,
-                Page::Saves,
-                Page::Fleet,
-                Page::Settings,
-                Page::About,
-            ] {
-                assert_eq!(route(page, false, nav), Route::Continue, "{page:?}");
-            }
-            // The save sync sign-in pages take every key, Prev/Next included.
-            assert_eq!(route(Page::Settings, true, nav), Route::Settings);
-        }
-    }
-
-    #[test]
-    fn other_presses_go_to_the_open_page() {
-        for nav in [
-            Nav::Up,
-            Nav::Down,
-            Nav::Left,
-            Nav::Right,
-            Nav::Accept,
-            Nav::Back,
-        ] {
-            assert_eq!(route(Page::Saves, false, nav), Route::Saves);
-            assert_eq!(route(Page::Fleet, false, nav), Route::Fleet);
-            assert_eq!(route(Page::Settings, false, nav), Route::Settings);
-            assert_eq!(route(Page::Settings, true, nav), Route::Settings);
-            assert_eq!(route(Page::About, false, nav), Route::Continue);
-            assert_eq!(route(Page::Continue, false, nav), Route::Continue);
-        }
     }
 }

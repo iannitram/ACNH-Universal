@@ -1,3 +1,6 @@
+//! Unit tests for [`super::ContinuePageVm`] controller focus, page switching, and button clicks.
+#![cfg(test)]
+
 use acnh_core::launch::{Played, RelayStatus};
 
 use crate::vm::continue_page::test_support::*;
