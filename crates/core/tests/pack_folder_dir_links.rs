@@ -1,3 +1,4 @@
+//! Integration tests verifying `pack_folder` dereferences directory/file symlinks into real files while rejecting symlink loops (`#591`).
 // Locked tests for pack_folder (issue 591: packaging follows directory links).
 // Temp folders only, made up here: no game data (M14). Links are made with the crate's own
 // `link_dir`: a junction on Windows, a symlink on Unix.

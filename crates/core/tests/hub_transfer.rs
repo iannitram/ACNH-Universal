@@ -2,6 +2,7 @@
 // Copyright (c) 2026 iannitram
 // Adapted from iannitram/totk-universal at 80148e16e60b5ca5d34ca87d3ef3360567490352,
 // crates/core/tests/hub_transfer.rs. See NOTICE for the MIT notice.
+//! Integration tests for ChaCha20-Poly1305 build-hub bundle transfers, chunk resumption, tamper detection, and path traversal defenses.
 #![cfg(feature = "hub")]
 
 use acnh_core::bundle::{self, Bundle, BundleFile};

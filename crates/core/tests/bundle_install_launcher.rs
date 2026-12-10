@@ -1,3 +1,4 @@
+//! Regression tests ensuring hub bundle installs preserve co-located `acnh-app` launcher binaries referenced by Steam shortcuts (`#68`).
 // A pull never deletes the launcher beside the player (found on #68, 2026-12-07): the Steam
 // shortcut made from `install/acnh-app` must still point at a launcher after
 // `bundle::install`, and an install cut off partway keeps it too.

@@ -1,4 +1,9 @@
-//! The tools stage: fetch and build the tools a prepare needs (pins, downloads).
+//! `Prepare` `Stage::Tools`: hermetic, SHA-256-pinned third-party toolchain provisioning.
+//!
+//! Embeds `tools/versions.env` and `tools/downloads.sha256` at compile time (`#328`) so every
+//! downloaded compiler, SDK header set, or helper archive (`CMake`, `Ninja`, `Zig`, `SDL3`,
+//! `Vulkan-Headers`, `Ryujinx/Ryubing` shader tools, `vcpkg`, Linux `libvpx`/`libogg`/`libvorbis`)
+//! is verified against its pinned SHA-256 digest before extraction into `private/third_party/`.
 
 use super::*;
 

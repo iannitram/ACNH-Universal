@@ -1,3 +1,4 @@
+//! Integration tests for self-contained player binary and shared-library assembly across ELF, PE, and Mach-O hubs (`acnh_core::assemble`).
 // Tests for assemble (issue 1.22b): the self-contained player of each hub, from a fake build
 // folder. The binaries are minimal ELF, PE and Mach-O files written here, so every layout is
 // checked on every runner; on macOS the Mac app is also made from binaries `cc` builds, with

@@ -1,3 +1,4 @@
+//! Integration tests for Valve CRC-32 shortcut AppID derivation, `steam://rungameid/` URIs, and Steam `userdata` discovery (`SPEC.md` M2).
 // Locked tests for steam: CRC-32, shortcut ids and Steam's user folders (SPEC.md M2).
 use acnh_core::platform::Vars;
 use acnh_core::steam::{crc32, rungameid, shortcut_app_id, userdata_roots, Shortcut};

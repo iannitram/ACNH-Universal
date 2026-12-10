@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for AArch64->C++ recompile stage fingerprint caching and invalidation.
 // Prepare runner tests: recompile caching. Split from prepare_runner.rs.
 // Prepare needs the recompiler: a core without `recomp` (the phone players', #778) stops it.
 #![cfg(feature = "recomp")]

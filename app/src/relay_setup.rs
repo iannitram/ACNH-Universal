@@ -192,7 +192,6 @@ mod system {
     use acnh_core::relay::loopback::{self, Loopback, LoopbackError};
     use save_relay::creds::CredentialStore;
     use save_relay::http::{Transport, UreqTransport};
-    use save_relay::local::LocalStore;
     use save_relay::platform::{AppDirs, PathVars};
     use save_relay::service::Service as Relay;
     use std::sync::{Arc, Mutex};
@@ -218,14 +217,7 @@ mod system {
         /// The real machine.
         pub fn system() -> Option<Self> {
             let vars = PathVars::current().ok()?;
-            let core_dirs = acnh_core::platform::AppDirs::for_os(
-                acnh_core::platform::Os::current(),
-                &acnh_core::platform::Vars {
-                    home: vars.home.clone(),
-                    data: vars.data.clone(),
-                    config: vars.config.clone(),
-                },
-            );
+            let core_dirs = acnh_core::relay::core_dirs_from_relay_vars(&vars);
             Some(Self::with(
                 AppDirs::from_vars(&vars),
                 Arc::new(move || {
@@ -266,24 +258,17 @@ mod system {
         }
 
         fn account_of(&self) -> Option<Account> {
-            let config = LocalStore::new(self.dirs.clone()).load_config().ok()??;
-            let service = Relay::from_server(&config.server).ok()?;
-            Some(match service {
-                Relay::Nextcloud => Account {
-                    service: Service::Nextcloud,
-                    name: config.user,
-                    address: Some(config.server),
-                },
-                Relay::Gdrive => Account {
-                    service: Service::GoogleDrive,
-                    name: config.user,
-                    address: None,
-                },
-                Relay::Dropbox => Account {
-                    service: Service::Dropbox,
-                    name: config.user,
-                    address: None,
-                },
+            let acct = acnh_core::relay::configured_account(&self.dirs).ok()??;
+            let service = match acct.service? {
+                Relay::Nextcloud => Service::Nextcloud,
+                Relay::Gdrive => Service::GoogleDrive,
+                Relay::Dropbox => Service::Dropbox,
+            };
+            let address = acct.server_address().map(str::to_owned);
+            Some(Account {
+                service,
+                name: acct.user,
+                address,
             })
         }
     }
@@ -298,36 +283,12 @@ mod system {
 
     /// A sentence for the page from a save-relay failure: no addresses of ours, no secrets.
     pub fn plain_error(error: &acnh_core::Error) -> String {
-        let text = error.to_string();
-        if text.contains("refused the user name or app password") {
-            "The server did not accept that user name and app password.".into()
-        } else if text.contains("unreachable") {
-            "Could not reach the server. Check the address and your connection.".into()
-        } else if text.contains("credential store") {
-            "The system password store could not be used.".into()
-        } else if text.contains(acnh_core::relay::CANCELLED) {
-            "The sign-in was cancelled.".into()
-        } else if let Some((_, rest)) = text.split_once("sign-in failed: ") {
-            format!("The sign-in did not finish: {rest}")
-        } else {
-            "Save sync could not be set up.".into()
-        }
+        acnh_core::relay::plain_setup_error(error)
     }
 
-    /// What the page says when the sign-in cannot listen for the browser: the ports by number
-    /// when every one is busy (#818), so the person knows what to close.
+    /// What the page says when the sign-in cannot listen for the browser (#818).
     fn bind_error(error: &LoopbackError) -> String {
-        match error {
-            LoopbackError::PortInUse(ports) if ports.len() == 1 => format!(
-                "Another program is using the sign-in port {}. Close it and try again.",
-                ports[0]
-            ),
-            LoopbackError::PortInUse(ports) => format!(
-                "Other programs are using the sign-in ports {}. Close them and try again.",
-                loopback::join_ports(ports)
-            ),
-            _ => "The sign-in could not listen for the browser. Try again.".into(),
-        }
+        loopback::format_bind_error(error)
     }
 
     const PAGE: &str = "<!doctype html><title>Signed in</title><p>You are signed in. You can close this tab and go back to ACNH Universal.</p>";

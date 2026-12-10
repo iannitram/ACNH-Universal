@@ -106,9 +106,9 @@ pub fn latest<'a>(a: &'a SaveCard, b: &'a SaveCard) -> &'a SaveCard {
     }
 }
 
-/// The two lines the conflict screen shows under each card, in this order: "<device>, <date>"
-/// (date `YYYY-MM-DD HH:MM UTC`; "unknown device" when `device` is empty) and
-/// "<h> h <mm> min played" (`play_seconds`; "play time unknown" when 0).
+/// The two lines the conflict screen shows under each card, in this order:
+/// `"{device}, {date}"` (date `YYYY-MM-DD HH:MM UTC`; `"unknown device"` when `device` is empty)
+/// and `"{h} h {mm} min played"` (`play_seconds`; `"play time unknown"` when `0`).
 pub fn side_by_side(card: &SaveCard) -> [String; 2] {
     let [mut line1, line2] = side_by_side_with(card, &|_| 0);
     line1.push_str(" UTC");

@@ -1,3 +1,6 @@
+//! Unit tests for deterministic device-name resolution, `.local` domain stripping, and fallback suffixes.
+#![cfg(test)]
+
 use super::*;
 
 #[test]

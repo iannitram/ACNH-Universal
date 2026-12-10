@@ -1,27 +1,40 @@
-//! Cubic-to-quadratic conversion matching fontTools' one-unit tolerance.
+//! Cubic-to-quadratic Bezier spline conversion matching `fontTools.cu2qu`'s 1-font-unit tolerance.
+//!
+//! TrueType `glyf` outlines support only 2nd-degree (quadratic) Bezier curves, where consecutive
+//! off-curve control points imply an on-curve midpoint halfway between them. [`cubic`] subdivides
+//! a 3rd-degree cubic Bezier `[p0, p1, p2, p3]` into `n` uniform segments (`1..=100`) and finds the
+//! smallest `n` whose quadratic spline approximation stays within `1.0` design unit everywhere via
+//! recursive de Casteljau midpoint error bounding ([`fits`]).
+
 use super::truetype::Point;
 use crate::{Error, Result};
 use std::ops::{Add, Mul, Sub};
+
+/// 2D vector in floating-point TrueType font design units.
 #[derive(Clone, Copy, Debug)]
 pub struct Vec2(pub f64, pub f64);
+
 impl Add for Vec2 {
     type Output = Self;
     fn add(self, r: Self) -> Self {
         Self(self.0 + r.0, self.1 + r.1)
     }
 }
+
 impl Sub for Vec2 {
     type Output = Self;
     fn sub(self, r: Self) -> Self {
         Self(self.0 - r.0, self.1 - r.1)
     }
 }
+
 impl Mul<f64> for Vec2 {
     type Output = Self;
     fn mul(self, r: f64) -> Self {
         Self(self.0 * r, self.1 * r)
     }
 }
+
 impl Vec2 {
     fn norm(self) -> f64 {
         self.0.hypot(self.1)
@@ -34,6 +47,9 @@ impl Vec2 {
         }
     }
 }
+
+/// Recursively tests whether the cubic error curve `[p0, p1, p2, p3]` (difference between the
+/// degree-elevated quadratic and the target cubic) stays within Euclidean distance `t`.
 fn fits(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t: f64) -> bool {
     if p1.norm() <= t && p2.norm() <= t {
         return true;
@@ -45,6 +61,8 @@ fn fits(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2, t: f64) -> bool {
     let d = (p3 + p2 - p1 - p0) * 0.125;
     fits(p0, (p0 + p1) * 0.5, mid - d, mid, t) && fits(mid, mid + d, (p2 + p3) * 0.5, p3, t)
 }
+
+/// Extracts sub-segment `i` (`0..n`) of uniform `[i/n, (i+1)/n]` subdivision of cubic `p`.
 fn split(p: [Vec2; 4], n: usize, i: usize) -> [Vec2; 4] {
     let [p0, p1, p2, p3] = p;
     let c = (p1 - p0) * 3.0;
@@ -63,12 +81,15 @@ fn split(p: [Vec2; 4], n: usize, i: usize) -> [Vec2; 4] {
         dd + cc + bb + aa,
     ]
 }
+
 fn control(p: [Vec2; 4], t: f64) -> Vec2 {
     let a = p[0] + (p[1] - p[0]) * 1.5;
     let b = p[3] + (p[2] - p[3]) * 1.5;
     a + (b - a) * t
 }
-/// Return consecutive off-curve points followed by the final on-curve point.
+
+/// Approximates cubic Bezier `p` within `1.0` design unit as consecutive off-curve TrueType
+/// quadratic control points (relying on TrueType's implicit midpoints) followed by final `p[3]`.
 pub(super) fn cubic(p: [Vec2; 4]) -> Result<Vec<Point>> {
     let zero = Vec2(0.0, 0.0);
     let ab = p[1] - p[0];
@@ -98,9 +119,9 @@ pub(super) fn cubic(p: [Vec2; 4]) -> Result<Vec<Point>> {
             if i < n {
                 next = control(split(p, n, i), i as f64 / (n - 1) as f64);
                 result.push(next.point(false));
-                q2 = (q1 + next) * 0.5
+                q2 = (q1 + next) * 0.5;
             } else {
-                q2 = c[3]
+                q2 = c[3];
             }
             let d0 = d1;
             d1 = q2 - c[3];

@@ -13,90 +13,6 @@
 
 use crate::error::{Error, Result};
 use std::path::PathBuf;
-#[cfg(all(test, feature = "hub", unix))]
-mod hub_file_tests {
-    use super::*;
-    use crate::hub::{
-        pair_device_in, pair_hub_in, read_peers, remove_peer, MemoryTransport, PairingSession,
-    };
-    use std::fs;
-
-    struct Folders(PathBuf);
-
-    impl Folders {
-        fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("acnh-hub-private-{}", std::process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-
-        fn dirs(&self, side: &str) -> AppDirs {
-            AppDirs::new(&Vars {
-                home: self.0.clone(),
-                data: self.0.join(side),
-                config: self.0.join(side),
-            })
-        }
-    }
-
-    impl Drop for Folders {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
-
-    // `a` is the hub (it records "client"), `b` the device (it records "hub").
-    fn run_pair(a: &AppDirs, b: &AppDirs) -> (Result<crate::hub::Peer>, Result<crate::hub::Peer>) {
-        let (mut left, mut right) = MemoryTransport::pair();
-        let pairing = std::sync::Mutex::new(PairingSession::new());
-        std::thread::scope(|scope| {
-            let first = scope.spawn(|| pair_hub_in(&mut left, &pairing, "client", a));
-            let second = scope.spawn(|| pair_device_in(&mut right, "hub", b, &mut |_| true));
-            scope.spawn(|| loop {
-                let waiting = pairing.lock().unwrap().waiting();
-                if let Some(waiting) = waiting {
-                    pairing.lock().unwrap().answer(waiting.id, true);
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            });
-            (first.join().unwrap(), second.join().unwrap())
-        })
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn peers_file_is_private_even_after_replacement_and_removal() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let folders = Folders::new();
-        let (a, b) = (folders.dirs("a"), folders.dirs("b"));
-        for _ in 0..2 {
-            let (left, right) = run_pair(&a, &b);
-            left.unwrap();
-            right.unwrap();
-            assert_eq!(read_peers(&a).unwrap().len(), 1);
-            for dirs in [&a, &b] {
-                let mode = fs::metadata(dirs.config.join("peers.json"))
-                    .unwrap()
-                    .permissions()
-                    .mode();
-                assert_eq!(mode & 0o777, 0o600);
-            }
-        }
-        remove_peer(&a, "client").unwrap();
-        assert_eq!(
-            fs::metadata(a.config.join("peers.json"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-    }
-}
-
 /// Create a new private file. Keep OS-specific permission rules in this module.
 pub(crate) fn open_private_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
@@ -502,5 +418,90 @@ mod atomic_tests {
         let path = dir.path().join("nope").join("a.txt");
         assert!(atomic_write(&path, b"x").is_err());
         assert!(names(dir.path()).is_empty());
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(feature = "hub", unix))]
+mod hub_file_tests {
+    use super::*;
+    use crate::hub::{
+        pair_device_in, pair_hub_in, read_peers, remove_peer, MemoryTransport, PairingSession,
+    };
+    use std::fs;
+
+    struct Folders(PathBuf);
+
+    impl Folders {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("acnh-hub-private-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn dirs(&self, side: &str) -> AppDirs {
+            AppDirs::new(&Vars {
+                home: self.0.clone(),
+                data: self.0.join(side),
+                config: self.0.join(side),
+            })
+        }
+    }
+
+    impl Drop for Folders {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    // `a` is the hub (it records "client"), `b` the device (it records "hub").
+    fn run_pair(a: &AppDirs, b: &AppDirs) -> (Result<crate::hub::Peer>, Result<crate::hub::Peer>) {
+        let (mut left, mut right) = MemoryTransport::pair();
+        let pairing = std::sync::Mutex::new(PairingSession::new());
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| pair_hub_in(&mut left, &pairing, "client", a));
+            let second = scope.spawn(|| pair_device_in(&mut right, "hub", b, &mut |_| true));
+            scope.spawn(|| loop {
+                let waiting = pairing.lock().unwrap().waiting();
+                if let Some(waiting) = waiting {
+                    pairing.lock().unwrap().answer(waiting.id, true);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn peers_file_is_private_even_after_replacement_and_removal() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folders = Folders::new();
+        let (a, b) = (folders.dirs("a"), folders.dirs("b"));
+        for _ in 0..2 {
+            let (left, right) = run_pair(&a, &b);
+            left.unwrap();
+            right.unwrap();
+            assert_eq!(read_peers(&a).unwrap().len(), 1);
+            for dirs in [&a, &b] {
+                let mode = fs::metadata(dirs.config.join("peers.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+        remove_peer(&a, "client").unwrap();
+        assert_eq!(
+            fs::metadata(a.config.join("peers.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 }

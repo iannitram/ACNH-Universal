@@ -25,7 +25,6 @@ use acnh_core::{saves, Error, Result};
 use save_relay::creds::{CredentialStore, Secret};
 use save_relay::local::LocalStore;
 use save_relay::platform::AppDirs;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Mutex, TryLockError};

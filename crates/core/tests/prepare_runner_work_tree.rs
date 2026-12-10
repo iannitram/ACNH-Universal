@@ -1,3 +1,4 @@
+//! `Prepare` runner guard tests ensuring preparation refuses output directories inside a Git work tree (`SPEC.md` M14, `#774`).
 // Prepare runner tests: the desktop targets refuse a prepared folder inside a git work tree
 // before any stage runs (SPEC M14, #774), as the Apple and Android targets do.
 mod common;

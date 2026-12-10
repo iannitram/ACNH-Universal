@@ -1,3 +1,4 @@
+//! Integration tests for deterministic `romfs.pak` (`NXRP` ranged and full) and `spirv.pak` (`SPK1`) binary archive writers.
 // Tests for the packed data files (issue 1.27): made-up files, expected bytes written here.
 use acnh_core::pack::{romfs, romfs_range, romfs_size, spirv};
 use std::path::{Path, PathBuf};

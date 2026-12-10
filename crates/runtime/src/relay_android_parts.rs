@@ -4,140 +4,52 @@ use super::*;
 
 // ---- the Android app's parts that need no JNI (relay_android.rs uses them) -------------------
 
-/// save-relay's `CredentialStore` as one JSON file (`{account: secret}`) in the Android app's
-/// private files folder: Android's per-app sandbox keeps other apps out, and the file is
-/// `0600` besides. It is the only place the Dropbox refresh token is written. Every change is a
-/// whole new file renamed over the old, so a crash leaves the old one or the new one. A file
-/// that does not read as that JSON is an error, never quietly emptied. `Debug` shows the path
-/// only.
-pub struct FileStore {
-    path: PathBuf,
-}
-
-/// One change at a time within the process (the sign-in on the home screen, a push on the
-/// game's background worker).
-pub(super) static FILE_STORE_LOCK: Mutex<()> = Mutex::new(());
-
-impl std::fmt::Debug for FileStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileStore")
-            .field("path", &self.path)
-            .finish()
-    }
-}
-
-pub(super) fn store_error(what: &str) -> save_relay::Error {
-    save_relay::Error::Credentials(format!("the app's credential file {what}"))
-}
+/// Android app-sandbox credential store (`kind() == "android-app-file"`), delegating all JSON
+/// serialization, locking, and crash-safe `0600` atomic writes to
+/// [`acnh_core::relay::file_store::FileStore::android_app`].
+#[derive(Debug)]
+pub struct FileStore(acnh_core::relay::file_store::FileStore);
 
 impl FileStore {
     pub fn new(path: impl Into<PathBuf>) -> FileStore {
-        FileStore { path: path.into() }
+        FileStore(acnh_core::relay::file_store::FileStore::android_app(path))
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.0.path()
     }
 
     /// The secret of the first account (by name) starting with `prefix`.
     pub fn first_with_prefix(&self, prefix: &str) -> save_relay::Result<Option<Secret>> {
-        let _one = FILE_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(self
-            .load()?
-            .into_iter()
-            .find(|(account, _)| account.starts_with(prefix))
-            .map(|(_, secret)| Secret::new(secret)))
+        self.0.first_with_prefix(prefix)
     }
 
-    /// Keeps only `accounts` (the download's token on a turn-off whose forget left something). A
-    /// file that does not read is an error here, for the caller to remove.
+    /// Keeps only `accounts` (the download's token on a turn-off whose forget left something).
     pub fn retain(&self, accounts: &[&str]) -> save_relay::Result<()> {
-        let _one = FILE_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = self.load()?;
-        let before = all.len();
-        all.retain(|account, _| accounts.contains(&account.as_str()));
-        if all.len() == before {
-            return Ok(());
-        }
-        self.save(&all)
+        self.0.retain(accounts)
     }
 
-    /// Removes the whole file (every secret in it): "Turn off save sync" when the file cannot be
-    /// read, so a damaged file does not keep save sync on. A missing file is fine.
+    /// Removes the whole file (every secret in it); a missing file is fine.
     pub fn remove(&self) -> save_relay::Result<()> {
-        let _one = FILE_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(store_error("cannot be removed")),
-        }
-    }
-
-    fn load(&self) -> save_relay::Result<BTreeMap<String, String>> {
-        match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| store_error("does not read")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(_) => Err(store_error("cannot be read")),
-        }
-    }
-
-    fn save(&self, all: &BTreeMap<String, String>) -> save_relay::Result<()> {
-        use std::io::Write;
-        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent).map_err(|_| store_error("folder cannot be made"))?;
-        let partial = self.path.with_extension("json.partial");
-        let _ = std::fs::remove_file(&partial);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let written = (|| {
-            let mut file = options.open(&partial)?;
-            let text = serde_json::to_vec(all).map_err(std::io::Error::other)?;
-            file.write_all(&text)?;
-            file.sync_all()?;
-            std::fs::rename(&partial, &self.path)
-        })();
-        if written.is_err() {
-            let _ = std::fs::remove_file(&partial);
-            return Err(store_error("cannot be written"));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        self.0.remove()
     }
 }
 
 impl CredentialStore for FileStore {
     fn get(&self, account: &str) -> save_relay::Result<Option<Secret>> {
-        let _one = FILE_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(self.load()?.remove(account).map(Secret::new))
+        self.0.get(account)
     }
 
     fn set(&self, account: &str, secret: &Secret) -> save_relay::Result<()> {
-        let _one = FILE_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = self.load()?;
-        all.insert(account.to_string(), secret.expose().to_string());
-        self.save(&all)
+        self.0.set(account, secret)
     }
 
     fn delete(&self, account: &str) -> save_relay::Result<()> {
-        let _one = FILE_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = self.load()?;
-        if all.remove(account).is_none() {
-            return Ok(());
-        }
-        self.save(&all)
+        self.0.delete(account)
     }
 
     fn kind(&self) -> &'static str {
-        "android-app-file"
+        self.0.kind()
     }
 }
 

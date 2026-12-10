@@ -1,3 +1,4 @@
+//! Integration tests for Maxwell->SPIR-V shader translation batching, `spirv-val` verification hooks, and `results.tsv` reporting.
 use acnh_core::error::{Error, Result};
 use acnh_core::shaders::{self, Runner};
 use std::path::{Path, PathBuf};

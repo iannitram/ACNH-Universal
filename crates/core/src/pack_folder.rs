@@ -606,8 +606,9 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Every test here makes symlinks, which need privileges on Windows, so the module is Unix-only.
-#[cfg(all(test, unix))]
+// Every test here makes symlinks, which need privileges on Windows, so the module is Unix-only.
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
 

@@ -1,9 +1,17 @@
-//! Fingerprint of this crate's own source: the build version in the `romfs.pak`, `spirv.pak`
-//! and shaders keys, which the workspace version (set by hand, once per release) cannot be.
+//! Compile-time source fingerprint and `NX_GAME_ABI` hash emitter for `acnh-core`.
+//!
+//! Computes two build-time environment constants consumed via `env!(...)`:
+//! - `ACNH_CORE_FINGERPRINT`: SHA-256 over every file under `crates/core/src/` (with `\r` stripped
+//!   for Windows/Unix CRLF parity), used to invalidate cached `romfs.pak`, `spirv.pak`, and shader
+//!   outputs whenever engine source code changes between tagged releases.
+//! - `ACNH_NX_GAME_ABI`: First 12 lowercase hex digits of SHA-1 over `runtime/include/nx/{cpu,module,runtime}.h`,
+//!   matching `CMakeLists.txt` and `prepare::deliver::nx_game_abi` so mobile/desktop players reject
+//!   incompatible pre-prepared game archives (#339).
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// Recursively collects all file paths under `dir` into `out`.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -19,7 +27,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn main() {
-    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
     let mut files = Vec::new();

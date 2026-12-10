@@ -10,7 +10,6 @@ use acnh_core::saves;
 use acnh_core::{Error, Result};
 use save_relay::creds::CredentialStore;
 use save_relay::http::Transport;
-use save_relay::local::LocalStore;
 use save_relay::oauth;
 use save_relay::platform::{AppDirs, PathVars};
 use save_relay::service::Service;
@@ -57,14 +56,8 @@ impl<'a> SyncEnv<'a> {
 /// The system credential store, as `real` needs it: the same chooser the launcher uses, so the
 /// login file on macOS agrees between the two.
 pub fn real_credentials() -> Box<dyn CredentialStore + Send + Sync> {
-    let vars = acnh_core::platform::Vars::from_lookup(acnh_core::platform::Os::current(), |name| {
-        std::env::var(name).ok()
-    });
-    match vars {
-        Ok(vars) => {
-            let dirs = acnh_core::platform::AppDirs::new(&vars);
-            acnh_core::relay::system_credentials(&dirs)
-        }
+    match acnh_core::relay::system_dirs_and_credentials() {
+        Ok((_, _, creds)) => creds,
         Err(_) => Box::new(save_relay::creds::KeyringStore::new()),
     }
 }
@@ -175,20 +168,16 @@ fn sign_in(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
 
 fn status(cx: &mut Context<'_>) -> Result<i32> {
     let dirs = cx.sync.dirs()?;
-    let config = LocalStore::new(dirs.clone())
-        .load_config()
-        .map_err(|error| Error::Saves(error.to_string()))?;
-    let Some(config) = config else {
+    let Some(account) = relay::configured_account(&dirs)? else {
         writeln!(cx.out, "save sync is off")?;
         return Ok(0);
     };
-    let service = Service::from_server(&config.server)
-        .map(|service| service.label().to_owned())
-        .unwrap_or_else(|_| config.server.clone());
     writeln!(
         cx.out,
-        "save sync is on: {service}, {} (this device: {})",
-        config.user, config.device
+        "save sync is on: {}, {} (this device: {})",
+        account.service_label(),
+        account.user,
+        account.device
     )?;
     let missing = Error::Saves(relay::SIGN_IN_MISSING.into());
     let opened = match relay::open(&dirs, cx.sync.creds, cx.sync.transport.clone()) {

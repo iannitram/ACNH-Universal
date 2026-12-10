@@ -1,3 +1,4 @@
+//! Integration tests for `vdf::read` binary KeyValues decoding and malformed/truncated input diagnostics (`shortcuts.vdf`).
 // Locked tests for vdf::read: Steam's binary KeyValues (shortcuts.vdf).
 use acnh_core::vdf::{read, Value};
 use acnh_core::Error;

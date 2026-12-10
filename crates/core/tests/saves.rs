@@ -1,3 +1,4 @@
+//! Integration tests for ACNH save-directory layout checks and `save-relay` manifest generation (`SPEC.md` M6).
 // Locked tests for saves (issue 1.08: where the island lives, what syncs, the save-relay
 // manifest; SPEC.md M6).
 use acnh_core::saves::{backups_dir, check_island, is_synced, relay_manifest, save_dir, REQUIRED};

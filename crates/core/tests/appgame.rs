@@ -1,3 +1,4 @@
+//! Integration tests for atomic prepared-game folder installation and partial-staging cleanup (`acnh_core::appgame`).
 use acnh_core::appgame::{install, install_with, GAME_DIR, PARTIAL_DIR};
 use acnh_core::error::Error;
 use std::fs;

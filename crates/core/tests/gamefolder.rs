@@ -1,3 +1,4 @@
+//! Integration tests for `gamefolder::check` layout validation using synthetic NSO headers and empty decoy RomFS trees (`SPEC.md` M1).
 // Locked tests for gamefolder::check (issue 1.04: the game folder layout, SPEC.md M1). The
 // folders are made up here: empty files and a made-up NSO header; no game data.
 use acnh_core::gamefolder::{check, EXEFS_FILES};

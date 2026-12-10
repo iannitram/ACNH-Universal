@@ -245,7 +245,9 @@ pub fn manifest(dir: &Path, target: Os, version: &str, commit: &str) -> Result<B
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             let path = entry.path();
-            let relative = path.strip_prefix(root).expect("walked path is under root");
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| Error::Hub("walked bundle path escaped root".into()))?;
             let rel_path = relative
                 .components()
                 .map(|part| part.as_os_str().to_string_lossy())

@@ -1,3 +1,4 @@
+//! Integration tests for pre-update island save backups, timestamped retention (`10` newest kept), and restore verification (`SPEC.md` M7).
 // Locked tests for backup (issue 1.10: island backups before an update, SPEC.md M7).
 use acnh_core::backup::{
     backup_before_replacing, backup_saves, backup_saves_pruned, is_stamp, list, prune, stamp, KEEP,

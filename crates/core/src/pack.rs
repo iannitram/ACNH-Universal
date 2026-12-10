@@ -1,14 +1,23 @@
-//! The two packed data files a prepare writes for the runtime (issue 1.27): `romfs.pak`
-//! (`runtime/src/hle_fs.cpp`) and `spirv.pak` (`runtime/src/nvn/nvn_shaders.cpp`). Replaces
-//! upstream's `tools/pack_romfs.py` and `tools/pack_spirv.py`, byte for byte.
+//! Deterministic `romfs.pak` (`NXRP`) and `spirv.pak` (`SPK1`) archive writers for the runtime.
 //!
-//! `romfs.pak`: "NXRP", u32 version 1, u32 count, then per file u16 path length, the UTF-8
-//! path ('/' separated, relative to the RomFS), u64 offset, u64 size; then the files' bytes,
-//! each at a 16-byte aligned offset. Files are sorted by path.
+//! Produces byte-identical archives to legacy `tools/pack_romfs.py` and `tools/pack_spirv.py`
+//! consumed at runtime by `runtime/src/hle_fs.cpp` and `runtime/src/nvn/nvn_shaders.cpp`. Both
+//! writers stage output through temporary files and `fsync` before atomic replacement so an
+//! interrupted `Prepare` run never leaves a truncated `.pak`.
 //!
-//! `spirv.pak`: "SPK1" and the count (u32 each), then per file 16 bytes of its hash (the name
-//! without `.spv`), its offset and size (u64 each), then the files. A `results.tsv` file in
-//! the folder goes in too, last, under the name "results.tsv". Little-endian.
+//! # Binary Layouts (Little-Endian)
+//!
+//! - **`romfs.pak` (`NXRP` v1)**:
+//!   - Header: `b"NXRP"` | `version: u32 = 1` | `file_count: u32`
+//!   - Index (`file_count` entries, sorted lexicographically by `/`-separated relative path):
+//!     `path_len: u16` | `path_utf8: [u8; path_len]` | `offset: u64` | `size: u64`
+//!   - Payload: file bodies placed at 16-byte-aligned (`ALIGN = 16`) offsets; [`romfs_range`] can
+//!     emit an arbitrary `[from..to)` byte window for chunked device pushes.
+//! - **`spirv.pak` (`SPK1`)**:
+//!   - Header: `0x314B_5053` (`"SPK1"`) | `entry_count: u32`
+//!   - Index (`entry_count` x 32-byte records): `name_padded: [u8; 16]` (16-char SHA-1 hex stem or
+//!     trailing `"results.tsv"`) | `offset: u64` | `size: u64`
+//!   - Payload: concatenated SPIR-V module binaries (plus optional `results.tsv` manifest).
 
 use crate::error::{Error, Result};
 use std::fs::{self, File};

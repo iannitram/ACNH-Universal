@@ -1,3 +1,4 @@
+//! Integration tests for `prepare::redact` ensuring hex keys and user home paths are scrubbed before hitting logs (`SPEC.md` M1).
 // Locked tests for prepare::redact (issue 1.16: no key value or home folder reaches a log,
 // SPEC.md M1). Hex values are fake.
 use acnh_core::prepare::redact;

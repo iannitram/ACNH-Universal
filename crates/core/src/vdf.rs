@@ -1,5 +1,7 @@
-//! Steam's binary KeyValues, the format of `userdata/<id>/config/shortcuts.vdf` (SPEC.md M2).
-//! Copied from iannitram/totk-universal's `vdf` (MIT) by its issue.
+//! Bounded-depth reader and writer for Valve's binary KeyValues (`shortcuts.vdf`, `SPEC.md` M2).
+//!
+//! Adapted from `iannitram/totk-universal` (`MIT`). Enforces [`MAX_DEPTH`] (`64`) during recursive
+//! map decoding so malformed or adversarial `shortcuts.vdf` files cannot overflow the call stack.
 //!
 //! A document is a list of items followed by the byte 0x08. An item is a type byte, a
 //! NUL-terminated UTF-8 key, then its value:

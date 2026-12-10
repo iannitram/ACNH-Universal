@@ -1,3 +1,4 @@
+//! Integration tests for `platform::link_dir` and `unlink_dir` across Unix symlinks and Windows `mklink /J` directory junctions (`#551`).
 // Locked tests for platform::link_dir (issue 551: Windows Prepare, junction paths with `/`).
 // Temp folders only, made up here: no game data (M14).
 use acnh_core::platform::{is_dir_link, link_dir};

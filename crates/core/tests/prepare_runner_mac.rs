@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for macOS `.app` bundle assembly and Application Support delivery.
 // Prepare runner tests: the Mac delivery. Split from prepare_runner.rs.
 // Prepare needs the recompiler: a core without `recomp` (the phone players', #778) stops it.
 #![cfg(feature = "recomp")]

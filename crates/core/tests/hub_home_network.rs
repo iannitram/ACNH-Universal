@@ -1,3 +1,4 @@
+//! Boundary tests for `hub::is_home_network` across loopback, RFC 1918, RFC 4193 ULA, link-local, Tailscale CGNAT, and public IPs.
 #![cfg(feature = "hub")]
 // Locked tests for hub::is_home_network (M11): the private-range check, range edges included.
 use acnh_core::hub::is_home_network;

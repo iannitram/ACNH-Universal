@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for Android APK + prepared `acnh-universal-game/android` delivery staging.
 // Prepare runner tests: the Android delivery. Split from prepare_runner.rs.
 // Prepare needs the recompiler: a core without `recomp` (the phone players', #778) stops it.
 #![cfg(feature = "recomp")]

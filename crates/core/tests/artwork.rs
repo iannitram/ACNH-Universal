@@ -1,3 +1,4 @@
+//! Integration tests for Steam grid artwork filenames, pixel dimensions, and `userdata/<id>/config/grid` paths (`SPEC.md` M2).
 // Locked tests for the Steam library images: file names, sizes, folders (M2).
 use acnh_core::artwork::{file_name, grid_dir, paths, size, Art, ALL};
 use std::path::Path;

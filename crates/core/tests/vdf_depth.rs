@@ -1,3 +1,4 @@
+//! Security tests verifying `vdf::read` enforces `MAX_DEPTH` (`64`) against deeply nested untrusted binary KeyValues inputs.
 // Nesting bound for vdf::read: untrusted bytes must not recurse without limit.
 use acnh_core::vdf::read;
 use acnh_core::Error;

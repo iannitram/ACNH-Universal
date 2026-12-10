@@ -2,6 +2,7 @@
 // Copyright (c) 2026 iannitram
 // Adapted from iannitram/totk-universal at 80148e16e60b5ca5d34ca87d3ef3360567490352,
 // crates/core/tests/hub_discover.rs. See NOTICE for the MIT notice.
+//! Integration tests for mDNS build-hub announcement and discovery record parsing (`_acnh-universal._tcp.local.`).
 #![cfg(feature = "hub")]
 
 use acnh_core::hub::{announce, discover, MemoryTransport, TcpTransport, Transport};

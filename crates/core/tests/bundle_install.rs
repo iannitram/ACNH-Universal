@@ -1,3 +1,4 @@
+//! Integration tests for `bundle::install`: SHA-256 pre-verification, preserving device-owned `root/` saves/logs, and atomic directory swaps.
 // Locked tests for bundle::install (issue 1.19; M7, M11): verify first, keep the device's
 // entries (the island in root/ among them), swap the folders.
 use acnh_core::bundle::{install, Bundle, BundleFile};

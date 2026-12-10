@@ -1,3 +1,4 @@
+//! Architectural guard test verifying that remaining C++ sources under `runtime/src/` match the documented `SPEC.md` M13 boundary (`#775`).
 // SPEC.md M13 and issue #775: the C++ in `runtime/src` that stays for 1.0 is the owner's ruling
 // of 2026-12-04 on #352, listed file by file in `docs/code-map.md` ("C++ that stays (SPEC M13)").
 // These tests keep that list and the tree in step: a new top-level C++ file in `runtime/src`

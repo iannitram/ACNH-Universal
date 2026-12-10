@@ -1,18 +1,36 @@
-//! The host-font button icons, following tools/fonts/make_button_font.py.
+//! Host-font Nintendo Private Use Area (`U+E090..U+E146`) button icon synthesizer (`shared_5.ttf`),
+//! ported from `tools/fonts/make_button_font.py`.
+//!
+//!Horizon's shared system font slot 5 (`FontNintendoExtended`) provides controller button, D-pad,
+//! stick, and directional arrow icons in Unicode's Private Use Area. Rather than redistributing
+//! Nintendo's proprietary system font, [`build`] takes any host sans-serif TrueType font, measures
+//! its `'H'` cap height and `units_per_em`, draws vector button frames with reversed-winding
+//! counter-contours (holes) for text cutouts, converts cubic Beziers to TrueType quadratics via
+//! `super::geometry::cubic`, and appends all 39 extended glyphs into the font's `glyf`/`cmap`.
+
 use super::geometry::{cubic, Vec2};
 use super::truetype::{Font, Outline, Point};
 use crate::{Error, Result};
+
+/// Kappa (`4 * (sqrt(2) - 1) / 3`): cubic Bezier control-point distance that approximates a
+/// quarter-circle of radius `1` with `< 0.027%` radial error.
 const K: f64 = 0.5522847498;
+
 fn v(x: f64, y: f64) -> Vec2 {
     Vec2(x, y)
 }
+
 fn fail() -> Error {
     Error::Io("the host font is missing a required letter".to_owned())
 }
+
+/// Accumulates TrueType contours, reversing point winding after vertex 0 whenever `hole == true`
+/// so non-zero / even-odd TrueType rasterizers subtract inner cutouts cleanly.
 #[derive(Default)]
 struct Pen {
     outline: Outline,
 }
+
 impl Pen {
     fn poly(&mut self, pts: &[(f64, f64)], hole: bool) {
         let mut c: Vec<_> = pts
@@ -23,27 +41,29 @@ impl Pen {
                 on_curve: true,
             })
             .collect();
-        if hole {
-            c[1..].reverse()
+        if hole && c.len() > 1 {
+            c[1..].reverse();
         }
-        self.outline.contours.push(c)
+        self.outline.contours.push(c);
     }
+
     fn shape(&mut self, start: Vec2, segments: &[[Vec2; 3]], hole: bool) -> Result<()> {
         let mut c = vec![start.point(true)];
         let mut p = start;
         for s in segments {
             c.extend(cubic([p, s[0], s[1], s[2]])?);
-            p = s[2]
+            p = s[2];
         }
         if c.last() == c.first() {
             c.pop();
         }
-        if hole {
+        if hole && c.len() > 1 {
             c[1..].reverse();
         }
         self.outline.contours.push(c);
         Ok(())
     }
+
     fn circle(&mut self, cx: f64, cy: f64, r: f64, hole: bool) -> Result<()> {
         let k = K * r;
         self.shape(
@@ -57,6 +77,7 @@ impl Pen {
             hole,
         )
     }
+
     fn rrect(&mut self, x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Result<()> {
         let r = r.min((x1 - x0) / 2.).min((y1 - y0) / 2.);
         let k = K * r;
@@ -103,6 +124,8 @@ impl Pen {
         Ok(())
     }
 }
+
+/// Scales and centers letter outlines from `font` inside synthesized button badges.
 struct Builder<'a> {
     font: &'a Font,
     upm: f64,
@@ -111,14 +134,16 @@ struct Builder<'a> {
     cy: f64,
     side: f64,
 }
+
 impl<'a> Builder<'a> {
     fn text_width(&self, s: &str, h: f64) -> Result<f64> {
         let mut sum = 0.;
         for c in s.chars() {
-            sum += self.font.advance(self.font.glyph_id(c).ok_or_else(fail)?)? as f64
+            sum += self.font.advance(self.font.glyph_id(c).ok_or_else(fail)?)? as f64;
         }
         Ok(h / self.cap * (sum - 0.02 * self.upm * (s.len() - 1) as f64))
     }
+
     fn text(&self, pen: &mut Pen, s: &str, cx: f64, cy: f64, h: f64) -> Result<()> {
         let scale = h / self.cap;
         let mut x = -self.text_width(s, h)? / (2. * scale);
@@ -133,14 +158,15 @@ impl<'a> Builder<'a> {
                     p.y = cy - self.cap * scale / 2. + p.y * scale;
                 }
                 if c.len() > 1 {
-                    c[1..].reverse()
+                    c[1..].reverse();
                 }
-                pen.outline.contours.push(c)
+                pen.outline.contours.push(c);
             }
             x += self.font.advance(g)? as f64 - 0.02 * self.upm;
         }
         Ok(())
     }
+
     fn build(&self, kind: &str, arg: &str) -> Result<(Outline, u16)> {
         let mut p = Pen::default();
         let s = self.size;
@@ -212,7 +238,7 @@ impl<'a> Builder<'a> {
                         "left" => 180.,
                         _ => 270.,
                     };
-                    p.poly(&rot(&arm, deg, cx, cy), false)
+                    p.poly(&rot(&arm, deg, cx, cy), false);
                 }
                 s + 2. * side
             }
@@ -223,7 +249,7 @@ impl<'a> Builder<'a> {
                 p.circle(cx, cy, r - 0.08 * s, true)?;
                 p.circle(cx, cy, 0.33 * s, false)?;
                 if !arg.is_empty() {
-                    self.text(&mut p, arg, cx, cy, 0.36 * s)?
+                    self.text(&mut p, arg, cx, cy, 0.36 * s)?;
                 }
                 s + 2. * side
             }
@@ -257,6 +283,7 @@ impl<'a> Builder<'a> {
         Ok((p.outline, adv.round_ties_even() as u16))
     }
 }
+
 fn cross(cx: f64, cy: f64, a: f64, t: f64) -> Vec<(f64, f64)> {
     vec![
         (cx - t, cy + a),
@@ -273,13 +300,16 @@ fn cross(cx: f64, cy: f64, a: f64, t: f64) -> Vec<(f64, f64)> {
         (cx - t, cy + t),
     ]
 }
+
 fn rot(pts: &[(f64, f64)], deg: f64, cx: f64, cy: f64) -> Vec<(f64, f64)> {
     let (s, c) = deg.to_radians().sin_cos();
     pts.iter()
         .map(|&(x, y)| (cx + x * c - y * s, cy + x * s + y * c))
         .collect()
 }
-/// Add the extension glyphs to a local TrueType font.
+
+/// Appends the 39 Horizon Private Use Area button/arrow glyphs to a host TrueType font (`base`)
+/// and serializes the resulting `.ttf` bytes (`shared_5.ttf`).
 pub fn build(base: &[u8]) -> Result<Vec<u8>> {
     let mut font = Font::parse(base)?;
     let upm = font.units_per_em()? as f64;
@@ -304,8 +334,9 @@ pub fn build(base: &[u8]) -> Result<Vec<u8>> {
             side,
         };
         for (cp, kind, arg) in icons() {
+            let ch = char::from_u32(cp).ok_or_else(fail)?;
             let (outline, advance) = b.build(kind, arg)?;
-            generated.push((char::from_u32(cp).unwrap(), outline, advance));
+            generated.push((ch, outline, advance));
         }
     }
     for (cp, o, a) in generated {
@@ -313,6 +344,9 @@ pub fn build(base: &[u8]) -> Result<Vec<u8>> {
     }
     font.finish()
 }
+
+/// Returns the `(codepoint, shape_kind, shape_argument)` table for Horizon's `FontNintendoExtended`
+/// Private Use Area icons (`U+E090..U+E146`).
 fn icons() -> Vec<(u32, &'static str, &'static str)> {
     let mut x = Vec::new();
     for base in [0xe0e0, 0xe0a0] {

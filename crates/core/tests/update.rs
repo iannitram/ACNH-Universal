@@ -1,3 +1,4 @@
+//! Integration tests for safe launcher/player updates: pre-update save backup, rebuild/swap execution, and post-update save verification (`SPEC.md` M7).
 // Tests for update (issue 1.25: back the island up, rebuild, check it is still there;
 // SPEC.md M7).
 use acnh_core::backup::{list, KEEP};

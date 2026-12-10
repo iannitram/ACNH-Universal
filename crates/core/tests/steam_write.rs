@@ -1,3 +1,4 @@
+//! Integration tests for atomic `shortcuts.vdf` updates and Steam library grid artwork installation in temporary `userdata` trees.
 // Tests for steam::write_shortcut with temporary userdata folders.
 use acnh_core::artwork::{self, Art};
 use acnh_core::steam::{write_shortcut, Shortcut};

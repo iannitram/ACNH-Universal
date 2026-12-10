@@ -1,3 +1,4 @@
+//! Integration tests for `bundle::manifest` generation, deterministic `build_id` hashing, and `bundle::verify` integrity checks.
 // Locked tests for bundle::manifest and bundle::verify (issue 1.18; M11, M14).
 use acnh_core::bundle::{manifest, verify, Bundle, BundleFile};
 use acnh_core::platform::Os;

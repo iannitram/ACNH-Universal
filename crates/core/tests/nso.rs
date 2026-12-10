@@ -1,3 +1,4 @@
+//! Integration tests for `nso::build_id` 32-hex-character ModuleId extraction and short/non-`NSO0` rejection (`SPEC.md` M1).
 // Locked tests for nso (issue 1.03: the build id from an NSO header, SPEC.md M1). The headers
 // are made up here: magic, zeros, and a chosen id; no game bytes.
 use acnh_core::nso::{build_id, read_build_id, HEADER_LEN};

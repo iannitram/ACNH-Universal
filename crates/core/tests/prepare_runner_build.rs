@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for desktop CMake/Ninja/Cargo player builds and actionable missing-tool diagnostics.
 // Prepare runner tests: the desktop build and missing tools. Split from prepare_runner.rs.
 mod common;
 

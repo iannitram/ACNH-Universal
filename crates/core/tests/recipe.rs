@@ -1,3 +1,4 @@
+//! Integration tests for build-hub target capability matrices, `Prepare` stage recipes, and output binary naming (`docs/adr/0004-build-hubs.md`).
 // Locked tests for recipe (issue 1.07: build hubs, prepare stages, outputs; ADR 0004).
 use acnh_core::error::Error;
 use acnh_core::platform::{Os, ALL_OS};

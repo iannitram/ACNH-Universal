@@ -1,3 +1,4 @@
+//! Integration checks for `tools/build_libvpx.sh android` and `tools/build_android.sh` (`#777`).
 // Issue #777: one script builds libvpx for Android, `tools/build_libvpx.sh android`, into
 // `$NX_VPX_DIR/libvpx-android`, and `tools/build_android.sh`'s black-movie warnings name it and the
 // folder in use. These read the repository's own scripts and docs (no game bytes, M14).

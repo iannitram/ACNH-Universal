@@ -1,3 +1,4 @@
+//! Integration tests for `pack_folder`: self-contained desktop `<out>/ACNH-Universal/` staging, read-only `game/`, and synced-folder guards.
 use acnh_core::bundle;
 use acnh_core::config::Config;
 use acnh_core::platform::Os;
