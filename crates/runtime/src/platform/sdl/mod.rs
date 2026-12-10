@@ -3,7 +3,7 @@
 //! `platform_unix_host.cpp` and `platform_win_host.cpp`).
 //!
 //! The window and its surface are made on the main thread; the game's threads ask for them with
-//! [`run_on_main`] and wait. Input is [`pads`] and audio is [`audio`]; the
+//! `run_on_main` and wait. Input is `pads` and audio is `audio`; the
 //! settings-screen hooks stay in C++: the loop calls them through the `acnh_platform_host_*`
 //! functions the host wrappers define.
 

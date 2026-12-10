@@ -10,7 +10,7 @@
 //! (`SDL_HINT_VIDEO_ALLOW_SCREENSAVER` is "0") and on macOS holds an IOKit
 //! `PreventUserIdleDisplaySleep` power assertion for as long as it is disabled, and the host
 //! never turns it back on. The state logic here is plain and tested on every platform; only
-//! [`install`] is macOS code.
+//! `install` is macOS code.
 
 // Off the Mac nothing posts the events: only the state type and its tests are built there.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
