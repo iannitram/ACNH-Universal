@@ -622,7 +622,7 @@ pub(crate) fn last_modified_str(device_save: &Path) -> String {
     };
     let lt = local_time_from_posix(posix);
     format!(
-        "{:04}-{:02}-{:02} {:02}:{02}",
+        "{:04}-{:02}-{:02} {:02}:{:02}",
         lt.year, lt.month, lt.day, lt.hour, lt.minute
     )
 }

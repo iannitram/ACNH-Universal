@@ -561,8 +561,7 @@ pub(crate) fn wonder_buttons() -> &'static Vec<AcnhTouchButton> {
                 }
                 let Some((name, coords)) = item.split_once(':') else {
                     continue;
-                }
-                ;
+                };
                 let mut parts = coords.split(',');
                 let (Some(xs), Some(ys), Some(rs)) = (parts.next(), parts.next(), parts.next())
                 else {

@@ -331,8 +331,7 @@ pub fn compute_signal_to_address_update(
                 }
             } else {
                 value.wrapping_add(1)
-            }
-            ;
+            };
             Ok(updated)
         }
         _ => Err(RC_INVALID_ENUM),
