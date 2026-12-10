@@ -1,3 +1,4 @@
+//! Integration tests for `maxwell::containers` recursive parsing across synthetic `BNSH`, `FSHA`, `VFXB`, `SARC`, and `Yaz0` shader blobs.
 // Tests for maxwell::containers (issue 1.37b-2, SPEC.md M13/M14): every synthetic container
 // here is built up from made-up headers, offsets and tiny fake shader bytes. No game file is
 // used. The `.list.txt` fixtures are recorded once from

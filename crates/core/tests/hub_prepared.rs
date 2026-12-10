@@ -1,3 +1,4 @@
+//! Integration tests for serving and pulling prepared Android/desktop game trees over authenticated build-hub channels.
 #![cfg(feature = "hub")]
 
 use acnh_core::bundle;

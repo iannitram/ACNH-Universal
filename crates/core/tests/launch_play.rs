@@ -1,3 +1,4 @@
+//! Integration tests for `launch::play` orchestration: pre-launch save pull, player execution, and post-exit save push (`SPEC.md` M6/M10).
 // Tests for launch::play (issue 1.24; SPEC.md M6, M10): pull, run, push with fakes.
 use acnh_core::launch::{play, Game, Keep, Played, Relay, Sync};
 use acnh_core::savecard::SaveCard;
