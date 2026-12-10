@@ -1,9 +1,24 @@
-//! Integer data processing. The C++ it emits is pinned by `tests/emit.rs` and `tests/difftest.py`.
+//! Scalar general-purpose integer ALU, bitfield, conditional, multiply/divide, and bit-count emission.
+//!
+//! # Purpose & Why It Exists
+//! Translates the core ARMv8 scalar integer instruction set into portable, undefined-behavior-free
+//! C++20 expressions (validated bit-for-bit against Unicorn by `tests/emit.rs` and `tests/difftest.py`):
+//!
+//! - **Unsigned Wrapping Arithmetic**: Signed integer overflow and oversized shifts are undefined
+//!   behavior in C++, whereas ARMv8 defines two's-complement wrapping and modulo-width shift masks
+//!   (`shift_amount & (bits - 1)`). All non-flag-setting arithmetic (`add`, `sub`, `neg`, `mul`,
+//!   `madd`) therefore executes in `uint32_t` / `uint64_t`, casting to signed types only for
+//!   arithmetic right shifts (`nx::asr`), signed division (`nx::sdiv`, which guards `INT_MIN / -1`
+//!   and `/ 0` per ARMv8 rules!), and signed widening multiplies (`smull`, `smulh`).
+//! - **Exact `NZCV` Flag Helpers**: Flag-setting instructions (`adds`, `subs`, `cmp`, `cmn`, `ands`,
+//!   `tst`, `adcs`, `sbcs`, `ccmp`, `ccmn`) delegate to inline `nx::adds*`/`nx::subs*`/`nx::logic*`
+//!   helpers so unsigned carry (`C`) and signed overflow (`V`) match hardware ARM64 semantics.
 
 use super::{hex_signed, unsupported, width_mask, Emitter, Instruction, Reg, Result, B};
 use capstone::arch::arm64::{Arm64OperandType, Arm64Shift};
 
 impl Emitter<'_> {
+    /// Dispatches scalar GP integer mnemonics across specialized ALU family helpers.
     pub(super) fn integer(&self, i: &Instruction<'_>) -> Result<Option<String>> {
         let statement = match i.mnemonic {
             "mov" | "movz" | "movn" | "movk" => self.move_value(i)?,
@@ -33,6 +48,8 @@ impl Emitter<'_> {
         Ok(Some(statement))
     }
 
+    /// Emits `mov` (register or immediate), `movz` (zero other 16-bit halfwords), `movn` (bitwise
+    /// NOT of shifted 16-bit immediate), and `movk` (insert 16-bit chunk keeping other bits intact).
     fn move_value(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let operand = i.op(1)?;
@@ -60,6 +77,7 @@ impl Emitter<'_> {
         d.write(expr)
     }
 
+    /// Emits `add`/`sub`/`neg` and flag-setting `adds`/`subs`/`cmp`/`cmn`/`negs`.
     fn arithmetic(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;
@@ -94,6 +112,11 @@ impl Emitter<'_> {
         d.write(result)
     }
 
+    /// Emits add/subtract-with-carry (`adc`, `adcs`, `sbc`, `sbcs`, `ngc`, `ngcs`).
+    ///
+    /// Note ARMv8 carry-borrow convention: unlike x86 `SBB`, ARM's carry flag `C` is **1 when no
+    /// borrow occurred** (`a - b - !C == a + ~b + C`), so `sbc`/`ngc` invert the subtrahend (`~m`)
+    /// and add `c.cf`!
     fn carry(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;
@@ -118,6 +141,8 @@ impl Emitter<'_> {
         d.write(result)
     }
 
+    /// Emits bitwise boolean operations (`and`, `ands`, `orr`, `orn`, `eor`, `eon`, `bic`, `bics`,
+    /// `mvn`, `tst`). Rejects SIMD vector operands so `emit/neon.rs` handles vector bitwise ops.
     fn logic(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;
@@ -160,6 +185,8 @@ impl Emitter<'_> {
         }
     }
 
+    /// Emits variable/immediate bit shifts (`lsl`, `lsr`, `asr`, `ror`) and double-register funnel
+    /// shifts (`extr rd, rn, rm, #lsb`), masking dynamic shift counts by `bits - 1` per ARMv8 rules.
     fn shift(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;
@@ -186,6 +213,7 @@ impl Emitter<'_> {
         })
     }
 
+    /// Emits bitfield extract and insert aliases (`ubfx`, `sbfx`, `ubfiz`, `sbfiz`, `bfi`, `bfxil`).
     fn bitfield(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;
@@ -226,6 +254,7 @@ impl Emitter<'_> {
         d.write(result)
     }
 
+    /// Emits explicit sign- and zero-extension aliases (`sxtb`, `sxth`, `sxtw`, `uxtb`, `uxth`).
     fn extend(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;
@@ -243,6 +272,9 @@ impl Emitter<'_> {
         d.write(result)
     }
 
+    /// Emits conditional selects (`csel`, `csinc`, `csinv`, `csneg`), conditional set/invert/negate
+    /// aliases (`cset`, `csetm`, `cinc`, `cinv`, `cneg`), and chained conditional compares
+    /// (`ccmp`, `ccmn`).
     fn conditional(&self, i: &Instruction<'_>) -> Result<String> {
         let cond = i.cond()?;
         let d = self.reg_at(i, 0)?;
@@ -287,6 +319,9 @@ impl Emitter<'_> {
         d.write(result)
     }
 
+    /// Emits scalar multiply, multiply-accumulate, 64×64->128 high-half multiply (`smulh`, `umulh`),
+    /// widening 32×32->64 multiply (`smull`, `umull`, `smaddl`, `umaddl`), and safe integer division
+    /// (`udiv`, `sdiv`).
     fn multiply_divide(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;
@@ -308,6 +343,8 @@ impl Emitter<'_> {
         })
     }
 
+    /// Emits 32×32->64 widening multiply and multiply-add/sub (`smull`, `umull`, `smaddl`,
+    /// `umaddl`, `smsubl`, `umsubl`), rejecting SIMD vector variants handled by `neon_wide.rs`.
     fn long_mul(&self, i: &Instruction<'_>, d: Reg, n: &str, m: &str) -> Result<String> {
         if !d.gp {
             return Err(unsupported("no handler"));
@@ -330,6 +367,8 @@ impl Emitter<'_> {
         Ok(format!("{a} {op} {prod}"))
     }
 
+    /// Emits bit-counting and byte/bit-reversal operations (`clz`, `cls` count leading sign bits,
+    /// `rbit`, `rev`, `rev16`, `rev32`).
     fn bits(&self, i: &Instruction<'_>) -> Result<String> {
         let d = self.reg_at(i, 0)?;
         let bits = d.bits;

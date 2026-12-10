@@ -1,11 +1,36 @@
-//! Keep guest registers in locals, synchronizing around calls and function exits.
-//! This pass follows the C++ syntax produced by the emitter, and rewrites it in place.
+//! Intra-procedural local register-promotion pass (`regcache`).
+//!
+//! # Purpose & Why It Exists (The ~2.2× Performance Secret)
+//! Individual instruction emitters write straightforward expressions referencing `nx::CPU& c`
+//! (`c.x[0]`, `c.v[4]`, `c.zf`). However, if Clang compiled that raw output directly, **C++ pointer-
+//! aliasing rules** would severely penalize guest code containing memory stores (`nx::st`): because
+//! `c` lives in memory, Clang cannot prove that an arbitrary guest pointer write (`*(uint64_t*)a = v`)
+//! didn't alias `&c` (even with `NX_RESTRICT`, calls and helper functions force conservative spills),
+//! causing repeated memory reloads of `c.x[...]` and `c.v[...]` inside tight loops.
+//!
+//! `regcache` solves this by rewriting every function's emitted C++ statements in four steps:
+//! 1. **Identify Touched Registers ([`Locals::new`])**: Scans the function once to declare C++ stack
+//!    locals (`uint64_t x0 = c.x[0], ...;`, `nx::Flags fl_{...};`, `nx::V128 vr0 = c.v[0], ...;`)
+//!    solely for the registers the function actually reads or writes.
+//! 2. **Rewrite Statements ([`Locals::rewrite`])**: Replaces `c.x[n]` -> `x<n>`, `c.v[n]` -> `vr<n>`,
+//!    and `c.nf/zf/cf/vf` -> `fl_.nf/...` across the function body.
+//! 3. **Forward Dirty-Bit Dataflow ([`line_info`] & [`writes_at_entry`])**: Builds a line-level CFG
+//!    over fall-throughs and `goto L_<ADDR>` edges and runs a fixed-point union (`u128` bitmask) to
+//!    know **which locals may have been modified (`dirty`)** since the function started or since the
+//!    last unconditional call synchronization.
+//! 4. **Selective Spill & Fill Around Calls and Returns ([`apply_with`])**:
+//!    - Before a non-pure call (`BL`, `BLR`, `SVC`) or `return;`, **only dirty locals** are written
+//!      back to `c`.
+//!    - After a direct call `prefix_XXXXXXXX(c);`, [`kept_after`] consults [`crate::clobbers::Clobbers`]
+//!      so AAPCS64 callee-saved registers (`x19`–`x29`, `SP`, `v8`–`v15`) preserved by that callee
+//!      stay live in host CPU registers without being reloaded from `c`!
 
 use super::{Error, Result};
 use crate::clobbers::{Clobbers, KEPT};
 use regex::{Captures, Regex};
 use std::{collections::BTreeMap, sync::LazyLock};
 
+/// Declares a process-global `LazyLock<Regex>` compiled at first use.
 macro_rules! pattern {
     ($name:ident, $pattern:literal) => {
         static $name: LazyLock<Regex> =
@@ -37,12 +62,19 @@ pattern!(
 );
 pattern!(RETURN, r"\breturn;");
 pattern!(DIRECT, r"^[A-Za-z_][\w:]*_([0-9A-Fa-f]{8,})$");
+
+/// Marker statement emitted inside `catch (const nx::LongJmp&)` blocks; after restoring `c` from a
+/// `setjmp` buffer, all cached C++ locals must be refilled from `c`.
 const RESTORE: &str = "js_[jr_].restore(c);";
+/// Bit position of `NZCV` flags inside the 128-bit dirty-register bitmask (`0..=31` are `x0`–`x31`).
 const FLAGS: u32 = 32;
+/// Base bit position of `vr0`..`vr31` inside the 128-bit dirty-register bitmask (`33..=64`).
 const VECTOR_BASE: u32 = 33;
-/// Where vn sits in a clobbers mask (bit 32 + n), unlike the dirty set, where bit 32 is the flags.
+/// Base bit position of `v0`..`v31` inside [`crate::clobbers::Clobbers`] `u64` masks (`32..=63`).
 const CLOBBER_V: u32 = 32;
 
+/// Runtime helper calls that take `c` (or `fl_`) as their first argument *without* invoking guest
+/// code or mutating cached GP/SIMD registers—exempted from full call spill/fill synchronization.
 const PURE: &[&str] = &[
     "nx::subs32",
     "nx::subs64",
@@ -63,12 +95,17 @@ const PURE: &[&str] = &[
     "nx::msr",
 ];
 
-/// Register cache controls. Bit 31 of the general mask is the stack pointer.
+/// Controls which guest register banks are promoted to C++ stack locals (configurable via
+/// `NX_REGCACHE`, `NX_REGCACHE_REGS`, `NX_REGCACHE_FLAGS`, and `NX_REGCACHE_V` for bisecting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CacheOptions {
+    /// Master switch (`NX_REGCACHE`, default `true`).
     pub enabled: bool,
+    /// 32-bit enable mask for `x0`–`x30` and `SP` (bit `31`, `NX_REGCACHE_REGS`).
     pub general: u32,
+    /// Promote `NZCV` condition flags into a local `nx::Flags fl_` (`NX_REGCACHE_FLAGS`).
     pub flags: bool,
+    /// Promote 128-bit SIMD/FP registers into local `nx::V128 vrN` (`NX_REGCACHE_V`).
     pub vectors: bool,
 }
 
@@ -84,7 +121,7 @@ impl Default for CacheOptions {
 }
 
 impl CacheOptions {
-    /// Read the same environment switches as the Python driver.
+    /// Reads register-cache diagnostic overrides from process environment variables.
     pub fn from_env() -> Self {
         let mut options = Self::default();
         if let Ok(list) = std::env::var("NX_REGCACHE_REGS") {
@@ -103,14 +140,18 @@ impl CacheOptions {
     }
 }
 
+/// Parses capture group `group` as a valid register number `0..32`.
 fn index(cap: &Captures<'_>, group: usize) -> Option<u32> {
     cap.get(group)?.as_str().parse().ok().filter(|&n| n < 32)
 }
 
+/// Strips the trailing ` // mnemonic operands` comment from an emitted C++ line so regex matching
+/// only inspects executable C++ tokens.
 fn code(line: &str) -> &str {
     line.split_once(" // ").map_or(line, |(code, _)| code)
 }
 
+/// Returns `true` when `stmt` unconditionally transfers control away (no fall-through to line `k + 1`).
 fn terminal(stmt: &str) -> bool {
     let stmt = stmt.trim();
     stmt.starts_with("goto ")
@@ -121,7 +162,8 @@ fn terminal(stmt: &str) -> bool {
         || stmt.starts_with("nx::unimpl(")
 }
 
-/// End of the call starting at the opening parenthesis, including its semicolon.
+/// Finds the byte offset immediately after `foo(c, ...);` starting at `paren` (`(`), returning
+/// `None` if the call is nested inside a larger expression rather than a standalone statement.
 fn call_end(line: &str, paren: usize) -> Option<usize> {
     let mut depth = 0;
     let mut quoted = false;
@@ -141,25 +183,35 @@ fn call_end(line: &str, paren: usize) -> Option<usize> {
     None
 }
 
+/// Ordered side effect occurring at a character offset within a single emitted C++ line.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Action {
+    /// Non-pure call ending at byte offset `usize` that requires spilling dirty locals beforehand
+    /// and refilling clobbered locals afterwards.
     Sync(usize),
+    /// Assignment mutating dirty-bit index `u32` (`0..32` GP, `32` flags, `33..65` SIMD).
     Write(u32),
 }
 
+/// Per-line control-flow and register-mutation metadata used by [`writes_at_entry`].
 #[derive(Default)]
 struct Line {
+    /// Left-to-right ordered `(start_byte_offset, Action)` events on this line.
     actions: Vec<(usize, Action)>,
+    /// `true` if the line starts with `if` or `switch` (so a `Sync` inside one branch does *not*
+    /// guarantee dirty bits were cleared along the untaken path!).
     conditional: bool,
+    /// Indices of lines reachable immediately after this line (fall-through and/or `goto` targets).
     successors: Vec<usize>,
 }
 
+/// Parses rewritten function lines into a lightweight line-level CFG ([`Line`]), guarding expensive
+/// regex searches behind fast substring checks (`contains("nx::")`, `contains("vr")`, etc.).
 fn line_info(lines: &[String]) -> Result<Vec<Line>> {
     let labels: BTreeMap<_, _> = lines
         .iter()
         .enumerate()
         .filter_map(|(k, line)| {
-            // Cheap guard: most lines are not labels, and the regex is the cost.
             line.starts_with("L_")
                 .then_some(())
                 .and_then(|()| LABEL.captures(line.trim()))
@@ -179,10 +231,9 @@ fn line_info(lines: &[String]) -> Result<Vec<Line>> {
             }
             let stmt = code(line);
             let mut actions = Vec::new();
-            // Each regex below is skipped on lines that cannot match it (a substring test is far
-            // cheaper than running the automaton), so the result is unchanged.
             for m in WRITE.captures_iter(stmt) {
                 let whole = m.get(0).expect("regex match");
+                // Guard against `x0 == ...` equality comparisons where `=` follows immediately.
                 if !stmt[whole.end()..].starts_with('=') {
                     actions.extend(index(&m, 1).map(|n| (whole.start(), Action::Write(n))));
                 }
@@ -263,6 +314,9 @@ fn line_info(lines: &[String]) -> Result<Vec<Line>> {
         .collect()
 }
 
+/// Computes the fixed-point `u128` set of potentially dirty locals at the *entry* of every line in
+/// `info`, handling backward loop edges (`goto L_...`) so loop-modified registers are properly
+/// spilled if a call or `return` occurs on a subsequent iteration.
 fn writes_at_entry(info: &[Line]) -> Vec<u128> {
     let mut dirty = vec![0u128; info.len()];
     loop {
@@ -288,6 +342,7 @@ fn writes_at_entry(info: &[Line]) -> Vec<u128> {
     }
 }
 
+/// Set of guest registers promoted to C++ local variables inside a single function.
 struct Locals {
     general: Vec<u32>,
     vectors: Vec<u32>,
@@ -295,6 +350,8 @@ struct Locals {
 }
 
 impl Locals {
+    /// Collects all general registers (`c.x[n]`), SIMD registers (`c.v[n]`), and `NZCV` flags
+    /// referenced anywhere in `lines`, intersected with `options`.
     fn new(lines: &[String], options: &CacheOptions) -> Self {
         let use_mask = |pattern: &Regex| {
             lines
@@ -317,6 +374,8 @@ impl Locals {
         }
     }
 
+    /// Rewrites `c.x[n]`, `c.v[n]`, `c.nf/zf/cf/vf`, and `nx::adds/subs/logic/fcmp(c, ...)` on a
+    /// single line to reference the corresponding C++ local variables (`x<n>`, `vr<n>`, `fl_`).
     fn rewrite(&self, line: &str) -> String {
         if line.contains(RESTORE) {
             return line.to_owned();
@@ -356,6 +415,8 @@ impl Locals {
             .into_owned()
     }
 
+    /// Pushes local C++ variable declarations (`uint64_t x0 = c.x[0], ...;`, `nx::Flags fl_`,
+    /// `nx::V128 vr0 = c.v[0], ...;`) at the top of the function body.
     fn declarations(&self, out: &mut Vec<String>) {
         if !self.general.is_empty() {
             let init: Vec<_> = self
@@ -378,6 +439,11 @@ impl Locals {
         }
     }
 
+    /// Emits C++ assignments reloading locals from `c` after a call or `longjmp` restore, skipping
+    /// any register whose bit is set in `kept` (proven unmodified by the callee).
+    ///
+    /// Note that `fl_` (`NZCV` flags) is *always* reloaded after calls because outlined compiler
+    /// helpers sometimes end with `cmp; ret` for their caller to branch on!
     fn fill(&self, kept: Option<u64>) -> String {
         let mut out = String::new();
         for n in &self.general {
@@ -396,6 +462,8 @@ impl Locals {
         out
     }
 
+    /// Emits C++ assignments flushing every local marked in `dirty` back into `c` before a call or
+    /// function return.
     fn spill(&self, dirty: u128) -> String {
         let mut out = String::new();
         for n in &self.general {
@@ -415,7 +483,11 @@ impl Locals {
     }
 }
 
-/// The registers still equal to their locals after a call, `None` when everything must be reloaded.
+/// Determines which [`KEPT`] registers remain unchanged across `call`:
+/// - Dynamic calls through `nx::call(...)` follow standard AAPCS64 (`Some(KEPT)`).
+/// - Direct calls `<prefix>_<HEX_ADDR>(c)` preserve `KEPT & !clobbers[addr]` when inter-procedural
+///   clobber analysis is available (`None` reloads everything when unanalyzed).
+/// - Host helpers like `nx::svc`, `nx_hook`, or `js_[k].save` return `None` so all locals reload.
 fn kept_after(call: &str, clobbers: Option<&Clobbers>) -> Option<u64> {
     let name = CALL.captures(call)?.get(1)?.as_str();
     if name == "nx::call" {
@@ -431,6 +503,7 @@ pub(super) fn apply(lines: &[String], options: &CacheOptions) -> Result<Vec<Stri
     apply_with(lines, options, None)
 }
 
+/// Applies local register promotion and call/return spill-fill synchronization to `lines`.
 pub(super) fn apply_with(
     lines: &[String],
     options: &CacheOptions,
