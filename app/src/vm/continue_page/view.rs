@@ -1,3 +1,8 @@
+//! Pure view projection (`ContinuePageVm::view`) for `app/ui/continue.slint` and `saves.slint`.
+//!
+//! Translates [`super::ContinueState`], focus targets, conflict cards, and drift notes into plain
+//! [`super::PageView`] strings and booleans that `crate::ui::to_slint` copies into Slint structs.
+
 use super::helpers::{card_lines, device_name};
 use super::{ConflictPhase, ContinuePageVm, ContinueState, FocusTarget, PageView, Side, SyncStep};
 
