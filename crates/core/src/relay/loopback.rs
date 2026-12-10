@@ -372,7 +372,7 @@ mod tests {
         assert!(is_redirect_target("/?code=abc&state=xyz"));
         assert!(is_redirect_target("/?error=access_denied&state=xyz"));
         assert!(!is_redirect_target("/favicon.ico"));
-        assert!(!is_redirect_target("/other?code=nope"));
+        assert!(!is_redirect_target("/other?code=abc"));
         assert!(!is_redirect_target("/?state=xyz"));
         assert_eq!(parse_request_target(""), None);
     }
