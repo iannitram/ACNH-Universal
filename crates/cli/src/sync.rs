@@ -35,6 +35,7 @@ pub struct SyncEnv<'a> {
 pub type StartSignIn<'s> = dyn FnMut(&str) -> Result<String> + 's;
 
 impl<'a> SyncEnv<'a> {
+    /// Unwrap `save-relay` config/data directories or map missing environment variables into [`Error::Saves`].
     pub(crate) fn dirs(&self) -> Result<AppDirs> {
         self.dirs.clone().map_err(|reason| {
             Error::Saves(format!("no folder for the save sync settings: {reason}"))
@@ -83,12 +84,16 @@ pub(crate) fn command(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     }
 }
 
+/// Read one trimmed line from `stdin` so secrets (Nextcloud app passwords and OAuth paste codes)
+/// never appear in process `argv`.
 fn first_line(stdin: &mut dyn BufRead) -> Result<String> {
     let mut line = String::new();
     stdin.read_line(&mut line)?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
+/// `sync setup --server <url> --user <name> [--device <name>]`: read the Nextcloud app password
+/// from standard input, verify credentials against the server, and persist the relay account.
 fn setup(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let server = crate::required_text(&options.server, "--server")?;
     let user = crate::required_text(&options.user, "--user")?;
@@ -116,6 +121,7 @@ fn setup(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     Ok(0)
 }
 
+/// Map the CLI `sync sign-in` provider argument (`gdrive` or `dropbox`) to [`Service`].
 fn service_named(name: Option<&str>) -> Result<Service> {
     match name {
         Some("gdrive") => Ok(Service::Gdrive),
@@ -124,6 +130,8 @@ fn service_named(name: Option<&str>) -> Result<Service> {
     }
 }
 
+/// `sync sign-in gdrive|dropbox`: complete OAuth sign-in via either Game Mode's browserless
+/// device/code prompt or desktop's local loopback redirect listener (`53710`, falling back to `28710`).
 fn sign_in(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     let service = service_named(options.sync_arg.as_deref())?;
     let dirs = cx.sync.dirs()?;
@@ -270,6 +278,8 @@ fn push(options: &Options, cx: &mut Context<'_>) -> Result<i32> {
     }
 }
 
+/// `sync off`: clear local `save-relay` configuration and remove stored credentials while leaving
+/// local and cloud island save files untouched.
 fn off(cx: &mut Context<'_>) -> Result<i32> {
     relay::forget(&cx.sync.dirs()?, cx.sync.creds)?;
     writeln!(cx.out, "save sync is off")?;
@@ -283,7 +293,7 @@ fn browser_redirect(start: &mut StartSignIn<'_>, out: &mut dyn Write) -> Result<
     browser_redirect_on(&loopback::PORTS, start, out)
 }
 
-/// [`browser_redirect`] trying `ports` in order: tests hold ports of their own. When every one
+/// `browser_redirect` trying `ports` in order: tests hold ports of their own. When every one
 /// is busy, the error names them all and nothing is started.
 pub fn browser_redirect_on(
     ports: &[u16],

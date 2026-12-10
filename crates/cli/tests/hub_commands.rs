@@ -1,3 +1,6 @@
+//! End-to-end integration tests for `acnh-universal hub` (`publish`, `serve`, `pair`, `pull`,
+//! `report`) and `fleet` over loopback sockets.
+
 use acnh_core::platform::{AppDirs, Os, Vars};
 use acnh_core::{bundle, fleet, hub};
 use std::fs;

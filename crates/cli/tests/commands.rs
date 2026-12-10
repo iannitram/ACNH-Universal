@@ -1,3 +1,6 @@
+//! End-to-end integration tests for the `acnh-universal` CLI binary (`check`, `build`, `play`,
+//! `manifest`, `playlog`, `--json`, and exit-code contracts).
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

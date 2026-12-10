@@ -9,23 +9,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::options::{scan, Accepts};
 use crate::Context;
 
-/// `playlog --part <a|b|c|d> --day <n> --place <text> --result ok|fail [--fps <n>] [--note <text>]
-/// [--out <file>]`.
+/// Parsed flags for `playlog --part <a|b|c|d> --day <n> --place <text> --result ok|fail [--fps <n>]
+/// [--note <text>] [--out <file>]`.
 #[derive(Default)]
 pub(crate) struct PlaylogOptions {
+    /// M12 milestone playthrough segment (`a`, `b`, `c`, or `d`).
     pub(crate) part: Option<String>,
+    /// In-game or campaign day index (`0..=99`).
     pub(crate) day: Option<String>,
+    /// Location or scene tested (`--place`).
     pub(crate) place: Option<String>,
+    /// Outcome token (`ok` or `fail`).
     pub(crate) result: Option<String>,
+    /// Optional observed whole-number frame rate (`--fps`).
     pub(crate) fps: Option<String>,
+    /// Optional free-text observation note (`--note`).
     pub(crate) note: Option<String>,
+    /// Destination JSONL file (`--out`, defaults to `playlog.jsonl`).
     pub(crate) out: Option<PathBuf>,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
 common!(PlaylogOptions);
 
+/// Parse arguments for `playlog`, accepting only M12 evidence flags so stray options exit 2.
 pub(crate) fn parse_playlog(
     command: &str,
     args: &[String],
@@ -65,6 +75,7 @@ struct PlaylogInput {
     note: String,
 }
 
+/// Require a non-empty `playlog` string flag, returning a usage diagnostic naming `label` when missing.
 fn required_playlog<'a>(
     value: Option<&'a str>,
     label: &str,
