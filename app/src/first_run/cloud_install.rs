@@ -22,9 +22,7 @@ pub(super) fn cloud_download_and_sync(
     generation: u64,
     cancelled: &AtomicU8,
 ) -> acnh_core::Result<Option<String>> {
-    let sr_vars = save_relay::platform::PathVars::current()
-        .map_err(|e| acnh_core::Error::Saves(e.to_string()))?;
-    let sr_dirs = save_relay::platform::AppDirs::from_vars(&sr_vars);
+    let (sr_dirs, _default_core_dirs, _) = acnh_core::relay::system_dirs_and_credentials()?;
     let creds = acnh_core::relay::system_credentials(dirs);
     let transport = Arc::new(save_relay::http::UreqTransport::new());
     let relay = acnh_core::relay::open(&sr_dirs, &*creds, transport)?
