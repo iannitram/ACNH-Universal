@@ -1,21 +1,46 @@
-//! ParkExt drawing rules, ported from tools/make_button_glyphs.py.
+//! Procedural `ParkExt` vector glyph drawer for Xbox, PlayStation, and Switch controller layouts,
+//! ported from `tools/make_button_glyphs.py`.
+//!
+//! # Design & Winding Rules
+//!
+//! ACNH renders in-game controller prompts from Private Use Area codepoints inside `ParkExt.bfttf`:
+//! - **Face buttons** (`U+E0E0..U+E0E3` solid, `U+E0A0..U+E0A3` outlined): mapped to Xbox `B`/`A`/`Y`/`X`
+//!   or PlayStation `circle`/`cross`/`triangle`/`square`, with `A`/`B` (`circle`/`cross`) swapped
+//!   when the user selects `xbox` positional confirm/cancel layout.
+//! - **Shoulders & triggers** (`U+E0E4..U+E0E7` solid, `U+E0A4..U+E0A7` outlined): `LB`/`RB`/`LT`/`RT`
+//!   (with asymmetric top-heavy trigger corner radii) or `L1`/`R1`/`L2`/`R2`.
+//! - **System buttons** (`U+E0EF..U+E0F2`, `U+E0B3..U+E0B6`): Xbox Menu (hamburger) / View
+//!   (overlapping windows) or PlayStation Options / Create (pill-framed hamburger / upload arrow)
+//!   across `Disc`, `Ring`, and `Bare` frames.
+//! - **D-pad states** (25 codepoints covering neutral, cardinal press highlights, and directional
+//!   arrow overlays).
+//!
+//! Every replacement outline is rescaled via [`Bounds::fit`] into the exact bounding box of the
+//! original Nintendo glyph so baseline alignment and kerning inside ACNH dialogue boxes never shift.
 
+/// `[solid_cp, outline_cp]` pairs for the four diamond face buttons (East, South, North, West).
 pub(super) const FACE: [[u32; 2]; 4] = [
     [0xe0e0, 0xe0a0],
     [0xe0e1, 0xe0a1],
     [0xe0e2, 0xe0a2],
     [0xe0e3, 0xe0a3],
 ];
+
+/// `[solid_cp, outline_cp]` pairs for L, R, ZL, ZR shoulders and triggers.
 const SHOULDER: [[u32; 2]; 4] = [
     [0xe0e4, 0xe0a4],
     [0xe0e5, 0xe0a5],
     [0xe0e6, 0xe0a6],
     [0xe0e7, 0xe0a7],
 ];
+
+/// `[disc_cp, ring_cp, bare_primary_cp, bare_alt_cp]` rows for Plus/Menu/Options and Minus/View/Create.
 const SYSTEM: [[u32; 4]; 2] = [
     [0xe0ef, 0xe0b3, 0xe0f1, 0xe0b5],
     [0xe0f0, 0xe0b4, 0xe0f2, 0xe0b6],
 ];
+
+/// `(codepoint, solid_body, highlighted_arms, arrow_arms)` descriptors for all 25 D-pad glyphs.
 const DPAD: &[(u32, bool, &str, &str)] = &[
     (0xe0aa, false, "", ""),
     (0xe0ab, false, "r", ""),
@@ -50,6 +75,7 @@ use super::truetype::Point;
 
 pub(super) type Outline = Vec<Vec<Point>>;
 
+/// Floating-point `(x_min, y_min, x_max, y_max)` glyph bounding box in font design units.
 #[derive(Clone, Copy)]
 pub(super) struct Bounds(pub f64, pub f64, pub f64, pub f64);
 
@@ -82,8 +108,8 @@ impl Bounds {
         )
     }
 
-    /// Keep the original glyph's box even when the new outline is circular, or
-    /// when Switch A and B come from contours with different proportions.
+    /// Affine-rescales `outline` so its bounding box matches `self`, preserving the original
+    /// glyph's metrics even when circular icons or swapped `A`/`B` contours had different proportions.
     pub(super) fn fit(self, outline: &mut Outline) -> bool {
         let Some(source) = Self::from_outline(outline) else {
             return false;
@@ -118,13 +144,18 @@ enum Frame {
     Bare,
 }
 
+/// Action to perform for a target PUA codepoint in `ParkExt`.
 pub(super) enum Replacement {
+    /// Copy the existing glyph contours from another PUA codepoint (used for Switch A/B swap).
     Swap(u32),
+    /// Procedurally draw a replacement Xbox or PlayStation controller icon.
     Draw(ControllerGlyph),
 }
 
 pub(super) struct ControllerGlyph(Shape);
 
+/// Builds the full glyph replacement plan for Xbox (`playstation == false`) or PlayStation
+/// (`playstation == true`) controller prompts, optionally swapping East/South confirm/cancel (`xbox_layout`).
 pub(super) fn plan(playstation: bool, xbox_layout: bool) -> Vec<(u32, Replacement)> {
     let mut plan = Vec::new();
     let mut labels = if playstation {
@@ -182,6 +213,7 @@ pub(super) fn plan(playstation: bool, xbox_layout: bool) -> Vec<(u32, Replacemen
     plan
 }
 
+/// Builds the minimal Switch-style replacement plan that swaps `A` and `B` contours for Xbox A/B layout.
 pub(super) fn switch_plan() -> Vec<(u32, Replacement)> {
     FACE[0]
         .into_iter()
@@ -190,11 +222,13 @@ pub(super) fn switch_plan() -> Vec<(u32, Replacement)> {
         .collect()
 }
 
+/// Pre-extracted letter outline and horizontal advance from `P_Seurat-B`.
 pub(super) struct Label {
     pub advance: f64,
     pub outline: Outline,
 }
 
+/// Cap height (`0`) and character-indexed glyph dictionary (`1`) used to stamp text labels onto buttons.
 pub(super) struct Labels(pub f64, pub std::collections::BTreeMap<char, Label>);
 
 impl Labels {
@@ -228,6 +262,7 @@ impl Labels {
     }
 }
 
+/// Quadratic-contour pen that deduplicates adjacent vertices and reverses contour winding for `hole`s.
 #[derive(Default)]
 struct Pen(Outline);
 
@@ -271,8 +306,8 @@ impl Pen {
     }
 }
 
-// Two quadratics approximate each octant pair. Intersect the endpoint tangent
-// with the diagonal tangent so a circular corner stays smooth at the join.
+/// Approximates a 90-degree rounded corner of `radius` using two quadratic Bezier octants whose
+/// off-curve control points sit at `tan(pi/8) = sqrt(2) - 1` along each corner tangent.
 fn corner(path: &mut Vec<Point>, start: XY, vertex: XY, end: XY, radius: f64) {
     if radius == 0.0 {
         path.push(point(vertex, true));
@@ -326,6 +361,7 @@ fn angle(direction: char) -> f64 {
 }
 
 impl ControllerGlyph {
+    /// Rasterizes this controller shape into TrueType quadratic contours bounded by `b`.
     pub(super) fn draw(self, b: Bounds, labels: &Labels) -> Outline {
         let mut pen = Pen::default();
         let center @ (cx, cy) = b.center();
@@ -415,6 +451,7 @@ impl ControllerGlyph {
     }
 }
 
+/// Draws Xbox (`menu`, `view`) or PlayStation (`options`, `create`) system button glyphs inside `frame`.
 fn system(pen: &mut Pen, center @ (cx, cy): XY, mut r: f64, name: &str, frame: Frame) {
     match frame {
         Frame::Disc => pen.circle(center, r, false),

@@ -1,18 +1,40 @@
-//! TrueType outline editing for locally prepared fonts.
+//! Pure-Rust TrueType (`.ttf`) outline editor and table serializer for locally prepared fonts.
+//!
+//! Reads TrueType (`sfnt` version `0x0001_0000`) fonts via `ttf-parser`, extracts both simple and
+//! composite glyph contours into editable [`Outline`] point lists, accumulates in-place glyph
+//! replacements ([`Font::replace`]) and newly appended Private Use Area glyphs ([`Font::add`]),
+//! and re-serializes a valid `.ttf` file in [`Font::finish`]:
+//!
+//! - **`glyf` & `loca`**: Rebuilds the glyph data table (4-byte padded) alongside a 32-bit
+//!   (`indexToLocFormat = 1`) `loca` offset table so edited fonts exceeding 128 KiB never overflow
+//!   16-bit short offsets.
+//! - **`hmtx`, `hhea`, `maxp`, & `head`**: Recomputes horizontal metrics (`advanceWidth`, `lsb`),
+//!   global bounding boxes, `numberOfHMetrics`, `numGlyphs`, `maxPoints`/`maxContours`, and the
+//!   whole-file `0xB1B0_AFBA` `checkSumAdjustment` in `head`.
+//! - **`cmap` & `post`**: Synthesizes updated Unicode BMP (Format 4) and full-range UCS-4
+//!   (Format 12) character-to-glyph subtables when new codepoints are appended, downgrades `post`
+//!   to Format 3.0 (no fixed glyph-name array), and strips stale hinting/signature tables
+//!   (`DSIG`, `hdmx`, `LTSH`, `VDMX`).
+
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
+/// A single 2D vertex in a TrueType quadratic contour (`on_curve == false` for off-curve control points).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
     pub on_curve: bool,
 }
+
+/// Ordered list of closed quadratic Bezier contours forming a glyph's vector shape.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outline {
     pub contours: Vec<Vec<Point>>,
 }
+
+/// Integer glyph bounding box in TrueType design units (`FWord` / `i16`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
     pub x_min: i16,
@@ -24,31 +46,43 @@ pub struct Bounds {
 fn invalid() -> Error {
     Error::Io("invalid or unsupported TrueType font".to_owned())
 }
+
 fn u16at(b: &[u8], n: usize) -> Result<u16> {
-    Ok(u16::from_be_bytes(
-        b.get(n..n + 2).ok_or_else(invalid)?.try_into().unwrap(),
-    ))
+    let &[b0, b1] = b.get(n..n + 2).ok_or_else(invalid)? else {
+        return Err(invalid());
+    };
+    Ok(u16::from_be_bytes([b0, b1]))
 }
+
 fn u32at(b: &[u8], n: usize) -> Result<u32> {
-    Ok(u32::from_be_bytes(
-        b.get(n..n + 4).ok_or_else(invalid)?.try_into().unwrap(),
-    ))
+    let &[b0, b1, b2, b3] = b.get(n..n + 4).ok_or_else(invalid)? else {
+        return Err(invalid());
+    };
+    Ok(u32::from_be_bytes([b0, b1, b2, b3]))
 }
+
 fn put16(b: &mut [u8], n: usize, v: u16) {
     b[n..n + 2].copy_from_slice(&v.to_be_bytes());
 }
+
 fn put32(b: &mut [u8], n: usize, v: u32) {
     b[n..n + 4].copy_from_slice(&v.to_be_bytes());
 }
+
 fn push16(b: &mut Vec<u8>, v: u16) {
     b.extend_from_slice(&v.to_be_bytes());
 }
+
 fn push32(b: &mut Vec<u8>, v: u32) {
     b.extend_from_slice(&v.to_be_bytes());
 }
 
+/// `ttf_parser::OutlineBuilder` sink used to flatten composite glyphs (`numberOfContours < 0`).
+/// Sets `.1 = true` if CFF cubic curves (`curve_to`) or malformed contour commands (drawing
+/// before an opening `move_to`) are encountered so callers fail cleanly instead of panicking.
 #[derive(Default)]
 struct Collector(Outline, bool);
+
 impl OutlineBuilder for Collector {
     fn move_to(&mut self, x: f32, y: f32) {
         self.0.contours.push(vec![Point {
@@ -58,32 +92,44 @@ impl OutlineBuilder for Collector {
         }]);
     }
     fn line_to(&mut self, x: f32, y: f32) {
-        self.0.contours.last_mut().unwrap().push(Point {
-            x: x.into(),
-            y: y.into(),
-            on_curve: true,
-        });
+        if let Some(contour) = self.0.contours.last_mut() {
+            contour.push(Point {
+                x: x.into(),
+                y: y.into(),
+                on_curve: true,
+            });
+        } else {
+            self.1 = true;
+        }
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.0.contours.last_mut().unwrap().push(Point {
-            x: x1.into(),
-            y: y1.into(),
-            on_curve: false,
-        });
-        self.line_to(x, y);
+        if let Some(contour) = self.0.contours.last_mut() {
+            contour.push(Point {
+                x: x1.into(),
+                y: y1.into(),
+                on_curve: false,
+            });
+            self.line_to(x, y);
+        } else {
+            self.1 = true;
+        }
     }
     fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {
         self.1 = true;
     }
     fn close(&mut self) {
-        let c = self.0.contours.last_mut().unwrap();
-        if c.len() > 1 && c.first() == c.last() {
-            c.pop();
+        if let Some(c) = self.0.contours.last_mut() {
+            if c.len() > 1 && c.first() == c.last() {
+                c.pop();
+            }
+        } else {
+            self.1 = true;
         }
     }
 }
 
-/// An owned font with edits accumulated until serialization.
+/// An owned TrueType font whose raw `sfnt` tables and staged glyph edits are held in memory until
+/// [`Font::finish`] serializes a new `.ttf`.
 pub struct Font {
     data: Vec<u8>,
     tables: BTreeMap<[u8; 4], Vec<u8>>,
@@ -91,7 +137,10 @@ pub struct Font {
     added: BTreeMap<char, u16>,
     count: u16,
 }
+
 impl Font {
+    /// Parses a raw TrueType (`0x0001_0000`) byte buffer and verifies that all seven required
+    /// outline/metric tables (`head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `cmap`) exist.
     pub fn parse(data: &[u8]) -> Result<Self> {
         let face = Face::parse(data, 0).map_err(|_| invalid())?;
         let count = face.number_of_glyphs();
@@ -102,7 +151,10 @@ impl Font {
         let mut tables = BTreeMap::new();
         for i in 0..n {
             let p = 12 + i * 16;
-            let tag: [u8; 4] = data.get(p..p + 4).ok_or_else(invalid)?.try_into().unwrap();
+            let &[t0, t1, t2, t3] = data.get(p..p + 4).ok_or_else(invalid)? else {
+                return Err(invalid());
+            };
+            let tag = [t0, t1, t2, t3];
             let offset = u32at(data, p + 8)? as usize;
             let len = u32at(data, p + 12)? as usize;
             let end = offset.checked_add(len).ok_or_else(invalid)?;
@@ -123,18 +175,25 @@ impl Font {
             count,
         })
     }
+
     fn face(&self) -> Result<Face<'_>> {
         Face::parse(&self.data, 0).map_err(|_| invalid())
     }
+
+    /// Returns the font's design grid resolution (`unitsPerEm` from `head`).
     pub fn units_per_em(&self) -> Result<u16> {
         Ok(self.face()?.units_per_em())
     }
+
+    /// Resolves `c` to its glyph index, checking newly [`Font::add`]ed characters first.
     pub fn glyph_id(&self, c: char) -> Option<u16> {
         self.added
             .get(&c)
             .copied()
             .or_else(|| self.face().ok()?.glyph_index(c).map(|g| g.0))
     }
+
+    /// Returns horizontal advance width for glyph `g` in font design units.
     pub fn advance(&self, g: u16) -> Result<u16> {
         if let Some((_, a)) = self.edits.get(&g) {
             return Ok(*a);
@@ -143,6 +202,8 @@ impl Font {
             .glyph_hor_advance(GlyphId(g))
             .ok_or_else(invalid)
     }
+
+    /// Returns left side bearing (`lsb`) for glyph `g` in font design units.
     pub fn side_bearing(&self, g: u16) -> Result<i16> {
         if let Some((o, _)) = self.edits.get(&g) {
             return Ok(outline_bounds(o)?.map_or(0, |b| b.x_min));
@@ -151,6 +212,8 @@ impl Font {
             .glyph_hor_side_bearing(GlyphId(g))
             .ok_or_else(invalid)
     }
+
+    /// Returns `ttf-parser`'s computed bounding box for an unmodified glyph `g`.
     pub fn tight_bounds(&self, g: u16) -> Result<Option<Bounds>> {
         Ok(self.face()?.glyph_bounding_box(GlyphId(g)).map(|b| Bounds {
             x_min: b.x_min,
@@ -159,6 +222,9 @@ impl Font {
             y_max: b.y_max,
         }))
     }
+
+    /// Returns the `glyf` header bounding box for `g` (or recomputed bounds if `g` was edited),
+    /// returning `Ok(None)` for empty/whitespace glyphs.
     pub fn bounds(&self, g: u16) -> Result<Option<Bounds>> {
         if let Some((o, _)) = self.edits.get(&g) {
             return outline_bounds(o);
@@ -174,6 +240,7 @@ impl Font {
             y_max: u16at(b, 8)? as i16,
         }))
     }
+
     fn glyph_bytes(&self, g: u16) -> Result<&[u8]> {
         if g >= self.face()?.number_of_glyphs() {
             return Err(invalid());
@@ -191,6 +258,9 @@ impl Font {
         glyf.get(offset(g as usize)?..offset(g as usize + 1)?)
             .ok_or_else(invalid)
     }
+
+    /// Decodes the quadratic contours of glyph `g` (preserving implicit TrueType midpoints on
+    /// simple glyphs and flattening component transforms on composite glyphs).
     pub fn outline(&self, g: u16) -> Result<Outline> {
         if let Some((o, _)) = self.edits.get(&g) {
             return Ok(o.clone());
@@ -205,6 +275,9 @@ impl Font {
         }
         Ok(c.0)
     }
+
+    /// Directly parses a non-composite (`numberOfContours >= 0`) TrueType `glyf` record so consecutive
+    /// off-curve control points remain compact rather than expanding every implied midpoint.
     fn simple_outline(&self, g: u16) -> Result<Option<Outline>> {
         let b = self.glyph_bytes(g)?;
         if b.is_empty() {
@@ -220,7 +293,7 @@ impl Font {
         }
         let mut ends = Vec::with_capacity(n);
         for i in 0..n {
-            ends.push(u16at(b, 10 + i * 2)? as usize)
+            ends.push(u16at(b, 10 + i * 2)? as usize);
         }
         let count = ends.last().copied().ok_or_else(invalid)? + 1;
         let mut pos = 10 + n * 2;
@@ -263,9 +336,9 @@ impl Font {
                 };
                 value = value.checked_add(delta).ok_or_else(invalid)?;
                 if axis == 0 {
-                    coords[i].0 = value
+                    coords[i].0 = value;
                 } else {
-                    coords[i].1 = value
+                    coords[i].1 = value;
                 }
             }
         }
@@ -281,13 +354,15 @@ impl Font {
                     x: coords[i].0 as f64,
                     y: coords[i].1 as f64,
                     on_curve: flags[i] & 1 != 0,
-                })
+                });
             }
             contours.push(c);
             from = end + 1;
         }
         Ok(Some(Outline { contours }))
     }
+
+    /// Stages a contour and advance-width replacement for existing glyph ID `g`.
     pub fn replace(&mut self, g: u16, o: Outline, advance: u16) -> Result<()> {
         if g >= self.count {
             return Err(invalid());
@@ -296,6 +371,8 @@ impl Font {
         self.edits.insert(g, (o, advance));
         Ok(())
     }
+
+    /// Appends a new glyph mapped from Unicode scalar `c` and returns its newly allocated glyph ID.
     pub fn add(&mut self, c: char, o: Outline, advance: u16) -> Result<u16> {
         let g = self.count;
         self.count = self.count.checked_add(1).ok_or_else(invalid)?;
@@ -303,6 +380,9 @@ impl Font {
         self.added.insert(c, g);
         Ok(g)
     }
+
+    /// Rebuilds modified TrueType tables (`glyf`, `loca`, `hmtx`, `cmap`, `head`, `hhea`, `maxp`,
+    /// `post`) and serializes the complete `sfnt` binary with valid table and file checksums.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let old_count = self.face()?.number_of_glyphs() as usize;
         let head = self.tables.get(b"head").ok_or_else(invalid)?;
@@ -342,7 +422,7 @@ impl Font {
                 new_glyf.extend_from_slice(glyf.get(a..b).ok_or_else(invalid)?);
             }
             while new_glyf.len() % 4 != 0 {
-                new_glyf.push(0)
+                new_glyf.push(0);
             }
             let adv = self.advance(i as u16)?;
             let lsb = if let Some((o, _)) = self.edits.get(&(i as u16)) {
@@ -381,29 +461,29 @@ impl Font {
         self.tables.insert(*b"glyf", new_glyf);
         self.tables.insert(*b"loca", new_loca);
         self.tables.insert(*b"hmtx", hmtx);
-        let head = self.tables.get_mut(b"head").unwrap();
+        let head = self.tables.get_mut(b"head").ok_or_else(invalid)?;
         if head.len() < 54 {
             return Err(invalid());
         }
         if let Some(b) = global {
             for (at, v) in [(36, b.x_min), (38, b.y_min), (40, b.x_max), (42, b.y_max)] {
-                put16(head, at, v as u16)
+                put16(head, at, v as u16);
             }
         }
         put16(head, 50, 1);
         put32(head, 8, 0);
-        let hhea = self.tables.get_mut(b"hhea").unwrap();
+        let hhea = self.tables.get_mut(b"hhea").ok_or_else(invalid)?;
         if hhea.len() < 36 {
             return Err(invalid());
         }
         put16(hhea, 10, advance_max);
         if global.is_some() {
             for (at, v) in [(12, min_lsb), (14, min_rsb), (16, max_extent)] {
-                put16(hhea, at, i16::try_from(v).map_err(|_| invalid())? as u16)
+                put16(hhea, at, i16::try_from(v).map_err(|_| invalid())? as u16);
             }
         }
         put16(hhea, 34, self.count);
-        let maxp = self.tables.get_mut(b"maxp").unwrap();
+        let maxp = self.tables.get_mut(b"maxp").ok_or_else(invalid)?;
         if maxp.len() < 10 {
             return Err(invalid());
         }
@@ -427,6 +507,7 @@ impl Font {
         serialize(&self.tables)
     }
 }
+
 fn coord(v: f64) -> Result<i16> {
     if !v.is_finite() || (v + 0.5).floor() < i16::MIN as f64 || (v + 0.5).floor() > i16::MAX as f64
     {
@@ -434,6 +515,7 @@ fn coord(v: f64) -> Result<i16> {
     }
     Ok((v + 0.5).floor() as i16)
 }
+
 fn outline_bounds(o: &Outline) -> Result<Option<Bounds>> {
     let mut bounds: Option<Bounds> = None;
     for p in o.contours.iter().flatten() {
@@ -443,18 +525,21 @@ fn outline_bounds(o: &Outline) -> Result<Option<Bounds>> {
             b.x_min = b.x_min.min(x);
             b.x_max = b.x_max.max(x);
             b.y_min = b.y_min.min(y);
-            b.y_max = b.y_max.max(y)
+            b.y_max = b.y_max.max(y);
         } else {
             bounds = Some(Bounds {
                 x_min: x,
                 y_min: y,
                 x_max: x,
                 y_max: y,
-            })
+            });
         }
     }
     Ok(bounds)
 }
+
+/// Encodes `Outline` into a simple TrueType `glyf` record using explicit 16-bit signed coordinate
+/// deltas (`flags` bit 0 for on-curve), returning `(bytes, total_points, contour_count)`.
 fn encode_outline(o: &Outline) -> Result<(Vec<u8>, u16, u16)> {
     let count = u16::try_from(o.contours.len()).map_err(|_| invalid())?;
     if count > i16::MAX as u16 {
@@ -466,7 +551,7 @@ fn encode_outline(o: &Outline) -> Result<(Vec<u8>, u16, u16)> {
     };
     push16(&mut out, count);
     for v in [b.x_min, b.y_min, b.x_max, b.y_max] {
-        push16(&mut out, v as u16)
+        push16(&mut out, v as u16);
     }
     let mut points = 0usize;
     for c in &o.contours {
@@ -474,28 +559,32 @@ fn encode_outline(o: &Outline) -> Result<(Vec<u8>, u16, u16)> {
             return Err(invalid());
         }
         points = points.checked_add(c.len()).ok_or_else(invalid)?;
-        push16(&mut out, u16::try_from(points - 1).map_err(|_| invalid())?)
+        push16(&mut out, u16::try_from(points - 1).map_err(|_| invalid())?);
     }
     push16(&mut out, 0);
     for p in o.contours.iter().flatten() {
-        out.push(if p.on_curve { 1 } else { 0 })
+        out.push(if p.on_curve { 1 } else { 0 });
     }
     let mut prev = 0i32;
     for p in o.contours.iter().flatten() {
         let v = coord(p.x)? as i32;
         let delta = i16::try_from(v - prev).map_err(|_| invalid())?;
         push16(&mut out, delta as u16);
-        prev = v
+        prev = v;
     }
     prev = 0;
     for p in o.contours.iter().flatten() {
         let v = coord(p.y)? as i32;
         let delta = i16::try_from(v - prev).map_err(|_| invalid())?;
         push16(&mut out, delta as u16);
-        prev = v
+        prev = v;
     }
     Ok((out, u16::try_from(points).map_err(|_| invalid())?, count))
 }
+
+/// Synthesizes a new `cmap` table combining existing Unicode mappings with newly appended glyphs
+/// across Format 4 (`(3, 1)` BMP delta segments) and Format 12 (`(3, 10)` UCS-4 groups) while
+/// preserving non-Unicode platform subtables.
 fn build_cmap(font: &Font) -> Result<Vec<u8>> {
     let face = font.face()?;
     let mut mapping = BTreeMap::new();
@@ -545,20 +634,20 @@ fn build_cmap(font: &Font) -> Result<Vec<u8>> {
         pow.trailing_zeros() as u16,
         n * 2 - pow * 2,
     ] {
-        push16(&mut f4, v)
+        push16(&mut f4, v);
     }
     for s in &segments {
-        push16(&mut f4, s.1)
+        push16(&mut f4, s.1);
     }
     push16(&mut f4, 0);
     for s in &segments {
-        push16(&mut f4, s.0)
+        push16(&mut f4, s.0);
     }
     for s in &segments {
-        push16(&mut f4, s.2)
+        push16(&mut f4, s.2);
     }
     for _ in &segments {
-        push16(&mut f4, 0)
+        push16(&mut f4, 0);
     }
     let mut groups: Vec<(u32, u32, u32)> = Vec::new();
     for (&c, &g) in &mapping {
@@ -583,7 +672,7 @@ fn build_cmap(font: &Font) -> Result<Vec<u8>> {
     for (a, b, g) in groups {
         push32(&mut f12, a);
         push32(&mut f12, b);
-        push32(&mut f12, g)
+        push32(&mut f12, g);
     }
     let original = font.tables.get(b"cmap").ok_or_else(invalid)?;
     let count = usize::from(u16at(original, 2)?);
@@ -629,15 +718,19 @@ fn build_cmap(font: &Font) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Computes the OpenType 32-bit big-endian wrapping word sum of `data` (zero-padded to 4 bytes).
 fn checksum(data: &[u8]) -> u32 {
     let mut sum = 0u32;
     for chunk in data.chunks(4) {
         let mut b = [0; 4];
         b[..chunk.len()].copy_from_slice(chunk);
-        sum = sum.wrapping_add(u32::from_be_bytes(b))
+        sum = sum.wrapping_add(u32::from_be_bytes(b));
     }
     sum
 }
+
+/// Serializes sorted `sfnt` tables into a complete `.ttf` binary and writes the OpenType
+/// `0xB1B0_AFBA - file_checksum` magic adjustment into `head + 8`.
 fn serialize(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Result<Vec<u8>> {
     let n = u16::try_from(tables.len()).map_err(|_| invalid())?;
     if n == 0 || n > u16::MAX / 16 {
@@ -647,7 +740,7 @@ fn serialize(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     push32(&mut out, 0x10000);
     for v in [n, pow * 16, pow.trailing_zeros() as u16, n * 16 - pow * 16] {
-        push16(&mut out, v)
+        push16(&mut out, v);
     }
     let mut offset = 12 + tables.len() * 16;
     let mut head_offset = None;
@@ -657,7 +750,7 @@ fn serialize(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Result<Vec<u8>> {
         push32(&mut out, u32::try_from(offset).map_err(|_| invalid())?);
         push32(&mut out, u32::try_from(data.len()).map_err(|_| invalid())?);
         if tag == b"head" {
-            head_offset = Some(offset)
+            head_offset = Some(offset);
         }
         offset = offset
             .checked_add((data.len() + 3) & !3)
@@ -666,10 +759,30 @@ fn serialize(tables: &BTreeMap<[u8; 4], Vec<u8>>) -> Result<Vec<u8>> {
     for data in tables.values() {
         out.extend(data);
         while out.len() % 4 != 0 {
-            out.push(0)
+            out.push(0);
         }
     }
     let adjustment = 0xb1b0_afbau32.wrapping_sub(checksum(&out));
     put32(&mut out, head_offset.ok_or_else(invalid)? + 8, adjustment);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collector_flags_commands_before_move_to_instead_of_panicking() {
+        let mut c = Collector::default();
+        c.line_to(10.0, 20.0);
+        assert!(c.1);
+
+        let mut c2 = Collector::default();
+        c2.quad_to(1.0, 2.0, 3.0, 4.0);
+        assert!(c2.1);
+
+        let mut c3 = Collector::default();
+        c3.close();
+        assert!(c3.1);
+    }
 }
