@@ -1,4 +1,10 @@
-//! Split from the old `input.rs` (issue #356).
+//! Wall-clock `NX_INPUT_SCRIPT` / `NX_INPUT_RECORD` replay & recording and aspect-adaptive
+//! on-screen touch overlay geometry (split from `input.rs` in issue #356).
+//!
+//! Anchors left-side controls (D-pad, `L`/`ZL`) to the left screen edge, right-side controls
+//! (diamond `A`/`B`/`X`/`Y`, `R`/`ZR`, and optional camera right stick) to the right edge, and
+//! `+`/`-`/Settings to top-center so a `16:9` reference layout scales cleanly across `4:3` tablets
+//! and `21:9` phones without distorting circular hit targets.
 
 #[allow(unused_imports)]
 use super::*;
@@ -555,7 +561,8 @@ pub(crate) fn wonder_buttons() -> &'static Vec<AcnhTouchButton> {
                 }
                 let Some((name, coords)) = item.split_once(':') else {
                     continue;
-                };
+                }
+                ;
                 let mut parts = coords.split(',');
                 let (Some(xs), Some(ys), Some(rs)) = (parts.next(), parts.next(), parts.next())
                 else {

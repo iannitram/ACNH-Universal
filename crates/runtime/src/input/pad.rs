@@ -1,4 +1,11 @@
-//! Split from the old `input.rs` (issue #356).
+//! `nn::hid` controller (`Npad`), keyboard, mouse-touch, and frame-accurate `NX_INPUT` automation
+//! state machines (split from `input.rs` in issue #356).
+//!
+//! Multiplexes up to 4 connected gamepads (`K_MAX_PLAYERS`), synthesizes digital directional bits
+//! (`K_STICK_L_*` / `K_STICK_R_*`) from analog thumbstick axes at 50% deflection, switches host
+//! keyboard keys between controller emulation and `nn::swkbd` typing mode (`set_text_entry`), and
+//! merges mouse clicks, mobile multi-touch `FingerQueue` events, and live `$DATA_ROOT/input_live`
+//! test scripts into Horizon `TouchScreenState` samples.
 
 #[allow(unused_imports)]
 use super::*;
