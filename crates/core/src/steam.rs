@@ -249,7 +249,7 @@ fn entry_app_id(fields: &[(String, Value)]) -> Option<u32> {
 /// Add `s` to a shortcuts.vdf document and return its app id and the app ids of the older
 /// launcher entries it replaced. An entry is replaced when it has the same "appid", or the same
 /// "AppName" and an "Exe" the launcher itself uses (`acnh-app` in any folder, or an AppImage;
-/// see [`is_launcher_exe`]): moving the launcher (AppImage to the packed folder, an install
+/// see `is_launcher_exe`): moving the launcher (AppImage to the packed folder, an install
 /// folder to `~/Applications`) changes the app id, and the old entry must not stay beside the
 /// new one. Every such entry goes, so exactly one is left. The new entry takes
 /// the place of the first one it replaces; else it goes last. Other entries keep their order. An

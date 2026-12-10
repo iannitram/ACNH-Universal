@@ -1,12 +1,19 @@
-//! SARC archives (issue 1.29): the reader and the big-endian rewrite of upstream's
-//! `tools/sarc_endian.py`. ACNH's own archives are big-endian (`\xFE\xFF`); a tool that wrote
-//! little-endian ones (`\xFF\xFE`) crashed the game at boot, which sizes its buffer from the
-//! zstd frame. `big_endian` changes the headers and compression only: the members stay where
-//! they were, byte for byte.
+//! Nintendo `SARC` archive parser and endianness normalizer (port of `tools/sarc_endian.py`).
 //!
-//! The archive layout read here is the one `tools/sarc_endian.py` uses: the SARC header
-//! (`0x14` bytes), then SFAT (its own header plus `count` nodes of `0x10`), then SFNT (its
-//! header plus the NUL-terminated names, padded until `data_offset`), then the member data.
+//! *Animal Crossing: New Horizons* expects big-endian (`0xFEFF` BOM) `SARC` containers; external
+//! modding tools frequently emit little-endian (`0xFFFE`) headers, crashing the game on boot when
+//! sizing buffers from `zstd` frames. `big_endian` rewrites the `SARC`, `SFAT`, and `SFNT` headers
+//! in big-endian byte order while leaving member payload bytes untouched at their exact offsets.
+//!
+//! # Wire Layout
+//!
+//! ```text
+//! [0x00..0x14] SARC Header: "SARC" | hdr_len(u16=0x14) | bom(u16) | file_size(u32) | data_off(u32) | ver(u16) | res(u16)
+//! [0x14..    ] SFAT Header: "SFAT" | hdr_len(u16=0x0C) | count(u16) | hash_key(u32)
+//! [0x20..    ] SFAT Nodes : count * 0x10 bytes { name_hash: u32, attr_name_off: u32, data_start: u32, data_end: u32 }
+//! [..data_off] SFNT Table : "SFNT" | hdr_len(u16=0x08) | res(u16) | 4-byte-aligned NUL-terminated member paths
+//! [data_off..] Member Data: Raw member payloads addressed by [data_off + start .. data_off + end]
+//! ```
 
 use crate::error::{Error, Result};
 use std::fmt;
