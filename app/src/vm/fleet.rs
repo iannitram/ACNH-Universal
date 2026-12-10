@@ -248,7 +248,7 @@ pub struct HubState {
 }
 
 impl HubState {
-    /// "<device> wants to pair: <digits>" while a device waits, else empty.
+    /// `"<device> wants to pair: <digits>"` while a device waits, else empty.
     pub fn waiting_line(&self) -> String {
         match &self.role {
             HubRole::Pairing { device, digits } => format!("{device} wants to pair: {digits}"),

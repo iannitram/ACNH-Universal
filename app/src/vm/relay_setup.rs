@@ -42,7 +42,7 @@ pub struct Account {
 }
 
 impl Account {
-    /// "Nextcloud, alex at https://cloud.example.org" or "Dropbox, name@example.org".
+    /// `"Nextcloud, alex at https://cloud.example.org"` or `"Dropbox, name@example.org"`.
     pub fn summary(&self) -> String {
         match &self.address {
             Some(address) => format!("{}, {} at {address}", self.service.label(), self.name),
