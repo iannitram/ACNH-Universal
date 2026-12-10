@@ -1,4 +1,6 @@
-//! Split from the old `saves.rs` (issue #356).
+//! Crash-safe `save:/` transactional directory staging, `fsync` tree durability, in-play session
+//! locks, and ACNH `main.dat` / `mainHeader.dat` header inspection (split from `saves.rs` in
+//! issue #356).
 
 #[allow(unused_imports)]
 use super::*;
@@ -620,7 +622,7 @@ pub(crate) fn last_modified_str(device_save: &Path) -> String {
     };
     let lt = local_time_from_posix(posix);
     format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
+        "{:04}-{:02}-{:02} {:02}:{02}",
         lt.year, lt.month, lt.day, lt.hour, lt.minute
     )
 }
