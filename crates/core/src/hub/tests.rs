@@ -1,3 +1,6 @@
+//! Unit tests for build-hub network fencing, TCP socket timeouts, and mDNS record filtering.
+#![cfg(test)]
+
 use super::*;
 
 #[test]

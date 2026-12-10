@@ -302,7 +302,8 @@ fn derive_pairing(
     digits.update(b"acnh-universal/hub/pair/v2/digits");
     digits.update(transcript);
     let digits = digits.finalize();
-    let value = u64::from_be_bytes(digits[..8].try_into().expect("eight bytes"));
+    let [d0, d1, d2, d3, d4, d5, d6, d7, ..] = <[u8; 32]>::from(digits);
+    let value = u64::from_be_bytes([d0, d1, d2, d3, d4, d5, d6, d7]);
     let keys = Hkdf::<Sha256>::new(Some(&transcript), shared.as_bytes());
     let mut peer_key = [0; 32];
     let mut confirm_key = [0; 32];
@@ -437,8 +438,9 @@ impl<C: Clock> DeviceAttempt<C> {
         t.flush()?;
         let mut opening = [0; 64];
         t.read_exact(&mut opening)?;
-        let hub_key: [u8; 32] = opening[..32].try_into().expect("32 bytes");
-        let hub_nonce: [u8; 32] = opening[32..].try_into().expect("32 bytes");
+        let (mut hub_key, mut hub_nonce) = ([0u8; 32], [0u8; 32]);
+        hub_key.copy_from_slice(&opening[..32]);
+        hub_nonce.copy_from_slice(&opening[32..]);
         let shared = MontgomeryPoint(hub_key).mul_clamped(secret);
         // The hub chose its key before it saw ours; a different opening is a man in the middle.
         let derived = if commitment(&hub_key, &hub_nonce) == commit {
@@ -588,8 +590,9 @@ fn hub_exchange<'a, C: Clock + 'a>(
     read_version(t)?;
     let mut offer = [0; 64];
     t.read_exact(&mut offer)?;
-    let device_key: [u8; 32] = offer[..32].try_into().expect("32 bytes");
-    let device_nonce: [u8; 32] = offer[32..].try_into().expect("32 bytes");
+    let (mut device_key, mut device_nonce) = ([0u8; 32], [0u8; 32]);
+    device_key.copy_from_slice(&offer[..32]);
+    device_nonce.copy_from_slice(&offer[32..]);
     t.write_all(&key)?;
     t.write_all(&nonce)?;
     t.flush()?;

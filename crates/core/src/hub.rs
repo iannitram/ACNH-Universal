@@ -4,9 +4,26 @@
 // crates/core/src/hub.rs (discovery/transport: 27-285, authenticated resumable transfer:
 // 546-1136). See NOTICE for the MIT notice. Pairing (287-544 there, six-digit SPAKE2) was
 // replaced by our own numeric comparison in hub/pair.rs (#822).
-//! The build hub on the home network (SPEC.md M11; docs/adr/0004-build-hubs.md): find a hub,
-//! pair with it once, and transfer player bundles or prepared Android data. The `hub` feature
-//! enables both protocols. TCP checks that addresses are on the home network or the owner's tailnet.
+//! Authenticated build-hub discovery, pairing, and resumable chunked transfer
+//! (`SPEC.md` M11; `docs/adr/0004-build-hubs.md`).
+//!
+//! # Architecture & Wire Security
+//!
+//! - **Home/Tailnet Address Fence (`is_home_network`, [`TcpTransport`])**: Every inbound and
+//!   outbound TCP socket is checked before a single byte moves so builds only travel across
+//!   loopback, RFC 1918 / RFC 4193 private LANs, link-local subnets, or Carrier-Grade NAT /
+//!   Tailscale (`100.64.0.0/10`) addresses.
+//! - **Discovery (`_acnh-universal._tcp.local.`)**: When the `hub` Cargo feature is enabled,
+//!   hubs announce supported [`Os`] targets over mDNS while `resolved_hubs` filters out any
+//!   non-home IP records or malformed TXT payloads.
+//! - **Mutual Handshake & AEAD Framing (`handshake_for`, `Channel`)**: Paired peers prove
+//!   possession of their shared 256-bit pairing key over fresh server/client salts and target
+//!   labels (`server-proof` / `client-proof`), then derive directional ChaCha20-Poly1305 keys
+//!   with non-wrapping 64-bit sequence nonces.
+//! - **Crash-Safe Resumable Pulls ([`serve`], [`pull`])**: Transfers split files into
+//!   fixed-size chunks bound by AEAD AAD (`chunk/v1/<manifest_sha256>/<file_idx>/<chunk_idx>/<size>/<path>`).
+//!   Verified chunks are cached atomically with an HMAC receipt under `.hub-transfer/` so
+//!   interrupted pulls resume without re-downloading intact chunks or exposing partial trees.
 
 use crate::bundle::{self, Bundle, BundleFile};
 use crate::error::{Error, Result};
@@ -845,11 +862,12 @@ fn serve_inner(t: &mut dyn Transport, peer: &Peer, builds: &Path, target: Os) ->
             channel.send(t, &digest, vec![1])?;
             return Ok(b);
         }
-        if request.len() != 13 || request[0] != 0 {
+        // Chunk request frame: tag 0x00 || u32_be(file_index) || u64_be(chunk_index).
+        let [0, f0, f1, f2, f3, i0, i1, i2, i3, i4, i5, i6, i7] = request.as_slice() else {
             return Err(hub_error("invalid chunk request"));
-        }
-        let file_index = u32::from_be_bytes(request[1..5].try_into().unwrap());
-        let index = u64::from_be_bytes(request[5..13].try_into().unwrap());
+        };
+        let file_index = u32::from_be_bytes([*f0, *f1, *f2, *f3]);
+        let index = u64::from_be_bytes([*i0, *i1, *i2, *i3, *i4, *i5, *i6, *i7]);
         if last.is_some_and(|previous| previous >= (file_index, index)) {
             return Err(hub_error("repeated or out-of-order chunk request"));
         }

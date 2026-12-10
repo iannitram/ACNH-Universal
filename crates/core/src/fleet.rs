@@ -51,9 +51,11 @@ pub fn drift(here: &DeviceRecord, saved_by: &DeviceRecord) -> Drift {
 }
 
 /// The warning the Continue screen shows, or `None` for `Drift::None`:
-/// `Version`: "<device> made this save with version <theirs>; this device has <ours>. Put
-/// the same version on both, or the game may refuse the island." `Build`: "<device> made this
-/// save with another build of ACNH Universal. Update this device first, or play on."
+/// - `Version`: `"<device> made this save with version <theirs>; this device has <ours>. Put
+///   the same version on both, or the game may refuse the island."`
+/// - `Build`: `"<device> made this save with another build of ACNH Universal. Update this
+///   device first, or play on."`
+///
 /// `<device>` is `saved_by.device`.
 pub fn warning(drift: &Drift, saved_by: &DeviceRecord) -> Option<String> {
     match drift {
