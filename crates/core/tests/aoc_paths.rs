@@ -1,3 +1,4 @@
+//! Integration tests for add-on content (`aoc/`, Happy Home Paradise DLC `1000`) discovery and preservation (`#500`).
 // Add-on paths (issue #500): Happy Home Paradise is add-on 1000, and a preparation keeps
 // everything already in `aoc/`. The folders are made up here: empty files and a made-up NSO
 // header; no game data (M14).

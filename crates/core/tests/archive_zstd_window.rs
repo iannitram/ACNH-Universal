@@ -1,3 +1,4 @@
+//! Integration tests for pure-Rust `zstd` archive extraction across large window sizes (`acnh_core::archive`).
 use std::fs;
 
 use acnh_core::archive::{extract, Kind};

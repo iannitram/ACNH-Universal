@@ -1,3 +1,4 @@
+//! Integration tests for ranged manifest/payload downloads, SHA-256 verification, ABI gating, and resume (`appgame::download`).
 use acnh_core::appgame::{
     download, DownloadTransport, Manifest, ManifestFile, Watched, GAME_DIR, PARTIAL_DIR,
 };

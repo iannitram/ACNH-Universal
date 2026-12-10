@@ -1,3 +1,4 @@
+//! Crash-consistency tests simulating interruption between every rename step of `bundle::install` so island saves are never lost.
 // Interrupted installs (issue 1.42): a kill between any two renames of `bundle::install`
 // must leave the island in the old install or the new one, and the next run recovers.
 use acnh_core::bundle::{install, recover_install, Bundle, BundleFile};
