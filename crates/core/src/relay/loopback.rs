@@ -102,6 +102,22 @@ pub fn join_ports(ports: &[u16]) -> String {
     }
 }
 
+/// Format a [`LoopbackError`] from [`Loopback::bind_first`] as a user-facing sentence naming the
+/// busy sign-in port(s) (`#818`).
+pub fn format_bind_error(error: &LoopbackError) -> String {
+    match error {
+        LoopbackError::PortInUse(ports) if ports.len() == 1 => format!(
+            "Another program is using the sign-in port {}. Close it and try again.",
+            ports[0]
+        ),
+        LoopbackError::PortInUse(ports) => format!(
+            "Other programs are using the sign-in ports {}. Close them and try again.",
+            join_ports(ports)
+        ),
+        _ => "The sign-in could not listen for the browser. Try again.".into(),
+    }
+}
+
 /// A bound loopback listener waiting for the browser's OAuth redirect on `127.0.0.1`.
 pub struct Loopback {
     listener: TcpListener,
@@ -356,7 +372,7 @@ mod tests {
         assert!(is_redirect_target("/?code=abc&state=xyz"));
         assert!(is_redirect_target("/?error=access_denied&state=xyz"));
         assert!(!is_redirect_target("/favicon.ico"));
-        assert!(!is_redirect_target("/other?code=abc"));
+        assert!(!is_redirect_target("/other?code=nope"));
         assert!(!is_redirect_target("/?state=xyz"));
         assert_eq!(parse_request_target(""), None);
     }

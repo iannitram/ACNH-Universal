@@ -1,11 +1,23 @@
-//! The save-sync login as one private file under the launcher's data folder (macOS, issue
-//! #431): the owner chose a file only their account can read over the login keychain, whose
-//! item is tied to each self-signed build's code hash and so asks again after every update.
+//! Private JSON credential-file backend for `save-relay` (`macOS` login file `#431` and
+//! `Android` app-sandbox credential file `#81`).
 //!
-//! The file is a JSON object `{ "<account>": "<secret>", ... }`. Every change writes a `0600`
-//! temp file in the same folder, syncs it, and renames it over the target, so a crash leaves the
-//! old file or the new one, never a half-written secret. The folder is made `0700` when it is
-//! created. A file that does not read is an error that never carries its bytes.
+//! # Why a Private File Alongside Keychains?
+//!
+//! - On **macOS**, self-signed / ad-hoc builds change code hash on every update, which causes
+//!   macOS Login Keychain ACLs to re-prompt on every build; storing credentials in a `0600` file
+//!   inside a `0700` user-owned folder (`<data>/save-sync-login.json`) avoids recurring prompts
+//!   while [`MigratingStore`] performs a one-time migration out of the keychain.
+//! - On **Android**, the app's private files directory (`Context.getFilesDir()`) is kernel-isolated
+//!   per UID (`#81`); [`FileStore::android_app`] reuses this exact crash-safe JSON store without
+//!   duplicating serialization, locking, or atomic-rename logic in `acnh-runtime`.
+//!
+//! # Crash & Leak Safety
+//!
+//! The file stores a JSON object `{ "<account>": "<secret>", ... }`. Every mutation acquires an
+//! in-process [`Mutex`], stages a fresh `0600` temporary file in the same directory via
+//! [`crate::platform::atomic_write_with`], flushes to disk, and atomically renames over the target
+//! so a crash leaves either the previous file or the new file — never a truncated secret. Parse or
+//! I/O failures report only *what* went wrong, never echoing raw bytes, paths, or tokens.
 
 use save_relay::creds::{CredentialStore, Secret};
 use save_relay::{Error, Result};
@@ -13,25 +25,26 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-/// The name of the login file under `AppDirs::data`.
+/// Default login filename under [`crate::platform::AppDirs::data`] on desktop (`macOS`).
 pub const LOGIN_FILE: &str = "save-sync-login.json";
 
-/// One change at a time within the process (the sign-in on one thread, a push on another).
+/// Serializes concurrent in-process reads/writes (e.g. UI sign-in thread vs. background push).
 static FILE_STORE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock() -> MutexGuard<'static, ()> {
     FILE_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// An error for the person, from what failed only: never the file's bytes or a secret.
-fn store_error(what: &str) -> Error {
-    Error::Credentials(format!("the save sync login file {what}"))
-}
-
-/// The save-relay login in one private file; the constructor takes its path, so tests pass a
-/// temp path. `Debug` shows the path only.
+/// Private JSON file implementing [`CredentialStore`].
+///
+/// Use [`FileStore::new`] on desktop (`kind() == "file"`, deletes the file once the last account
+/// is removed) and [`FileStore::android_app`] in the Android runtime (`kind() == "android-app-file"`).
+/// `Debug` prints only `path`, never stored secrets.
 pub struct FileStore {
     path: PathBuf,
+    kind: &'static str,
+    subject: &'static str,
+    remove_when_empty: bool,
 }
 
 impl std::fmt::Debug for FileStore {
@@ -43,42 +56,114 @@ impl std::fmt::Debug for FileStore {
 }
 
 impl FileStore {
-    /// The store at `path` (usually `<data>/save-sync-login.json`).
+    /// Open the desktop login store at `path` (typically `<data>/save-sync-login.json`).
     pub fn new(path: impl Into<PathBuf>) -> FileStore {
-        FileStore { path: path.into() }
+        FileStore {
+            path: path.into(),
+            kind: "file",
+            subject: "the save sync login file",
+            remove_when_empty: true,
+        }
     }
 
-    /// The file this store reads and writes.
+    /// Open the Android app-sandbox credential store at `path`
+    /// (`<files>/save-relay-credentials.json`, `kind() == "android-app-file"`).
+    pub fn android_app(path: impl Into<PathBuf>) -> FileStore {
+        FileStore {
+            path: path.into(),
+            kind: "android-app-file",
+            subject: "the app's credential file",
+            remove_when_empty: false,
+        }
+    }
+
+    /// Path of the JSON file backing this store.
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    /// Return the secret of the lexicographically first account starting with `prefix`, if any.
+    ///
+    /// Used on Android when retaining a Dropbox download token across "Turn off save sync".
+    pub fn first_with_prefix(&self, prefix: &str) -> Result<Option<Secret>> {
+        let _one = lock();
+        Ok(self
+            .load()?
+            .into_iter()
+            .find(|(account, _)| account.starts_with(prefix))
+            .map(|(_, secret)| Secret::new(secret)))
+    }
+
+    /// Keep only entries whose account name appears in `accounts`, rewriting atomically if changed.
+    ///
+    /// An unreadable or corrupt file returns an error without modifying disk so callers can decide
+    /// whether to call [`FileStore::remove`].
+    pub fn retain(&self, accounts: &[&str]) -> Result<()> {
+        let _one = lock();
+        let mut all = self.load()?;
+        let before = all.len();
+        all.retain(|account, _| accounts.contains(&account.as_str()));
+        if all.len() == before {
+            return Ok(());
+        }
+        self.write_or_clear(&all)
+    }
+
+    /// Unconditionally remove the entire credential file (treating `NotFound` as success).
+    pub fn remove(&self) -> Result<()> {
+        let _one = lock();
+        self.remove_unlocked()
+    }
+
+    fn store_error(&self, what: &str) -> Error {
+        Error::Credentials(format!("{} {what}", self.subject))
+    }
+
+    fn remove_unlocked(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(self.store_error("cannot be removed")),
+        }
+    }
+
     fn load(&self) -> Result<BTreeMap<String, String>> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| store_error("does not read")),
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|_| self.store_error("does not read"))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(_) => Err(store_error("cannot be read")),
+            Err(_) => Err(self.store_error("cannot be read")),
         }
     }
 
     fn save(&self, all: &BTreeMap<String, String>) -> Result<()> {
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        create_private_dir(parent)?;
-        let bytes = serde_json::to_vec(all).map_err(|_| store_error("cannot be written"))?;
+        create_private_dir(parent, self.subject)?;
+        let bytes = serde_json::to_vec(all).map_err(|_| self.store_error("cannot be written"))?;
         crate::platform::atomic_write_with(&self.path, parent, |file| {
             use std::io::Write;
             file.write_all(&bytes)?;
             Ok(())
         })
-        .map_err(|_| store_error("cannot be written"))
+        .map_err(|_| self.store_error("cannot be written"))
+    }
+
+    fn write_or_clear(&self, all: &BTreeMap<String, String>) -> Result<()> {
+        if self.remove_when_empty && all.is_empty() {
+            self.remove_unlocked()
+        } else {
+            self.save(all)
+        }
     }
 }
 
-/// Make `dir` if it is missing, with mode `0700` on Unix. An existing folder is left as it is.
-fn create_private_dir(dir: &Path) -> Result<()> {
+/// Ensure `dir` exists, creating missing directories with mode `0700` on Unix.
+fn create_private_dir(dir: &Path, subject: &str) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
+    let err = || Error::Credentials(format!("{subject} folder cannot be made"));
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -86,14 +171,11 @@ fn create_private_dir(dir: &Path) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder
-        .create(dir)
-        .map_err(|_| store_error("folder cannot be made"))?;
+    builder.create(dir).map_err(|_| err())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|_| store_error("folder cannot be made"))?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|_| err())?;
     }
     Ok(())
 }
@@ -117,33 +199,26 @@ impl CredentialStore for FileStore {
         if all.remove(account).is_none() {
             return Ok(());
         }
-        if all.is_empty() {
-            match std::fs::remove_file(&self.path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(_) => Err(store_error("cannot be removed")),
-            }
-        } else {
-            self.save(&all)
-        }
+        self.write_or_clear(&all)
     }
 
     fn kind(&self) -> &'static str {
-        "file"
+        self.kind
     }
 }
 
-/// A file store with the old keychain behind it: reads come from the file first, and a secret
-/// found only in the keychain is moved into the file once (the last keychain prompt on macOS)
-/// and then deleted from the keychain. Writes go to the file only; deletes go to both, with a
-/// keychain failure ignored. `kind()` is `"file"`.
+/// Two-tier credential store that reads [`FileStore`] first and transparently migrates any
+/// legacy secret found in `keychain` into the private file on first access (`#431`).
+///
+/// Writes go exclusively to [`FileStore`]; deletes clear both stores (ignoring keychain cleanup
+/// errors once the authoritative file entry is gone).
 pub struct MigratingStore<K: CredentialStore> {
     file: FileStore,
     keychain: K,
 }
 
 impl<K: CredentialStore> MigratingStore<K> {
-    /// The file over the keychain (or, in tests, over any `CredentialStore`).
+    /// Layer `file` in front of `keychain` (OS login keychain in production, `MemoryStore` in tests).
     pub fn new(file: FileStore, keychain: K) -> MigratingStore<K> {
         MigratingStore { file, keychain }
     }

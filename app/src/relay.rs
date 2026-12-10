@@ -85,25 +85,13 @@ pub fn choose(
 /// This machine's relay: save-relay's own folders, the system credential store and the network.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn system() -> SharedRelay {
-    opened_each_step(|| match save_relay::platform::PathVars::current() {
-        Ok(vars) => {
-            let core_vars = acnh_core::platform::Vars {
-                home: vars.home.clone(),
-                data: vars.data.clone(),
-                config: vars.config.clone(),
-            };
-            let core_dirs = acnh_core::platform::AppDirs::for_os(
-                acnh_core::platform::Os::current(),
-                &core_vars,
-            );
-            let creds = acnh_core::relay::system_credentials(&core_dirs);
-            choose(
-                &save_relay::platform::AppDirs::from_vars(&vars),
-                &*creds,
-                Arc::new(save_relay::http::UreqTransport::new()),
-            )
-        }
-        Err(error) => Box::new(RelayFailed(Error::Saves(error.to_string()))),
+    opened_each_step(|| match acnh_core::relay::system_dirs_and_credentials() {
+        Ok((relay_dirs, _core_dirs, creds)) => choose(
+            &relay_dirs,
+            &*creds,
+            Arc::new(save_relay::http::UreqTransport::new()),
+        ),
+        Err(error) => Box::new(RelayFailed(error)),
     })
 }
 

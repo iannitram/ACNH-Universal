@@ -1,4 +1,9 @@
-//! The cloud-folder stream of a prepared game: Dropbox upload and download over `ureq`.
+//! Streaming Dropbox Content-API uploader and ranged downloader (`cloud-stream` Cargo feature).
+//!
+//! Streams multi-gigabyte prepared game bundles (`romfs.pak`, `spirv.pak`, `libacnh_game.so`)
+//! directly between disk and `https://content.dropboxapi.com/2/files` in bounded `1 MiB` I/O
+//! buffers (`64 MiB` upload-session chunks, `4 MiB` SHA-256 block-hash verification) with
+//! automatic OAuth bearer-token refresh on HTTP `401`.
 
 use super::*;
 use sha2::{Digest, Sha256};
