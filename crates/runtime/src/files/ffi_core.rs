@@ -1,4 +1,6 @@
-//! Split from the old `files.rs` (issue #356).
+//! Core `nn::fs` C-ABI operations: mount lifecycle (`rom:/`, `save:/`, device save, BCAT), virtual
+//! file overrides, file/directory handles, and LayeredFS -> `romfs.pak` -> host path reads (split
+//! from `files.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;

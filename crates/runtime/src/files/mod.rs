@@ -3,6 +3,20 @@
 //! ported from `runtime/src/hle_fs.cpp`, `runtime/src/game_folder.cpp`, and
 //! `runtime/src/mod_fetch.cpp`.
 //!
+//! # Virtual Mount & LayeredFS Resolution Order
+//!
+//! When ACNH opens a read-only asset (`rom:/...`), the runtime resolves it in highest-priority
+//! order without modifying the user's base game dump:
+//! 1. **Active LayeredFS Mods (`$DATA_ROOT/mods/<mod_id>/romfs/...`)** enabled via `NX_MODS` or
+//!    `settings.ini` (such as `speedfix60` BCSV timing tables or texture packs).
+//! 2. **Packed Single-File RomFS (`$GAME_ROOT/romfs.pak`, `NXRP` v1 header)**: Memory-efficient
+//!    indexed archive mapping UTF-8 relative paths to `(offset, byte_len)` pairs so mobile OSes
+//!    avoid extracting tens of thousands of loose files.
+//! 3. **Extracted RomFS Directory (`$GAME_ROOT/romfs/...`)**: Direct host-filesystem fallback.
+//!
+//! Mutable island and villager persistence (`save:/...`, `bcat:/...`) routes into `$DATA_ROOT/user`
+//! alongside atomic directory-swap backups managed by [`crate::saves`].
+//!
 //! `runtime/src/files_wrapper.cpp` provides the thin C++ host callbacks (`data_root`,
 //! `game_root`, `log`, `current_thread_id`, `monotonic_ns`, `trace_enabled`,
 //! `discord_presence_file`, `glyph_override`, `read_asset`), registers the `NX_HLE`
@@ -522,8 +536,9 @@ pub(crate) fn parse_pak(path: &Path) -> Option<Pak> {
             return None;
         }
         let entry_path = String::from_utf8_lossy(&path_buf).into_owned();
-        let off = i64::from_le_bytes(meta_buf[0..8].try_into().unwrap());
-        let size = i64::from_le_bytes(meta_buf[8..16].try_into().unwrap());
+        let [o0, o1, o2, o3, o4, o5, o6, o7, s0, s1, s2, s3, s4, s5, s6, s7] = meta_buf;
+        let off = i64::from_le_bytes([o0, o1, o2, o3, o4, o5, o6, o7]);
+        let size = i64::from_le_bytes([s0, s1, s2, s3, s4, s5, s6, s7]);
         files.insert(entry_path.clone(), (off, size));
 
         let mut child = entry_path;
@@ -613,7 +628,7 @@ pub(crate) fn mod_roots() -> Vec<PathBuf> {
     mod_roots_from(&list, &data_root())
 }
 
-/// The mods of `list` (NX_MODS: comma-separated names) installed under `dr`/mods/<name>/romfs, in order.
+/// The mods of `list` (`NX_MODS`: comma-separated names) installed under `dr/mods/<name>/romfs`, in order.
 pub(crate) fn mod_roots_from(list: &str, dr: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for raw in list.split(',') {
