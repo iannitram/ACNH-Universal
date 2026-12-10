@@ -1,5 +1,9 @@
-//! The hidden `acnh-universal dev` commands: the build tools the old developer scripts used to
-//! run, in Rust (SPEC.md M13). The CLI layer only parses the arguments; the work is here.
+//! Maintainer & developer build-tooling commands (`acnh-universal dev`, `SPEC.md` M13).
+//!
+//! Pure-Rust replacements for legacy developer shell scripts: fetching and trimming the
+//! pinned Zig cross-compiler (`fetch-zig`), verifying third-party SPDX notices and license
+//! templates, and inspecting prepared build trees. Emits structured [`DevNote`] events rather than
+//! writing to stdout/stderr directly (`tests/no_prints.rs`).
 
 use super::*;
 use crate::archive;
@@ -187,7 +191,7 @@ pub fn dev_fetch_zig_sizes(root: &Path) -> Result<()> {
     write_sizes(&absolute_path(root)?)
 }
 
-/// `sizes.txt`: "<size>\t<path>" for every file (relative, '/' separated), sorted by path;
+/// `sizes.txt`: `"<size>\t<path>"` for every file (relative, '/' separated), sorted by path;
 /// `sizes.txt` itself left out. The preparation's `check_toolchain` reads it.
 fn write_sizes(root: &Path) -> Result<()> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<()> {
