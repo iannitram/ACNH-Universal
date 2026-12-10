@@ -73,7 +73,7 @@ const SCAN_NS: u64 = 2_000_000_000;
 /// A thread joins when it was on a CPU this share of the time since the last scan (and leaves below it).
 const BUSY_SHARE: f64 = 0.10;
 
-/// Each thread of this process and its CPU ticks so far (utime + stime, /proc/self/task/<tid>/stat).
+/// Each thread of this process and its CPU ticks so far (`utime + stime`, `/proc/self/task/<tid>/stat`).
 fn thread_ticks() -> Vec<(i32, u64)> {
     let mut out = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
