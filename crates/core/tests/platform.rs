@@ -1,3 +1,4 @@
+//! Integration tests for `Os` key mapping and environment-driven `Vars` / `AppDirs` folder resolution across Linux, Windows, macOS, iOS, and Android.
 // Locked tests for platform (issue 1.01: OS keys and folders from environment variables).
 use acnh_core::platform::{AppDirs, Os, Vars, ALL_OS};
 use acnh_core::Error;

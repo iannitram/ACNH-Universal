@@ -1,3 +1,4 @@
+//! Integration tests for big-endian `Yaz0` LZ77 decompression against synthetic literal and back-reference streams (`SPEC.md` M13).
 // Locked tests for maxwell::yaz0 (issue 1.37b-1, SPEC.md M13): the Rust decoder of
 // tools/maxwell/yaz0.py. Every stream is made up here (no game bytes, M14). The expected
 // output of each was recorded by running `yaz0.decompress` on the stream, once, by hand; the

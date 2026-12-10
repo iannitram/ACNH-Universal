@@ -1,3 +1,4 @@
+//! Integration tests for `nso2bin` LZ4 segment decompression and flat memory-offset image reconstruction (`SPEC.md` M13).
 // Tests for nso2bin (issue 1.28): made-up NSOs and the flat image `tools/nso2bin.py` writes.
 // The bytes below are invented here; no game data.
 use acnh_core::nso2bin::{self, SEGMENTS};

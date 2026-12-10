@@ -1,3 +1,4 @@
+//! Architectural guard test confirming `Prepare` invokes zero Python subprocesses and legacy `tools/maxwell/*.py` scripts remain retired (`SPEC.md` M13).
 // Locked tests for issue 1.37b-5 (SPEC.md M13): no Prepare stage spawns Python, and the
 // maxwell scripts that did are gone. These read the repository's own files (no game bytes,
 // M14) and ask the toolchain check what a hub without Python is missing.

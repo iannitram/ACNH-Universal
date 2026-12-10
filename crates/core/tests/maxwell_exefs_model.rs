@@ -1,3 +1,4 @@
+//! Integration tests for `maxwell::exefs` partition tables and `maxwell::model` (`BFRES`) binary readers using synthetic buffers.
 // Tests for maxwell::exefs and maxwell::model (issue 1.37b-4, SPEC.md M13/M14): every synthetic
 // image and archive here is built up from made-up headers, offsets and tiny fake shader bytes. No
 // game file is used. The expected outputs are recorded once from

@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for stage ordering, up-to-date fingerprint skipping, cancellation, and failure propagation.
 // Prepare runner tests: stage order, skipping and failures. Split from prepare_runner.rs.
 // Prepare needs the recompiler: a core without `recomp` (the phone players', #778) stops it.
 #![cfg(feature = "recomp")]

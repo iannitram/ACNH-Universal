@@ -1,3 +1,4 @@
+//! Edge-case probe tests for `maxwell::yaz0` truncated headers, out-of-window back-references, and exact output sizing (`#491`).
 // Probe tests for maxwell::yaz0 (R28): behaviour stated in issue #491's Expectation that the
 // locked tests in maxwell_yaz0.rs do not reach. Every stream is made up here (M14).
 use acnh_core::error::Error;
