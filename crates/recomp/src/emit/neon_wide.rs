@@ -1,7 +1,28 @@
-//! AdvSIMD widening, narrowing, permutation, and reduction operations.
+//! AdvSIMD widening (`*l`/`*l2`/`*w`), narrowing (`*n`/`*n2`), lane permutations, and reductions.
+//!
+//! # Purpose & Why It Exists
+//! Handles NEON instructions where destination lane width differs from source lane width or where
+//! lanes are combined/reordered across a vector:
+//!
+//! - **Widening (`*l` / `*l2` and `*w` / `*w2`)**: Expands `N`-bit lanes into `2N`-bit lanes
+//!   (`8 -> 16`, `16 -> 32`, `32 -> 64`). Mnemonics ending in `'2'` read the **upper 64-bit half**
+//!   of the 128-bit source vector (`k + n`), while `*w` ("wide") forms keep the first source operand
+//!   at full `2N`-bit destination width and widen only the second operand (`second_wide = true`).
+//! - **Narrowing (`*n` / `*n2`)**: Compresses `2N`-bit lanes down to `N`-bit lanes (with optional
+//!   right shift, rounding, and signed/unsigned saturation). Mnemonics without `'2'` write the low
+//!   64 bits and zero the upper 64 bits (`nx::vzero()`), whereas `'2'` forms preserve the existing
+//!   low 64 bits of `c.v[d]` and pack into the upper half (`base = n / 2`).
+//! - **Permutations, Table Lookups & Horizontal Reductions**: `ext` byte concatenation, `zip`/`uzp`/
+//!   `trn`/`rev*` shuffles (via `__builtin_shufflevector`), `tbl` byte-table lookups, pairwise adds
+//!   (`addp`, `faddp`, `saddlp`, `uaddlp`), and across-vector reductions (`addv`, `uaddlv`,
+//!   `umaxv`, `smaxv`, `fmaxnmv`, `fminnmv`).
+
 use super::{unsupported, Emitter, Instruction, Result};
 use capstone::arch::arm64::{Arm64OperandType, Arm64Vas};
+
 impl Emitter<'_> {
+    /// Reusable widening-lane emitter (`N`-bit -> `2N`-bit) supporting lower/upper-half (`2` suffix),
+    /// mixed-width (`second_wide`), lane-indexed scalar multipliers, and immediate shift counts.
     pub(super) fn widen(
         &self,
         i: &Instruction<'_>,
@@ -67,6 +88,10 @@ impl Emitter<'_> {
             pre.join(" ")
         ))
     }
+
+    /// Reusable narrowing-lane emitter (`2N`-bit -> `N`-bit), zeroing the upper half on non-`2`
+    /// mnemonics and inserting into the upper half (`base = n / 2`) while preserving the lower half
+    /// on `*2` mnemonics.
     pub(super) fn narrow(
         &self,
         i: &Instruction<'_>,
@@ -111,57 +136,12 @@ impl Emitter<'_> {
             "{{ nx::V128 S = c.v[{a}]; nx::V128 r = {init}; for (int k = 0; k < {cnt}; k++) r.{dst_kind}{dbits}[{base} + k] = {ty}{dbits}_t({e}); c.v[{d}] = r; }}"
         ))
     }
+
+    /// Top-level dispatcher for AdvSIMD widening, narrowing, pairwise, permutation, table-lookup,
+    /// and horizontal-reduction instructions.
     pub(super) fn neon_wide(&self, i: &Instruction<'_>) -> Result<Option<String>> {
-        let base = i.mnemonic.strip_suffix('2').unwrap_or(i.mnemonic);
-        let wide = match base {
-            "ushll" | "sshll" => Some(("{a} << {n}", false)),
-            "uxtl" | "sxtl" => Some(("{a}", false)),
-            "uaddw" | "saddw" => Some(("{a} + {b}", true)),
-            "usubw" | "ssubw" => Some(("{a} - {b}", true)),
-            "uaddl" | "saddl" => Some(("{a} + {b}", false)),
-            "usubl" | "ssubl" => Some(("{a} - {b}", false)),
-            "umull" | "smull" => Some(("{a} * {b}", false)),
-            "umlal" | "smlal" => Some(("{o} + {a} * {b}", false)),
-            _ => None,
-        };
-        if let Some((expr, second)) = wide {
-            if self.reg_at(i, 0)?.gp {
-                return Ok(None);
-            }
-            return self.widen(i, expr, base.starts_with('s'), second).map(Some);
-        }
-        if base == "shll" {
-            let bits = self.vinfo(i.op(0)?)?.0 / 2;
-            return self
-                .widen(i, &format!("{{a}} << {bits}"), false, false)
-                .map(Some);
-        }
-        let narrow = match base {
-            "xtn" => Some(("{a}", "u", "u")),
-            "shrn" => Some(("{a} >> {n}", "u", "u")),
-            "sqshrn" => Some(("nx::sat<int{dbits}_t>({a} >> {n})", "s", "s")),
-            "sqrshrn" => Some((
-                "nx::sat<int{dbits}_t>(({a} + (int64_t(1) << ({n} - 1))) >> {n})",
-                "s",
-                "s",
-            )),
-            "sqxtun" => Some(("nx::sat<uint{dbits}_t>({a})", "s", "u")),
-            "sqxtn" => Some(("nx::sat<int{dbits}_t>({a})", "s", "s")),
-            "uqxtn" => Some((
-                "{a} > uint{dbits}_t(~0ull) ? uint{dbits}_t(~0ull) : {a}",
-                "u",
-                "u",
-            )),
-            "sqshrun" => Some(("nx::sat<uint{dbits}_t>({a} >> {n})", "s", "u")),
-            "sqrshrun" => Some((
-                "nx::sat<uint{dbits}_t>(({a} + (int64_t(1) << ({n} - 1))) >> {n})",
-                "s",
-                "u",
-            )),
-            _ => None,
-        };
-        if let Some((expr, src, dst)) = narrow {
-            return self.narrow(i, expr, src, dst).map(Some);
+        if let Some(stmt) = self.neon_widen_or_narrow(i)? {
+            return Ok(Some(stmt));
         }
         if !matches!(
             i.mnemonic,
@@ -195,6 +175,81 @@ impl Emitter<'_> {
         }
         let d = self.reg_at(i, 0)?.index()?;
         let a = self.reg_at(i, 1)?.index()?;
+        if let Some(stmt) = self.neon_pairwise_or_fp_convert(i, d, a)? {
+            return Ok(Some(stmt));
+        }
+        if let Some(stmt) = self.neon_permute_or_table(i, d, a)? {
+            return Ok(Some(stmt));
+        }
+        self.neon_across_vector(i, d, a)
+    }
+
+    /// Emits integer widening (`ushll`, `sshll`, `uxtl`, `sxtl`, `uaddw`, `saddw`, `uaddl`, `saddl`,
+    /// `umull`, `smull`, `umlal`, `smlal`, `shll`) and integer narrowing (`xtn`, `shrn`, `sqshrn`,
+    /// `sqrshrn`, `sqxtun`, `sqxtn`, `uqxtn`, `sqshrun`, `sqrshrun`) instructions.
+    fn neon_widen_or_narrow(&self, i: &Instruction<'_>) -> Result<Option<String>> {
+        let base = i.mnemonic.strip_suffix('2').unwrap_or(i.mnemonic);
+        let wide = match base {
+            "ushll" | "sshll" => Some(("{a} << {n}", false)),
+            "uxtl" | "sxtl" => Some(("{a}", false)),
+            "uaddw" | "saddw" => Some(("{a} + {b}", true)),
+            "usubw" | "ssubw" => Some(("{a} - {b}", true)),
+            "uaddl" | "saddl" => Some(("{a} + {b}", false)),
+            "usubl" | "ssubl" => Some(("{a} - {b}", false)),
+            "umull" | "smull" => Some(("{a} * {b}", false)),
+            "umlal" | "smlal" => Some(("{o} + {a} * {b}", false)),
+            _ => None,
+        };
+        if let Some((expr, second)) = wide {
+            if self.reg_at(i, 0)?.gp {
+                return Ok(None); // Scalar GP `smull` / `umull` belong to `emit/integer.rs`.
+            }
+            return self.widen(i, expr, base.starts_with('s'), second).map(Some);
+        }
+        if base == "shll" {
+            let bits = self.vinfo(i.op(0)?)?.0 / 2;
+            return self
+                .widen(i, &format!("{{a}} << {bits}"), false, false)
+                .map(Some);
+        }
+        let narrow = match base {
+            "xtn" => Some(("{a}", "u", "u")),
+            "shrn" => Some(("{a} >> {n}", "u", "u")),
+            "sqshrn" => Some(("nx::sat<int{dbits}_t>({a} >> {n})", "s", "s")),
+            "sqrshrn" => Some((
+                "nx::sat<int{dbits}_t>(({a} + (int64_t(1) << ({n} - 1))) >> {n})",
+                "s",
+                "s",
+            )),
+            "sqxtun" => Some(("nx::sat<uint{dbits}_t>({a})", "s", "u")),
+            "sqxtn" => Some(("nx::sat<int{dbits}_t>({a})", "s", "s")),
+            "uqxtn" => Some((
+                "{a} > uint{dbits}_t(~0ull) ? uint{dbits}_t(~0ull) : {a}",
+                "u",
+                "u",
+            )),
+            "sqshrun" => Some(("nx::sat<uint{dbits}_t>({a} >> {n})", "s", "u")),
+            "sqrshrun" => Some((
+                "nx::sat<uint{dbits}_t>(({a} + (int64_t(1) << ({n} - 1))) >> {n})",
+                "s",
+                "u",
+            )),
+            _ => None,
+        };
+        match narrow {
+            Some((expr, src, dst)) => self.narrow(i, expr, src, dst).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Emits pairwise additions (`addp`, `faddp`, `saddlp`, `uaddlp`) and floating-point precision
+    /// narrowing/widening vector conversions (`fcvtn`/`fcvtn2`, `fcvtl`/`fcvtl2` across `f16`/`f32`/`f64`).
+    fn neon_pairwise_or_fp_convert(
+        &self,
+        i: &Instruction<'_>,
+        d: u8,
+        a: u8,
+    ) -> Result<Option<String>> {
         let stmt = match i.mnemonic {
             "addp" | "faddp" => {
                 let fp = i.mnemonic == "faddp";
@@ -265,6 +320,15 @@ impl Emitter<'_> {
                     "{{ nx::V128 S = c.v[{a}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {n}; k++) {body} c.v[{d}] = r; }}"
                 )
             }
+            _ => return Ok(None),
+        };
+        Ok(Some(stmt))
+    }
+
+    /// Emits byte-slice extraction (`ext`), interleave/de-interleave/transpose/reverse shuffles
+    /// (`zip1`/`2`, `uzp1`/`2`, `trn1`/`2`, `rev16`/`32`/`64`), and dynamic byte-table lookups (`tbl`).
+    fn neon_permute_or_table(&self, i: &Instruction<'_>, d: u8, a: u8) -> Result<Option<String>> {
+        let stmt = match i.mnemonic {
             "ext" => {
                 let (bits, n) = self.vinfo(i.op(0)?)?;
                 let count = bits * n / 8;
@@ -290,7 +354,7 @@ impl Emitter<'_> {
             "trn2" => return self.v_shuffle(i, |j, _| (j % 2, j - j % 2 + 1)).map(Some),
             "rev16" | "rev32" | "rev64" => {
                 if i.op(0)?.vas == Arm64Vas::ARM64_VAS_INVALID {
-                    return Ok(None);
+                    return Ok(None); // Scalar GP `rev16` / `rev32` belong to `emit/integer.rs`.
                 }
                 let bits = self.vinfo(i.op(0)?)?.0;
                 let container = i.mnemonic[3..]
@@ -322,6 +386,15 @@ impl Emitter<'_> {
                     16 * tables.len()
                 )
             }
+            _ => return Ok(None),
+        };
+        Ok(Some(stmt))
+    }
+
+    /// Emits horizontal across-vector reductions (`addv`, `uaddlv`, `umaxv`, `smaxv`, `fmaxnmv`,
+    /// `fminnmv`) writing scalar lane 0 of `c.v[d]` and zeroing upper bits.
+    fn neon_across_vector(&self, i: &Instruction<'_>, d: u8, a: u8) -> Result<Option<String>> {
+        let stmt = match i.mnemonic {
             "addv" | "uaddlv" => {
                 let (bits, n) = self.vinfo(i.op(1)?)?;
                 let out = if i.mnemonic == "uaddlv" {
