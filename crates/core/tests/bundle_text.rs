@@ -1,3 +1,4 @@
+//! Integration tests for `bundle.txt` serialization/parsing and forbidden-path refusal rules (rejecting game dumps, keys, and saves).
 // Locked tests for the bundle text format and the never-bundled rule (issue 1.17; M11, M14).
 use acnh_core::bundle::{from_text, is_forbidden, to_text, Bundle, BundleFile, DEVICE_OWNED};
 use acnh_core::error::Error;

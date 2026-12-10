@@ -1,3 +1,4 @@
+//! Integration tests for Nintendo `BFTTF` XOR decoding/encoding, TrueType button-icon font synthesis, and `SARC` font packaging.
 #[path = "fixtures/font_bytes.rs"]
 mod font_bytes;
 

@@ -1,3 +1,4 @@
+//! Integration tests for round-trip INI parsing and comment/order-preserving edits on `config.ini` and `launcher.ini` (`SPEC.md` M2).
 // Locked tests for config (issue 1.05: config.ini and launcher.ini, SPEC.md M2).
 use acnh_core::config::{Config, Line};
 use acnh_core::Error;

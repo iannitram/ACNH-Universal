@@ -1,3 +1,4 @@
+//! Shared fake toolchains, synthetic NSO/RomFS builders, and harness helpers for `prepare_runner_*` integration tests.
 #![allow(dead_code, unused_imports)]
 
 // Shared helpers for the prepare runner tests (split out of prepare_runner.rs).

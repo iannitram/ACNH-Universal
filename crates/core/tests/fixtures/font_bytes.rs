@@ -1,3 +1,4 @@
+//! Hex-fixture loader for synthetic TrueType/BFTTF test fonts (normalizing LF/CRLF line endings across platforms).
 // The generated fonts are checked in as hexadecimal text. A checkout may
 // use LF or CRLF, so discard ASCII whitespace before decoding each line.
 pub fn decode_hex(text: &str) -> Vec<u8> {

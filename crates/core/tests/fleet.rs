@@ -1,3 +1,4 @@
+//! Integration tests for cross-device version/build drift detection, Continue-screen warnings, and tab-separated `DeviceRecord` lines (`SPEC.md` M11).
 // Locked tests for fleet (issue 1.20: drift, warning and the one-line device record, M11).
 use acnh_core::fleet::{drift, from_line, to_line, warning, DeviceRecord, Drift};
 use acnh_core::platform::{Os, ALL_OS};

@@ -3,6 +3,7 @@
 // Adapted from iannitram/totk-universal at 80148e16e60b5ca5d34ca87d3ef3360567490352,
 // crates/core/tests/hub_pair.rs. See NOTICE for the MIT notice. The exchange is now numeric
 // comparison (#822), so the pairing cases are new; the peers-file cases are the adapted ones.
+//! Integration tests for v2 six-digit numeric-comparison X25519 + HKDF pairing, MITM commitment rejection, and lockouts (`#822`).
 #![cfg(feature = "hub")]
 
 use acnh_core::error::{Error, Result};
