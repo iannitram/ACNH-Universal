@@ -1,4 +1,6 @@
-//! Split from the old `services.rs` (issue #356).
+//! Horizon network, social, and content stubs (`nifm`, `nsd` environment FQDN expansion,
+//! `sfdnsres`, `friends` presence records, `bcat` delivery cache, `ngc` profanity filter, `ro`
+//! dynamic NRO refusal, and `web` share applet; split from `services.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;
@@ -263,7 +265,7 @@ pub(crate) fn error_code_text(category: u32, number: u32) -> String {
     format!("{category:04}-{number:04}")
 }
 
-/// A Result as the code the console shows for it: "2<module>-<description>" (2219-3004), or "" for success.
+/// A Result as the code the console shows for it: `"2<module>-<description>"` (`2219-3004`), or `""` for success.
 pub(crate) fn result_code_text(result: u32) -> String {
     let module = result & 0x1ff;
     let description = (result >> 9) & 0x1fff;

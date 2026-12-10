@@ -1,4 +1,6 @@
-//! Split from the old `saves.rs` (issue #356).
+//! Timestamped save-folder backup rotation, legacy flat-backup migration, and atomic two-phase
+//! import/restore swaps so interrupted writes never leave a half-copied island (split from
+//! `saves.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;

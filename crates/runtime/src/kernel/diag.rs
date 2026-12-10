@@ -1,4 +1,15 @@
-//! Split from the old `kernel.rs` (issue #356).
+//! Kernel hang watchdog, frame-stall profiler, AArch64 frame-pointer backtracer, and C-ABI kernel
+//! exports (issues #356, #852).
+//!
+//! # Diagnostic Threads
+//!
+//! [`acnh_kernel_init`] spawns two lightweight host diagnostic threads:
+//! - **`watchdog_thread`**: Wakes once per second to service on-demand `$DATA_ROOT/dump_threads`
+//!   and `$DATA_ROOT/profile` trigger files, and automatically logs two thread backtraces 1 second
+//!   apart if the render loop advances zero frames for 5 seconds while unminimized.
+//! - **`stall_sampler_thread`**: Polls every 5 ms and samples guest `LR` (`x30`) across active
+//!   threads whenever a single frame stalls longer than `NX_STALL_MS` (default 100 ms), pinpointing
+//!   hitches without external profiler attachments.
 
 use super::*;
 #[allow(unused_imports)]
@@ -6,6 +17,8 @@ use crate::sync::LockExt;
 
 // ---- Kernel watch / diagnostics ----------------------------------------------------------------
 
+/// Walks up to 24 AArch64 frame records (`[fp + 0] = prev_fp`, `[fp + 8] = saved_lr`) from `c` and
+/// logs symbolized return addresses via `host_describe`.
 pub(crate) fn backtrace_cpu(c: &AcnhCpu) {
     host_log(&format!("  at lr {}", host_describe(c.x[30])));
     let mut fp = c.x[29];
@@ -54,14 +67,11 @@ pub(crate) fn report_threads() {
         (HashSet::new(), HashSet::new(), HashSet::new())
     };
     for t in all {
-        let (started, exited, id, handle, entry, wait_mutex, wait_key, wait_addr, ctx) = {
+        let (started, exited, wait_mutex, wait_key, wait_addr, ctx) = {
             let d = t.data.lock_or_recover();
             (
                 d.started,
                 d.exited,
-                d.id,
-                d.handle,
-                d.entry,
                 d.wait_mutex,
                 d.wait_key,
                 d.wait_addr,
@@ -82,8 +92,10 @@ pub(crate) fn report_threads() {
             ("running (guest code or a host call)", 0)
         };
         host_log(&format!(
-            "hang: thread {id:x} (handle {handle:x}, entry {}): {state} {on:x}",
-            host_describe(entry)
+            "hang: thread {:x} (handle {:x}, entry {}): {state} {on:x}",
+            t.id,
+            t.handle,
+            host_describe(t.entry)
         ));
         if on != 0 && state == "waits for mutex" {
             // SAFETY: guest addresses come from the recompiled code; the guest address space is one identity-mapped region that stays mapped for the life of the process, and the access is atomic or unaligned-safe.
@@ -125,22 +137,17 @@ extern "C-unwind" fn watchdog_thread(_: *mut c_void) {
                 let mut lrs = Vec::new();
                 let mut keep = Vec::new();
                 for t in all {
-                    let (host_tid, exited, id, entry, lr_ptr) = {
+                    let (host_tid, exited, lr_ptr) = {
                         let d = t.data.lock_or_recover();
-                        (
-                            d.host_tid,
-                            d.exited,
-                            d.id,
-                            d.entry,
-                            &d.ctx.x[30] as *const u64,
-                        )
+                        (d.host_tid, d.exited, &d.ctx.x[30] as *const u64)
                     };
                     if host_tid != 0 && !exited {
                         tids.push(host_tid);
                         lrs.push(lr_ptr);
                         host_log(&format!(
-                            "profile: thread {id:x} is host tid {host_tid} (entry {})",
-                            host_describe(entry)
+                            "profile: thread {:x} is host tid {host_tid} (entry {})",
+                            t.id,
+                            host_describe(t.entry)
                         ));
                         keep.push(t);
                     }
@@ -192,9 +199,9 @@ pub(crate) fn dump_threads() {
     let bounds = region_bounds();
     let all = all_threads().lock_or_recover().clone();
     for t in all {
-        let (started, exited, id, ctx) = {
+        let (started, exited, ctx) = {
             let d = t.data.lock_or_recover();
-            (d.started, d.exited, d.id, d.ctx)
+            (d.started, d.exited, d.ctx)
         };
         if !started || exited {
             continue;
@@ -219,7 +226,7 @@ pub(crate) fn dump_threads() {
             }
             fp = next;
         }
-        host_log(&format!("threads: {id:x} {chain}"));
+        host_log(&format!("threads: {:x} {chain}", t.id));
     }
 }
 
@@ -281,7 +288,7 @@ extern "C-unwind" fn stall_sampler_thread(_: *mut c_void) {
         for t in all {
             let d = t.data.lock_or_recover();
             if d.started && !d.exited {
-                *hits.entry((d.id, d.ctx.x[30])).or_insert(0) += 1;
+                *hits.entry((t.id, d.ctx.x[30])).or_insert(0) += 1;
             }
         }
     }
@@ -412,14 +419,12 @@ pub extern "C" fn acnh_kernel_create_main_thread(stack_size: u64) -> u32 {
     let stack = (host().kernel_alloc)(stack_size, 0x1000);
     (host().vm_set)(stack, stack_size, MEM_STACK, 3);
     let t = new_thread(0, 0, stack + stack_size, 44, 0);
-    let (handle, tid) = {
+    {
         let mut d = t.data.lock_or_recover();
         d.started = true;
-        let tid = (host().current_thread_id)();
-        d.host_tid = tid;
-        (d.handle, tid)
-    };
-    let _ = tid;
+        d.host_tid = (host().current_thread_id)();
+    }
+    let handle = t.handle;
     set_current_thread(Some(t));
     handle
 }

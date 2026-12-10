@@ -1,4 +1,6 @@
-//! Split from the old `saves.rs` (issue #356).
+//! Automatic save-data discovery scanner searching standard Yuzu, Ryujinx, and removable-volume
+//! directory trees and `.zip` backups for valid ACNH `01006F8002326000` island folders (split from
+//! `saves.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;

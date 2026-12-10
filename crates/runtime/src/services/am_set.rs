@@ -1,4 +1,6 @@
-//! Split from the old `services.rs` (issue #356).
+//! Horizon Applet Manager (`appletOE` / `am`), Power Management (`apm`), and System Settings
+//! (`set` / `set:sys`): focus/operation/performance lifecycle message queue, render resolution
+//! parsing, and the 18-language Horizon locale table (split from `services.rs` in issue #356).
 
 use super::*;
 use crate::kernel::ipc_trace;

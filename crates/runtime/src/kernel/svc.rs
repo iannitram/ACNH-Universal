@@ -1,11 +1,48 @@
-//! Split from the old `kernel.rs` (issue #356).
+//! Horizon OS Supervisor Call (`SVC`) implementations and domain dispatchers (issues #356, #852).
+//!
+//! # Horizon User-Space Synchronization Primitives
+//!
+//! Unlike POSIX pthreads on older kernels, Horizon implements uncontended locks entirely in guest
+//! user space and traps into the kernel *only* on contention:
+//!
+//! - **User-Space Mutexes (`svcArbitrateLock` `0x1A` / `svcArbitrateUnlock` `0x1B`)**:
+//!   A guest `nn::os::MutexType` is a single 32-bit word in guest RAM holding the owner thread's
+//!   `Handle`, ORed with [`HANDLE_WAIT_MASK`] (`0x4000_0000`) whenever at least one waiter is
+//!   parked. `svcArbitrateLock` atomically re-verifies that the word still equals
+//!   `owner | HANDLE_WAIT_MASK` under `KERNEL_LOCK` before parking so an unlock racing with a
+//!   lock attempt can never lose a wakeup.
+//! - **Process-Wide Condition Variables (`svcWaitProcessWideKey` `0x1C` /
+//!   `svcSignalProcessWideKey` `0x1D`)**:
+//!   Atomically marks the condition-variable word non-zero (`1`), unlocks the companion guest
+//!   mutex via `unlock_mutex_locked`, and parks. On `SignalProcessWideKey`, woken threads either
+//!   claim the companion mutex directly via atomic CAS (if free) or requeue onto `mutex_waiters`
+//!   with `HANDLE_WAIT_MASK` set ("wait morphing"), avoiding thundering-herd wakeups.
+//! - **Address Arbiters / Futexes (`svcWaitForAddress` `0x34` / `svcSignalToAddress` `0x35`)**:
+//!   General compare-and-park / modify-and-wake futexes backing `nn::os::LightEventType`,
+//!   `SemaphoreType`, and barrier primitives (`WaitIfLessThan`, `DecrementAndWaitIfLessThan`,
+//!   `WaitIfEqual`).
+//! - **Waitable Kernel Objects (`svcWaitSynchronization` `0x18`)**:
+//!   Polls up to 64 event/thread handles (`KReadableEvent`, `KThread`), parking on a per-thread
+//!   monotonic `sync_seq` counter until `notify_all_locked` or `svcCancelSynchronization` (`0x19`)
+//!   fires.
+//!
+//! # SVC ABI Return Convention
+//!
+//! Almost every Horizon SVC writes a 32-bit `Result` code into `x0` and secondary outputs (`Handle`,
+//! `addr`, `prio`, `id`, `index`) into `x1`/`x2`. Three SVCs are special and return directly
+//! without overwriting `x0` with `RC_OK`:
+//! - `0x0B` (`svcSleepThread`): `void` return.
+//! - `0x10` (`svcGetCurrentProcessorNumber`): returns processor index directly in `x0`.
+//! - `0x1E` (`svcGetSystemTick`): returns 64-bit 19.2 MHz tick counter directly in `x0`.
 
 use super::*;
 #[allow(unused_imports)]
-use crate::sync::{CondvarExt, LockExt};
+use crate::sync::{CondvarExt, LockExt, RwLockExt};
 
-// ---- SVC implementations -----------------------------------------------------------------------
+// ---- Synchronization & Futex Primitives --------------------------------------------------------
 
+/// `SVC 0x1A` (`svcArbitrateLock`): parks the calling thread if the guest mutex word at `addr`
+/// still holds `owner | HANDLE_WAIT_MASK`.
 pub(crate) fn svc_arbitrate_lock(owner: u32, addr: u64, tag: u32) -> u32 {
     let _kl = KERNEL_LOCK.lock();
     let Some(self_t) = current_thread() else {
@@ -30,6 +67,8 @@ pub(crate) fn svc_arbitrate_lock(owner: u32, addr: u64, tag: u32) -> u32 {
     res
 }
 
+/// `SVC 0x1B` (`svcArbitrateUnlock`): transfers ownership of the guest mutex at `addr` to the next
+/// waiting thread (or zeroes it if none), flushing condvar wakeups after `KERNEL_LOCK` drops.
 pub(crate) fn svc_arbitrate_unlock(addr: u64) -> u32 {
     let _wakes = DeferredWakeScope;
     let _kl = KERNEL_LOCK.lock();
@@ -38,6 +77,8 @@ pub(crate) fn svc_arbitrate_unlock(addr: u64) -> u32 {
     RC_OK
 }
 
+/// `SVC 0x1C` (`svcWaitProcessWideKeyAtomic`): atomically releases `mutex`, marks `key` waited,
+/// and parks `tag` on `cv_waiters` with optional `timeout` (nanoseconds; negative = infinite).
 pub(crate) fn svc_wait_process_wide_key(mutex: u64, key: u64, tag: u32, timeout: i64) -> u32 {
     let _wakes = DeferredWakeScope;
     let _kl = KERNEL_LOCK.lock();
@@ -76,6 +117,9 @@ pub(crate) fn svc_wait_process_wide_key(mutex: u64, key: u64, tag: u32, timeout:
     RC_TIMEOUT
 }
 
+/// `SVC 0x1D` (`svcSignalProcessWideKey`): wakes up to `count` (`<= 0` = all) threads waiting on
+/// `key`, either handing them their companion guest mutex directly or morphing them onto
+/// `mutex_waiters` with [`HANDLE_WAIT_MASK`] set.
 pub(crate) fn svc_signal_process_wide_key(key: u64, count: i32) -> u32 {
     let _wakes = DeferredWakeScope;
     let _kl = KERNEL_LOCK.lock();
@@ -135,8 +179,8 @@ static MAIN_WAIT_MAX_LR: AtomicU64 = AtomicU64::new(0);
 static MAIN_WAIT_ACTIVE_ADDR: AtomicU64 = AtomicU64::new(0);
 static MAIN_WAIT_ACTIVE_LR: AtomicU64 = AtomicU64::new(0);
 
-/// Reset and format the main thread's `svcWaitForAddress` (e.g. `nn::os::WaitLightEvent`) activity over the last
-/// interval for the 1 Hz movie-playback diagnostic line.
+/// Resets and formats the main thread's `svcWaitForAddress` (e.g. `nn::os::WaitLightEvent`)
+/// activity over the last interval for the 1 Hz movie-playback diagnostic line.
 pub(crate) fn format_main_wait_diag() -> String {
     let count = MAIN_WAIT_COUNT.swap(0, Ordering::Relaxed);
     let total_ns = MAIN_WAIT_NS.swap(0, Ordering::Relaxed);
@@ -170,6 +214,10 @@ pub(crate) fn format_main_wait_diag() -> String {
     )
 }
 
+/// `SVC 0x34` (`svcWaitForAddress`): Horizon futex wait supporting `ArbitrationType`:
+/// - `0` (`WaitIfLessThan`): parks if `*addr < value`.
+/// - `1` (`DecrementAndWaitIfLessThan`): if `*addr < value`, decrements `*addr` and parks.
+/// - `2` (`WaitIfEqual`): parks if `*addr == value`.
 pub(crate) fn svc_wait_for_address(
     addr: u64,
     wait_type: u32,
@@ -179,9 +227,7 @@ pub(crate) fn svc_wait_for_address(
 ) -> u32 {
     let self_t = current_thread();
     if addr == trace_addr() && addr != 0 {
-        let h = self_t
-            .as_ref()
-            .map_or(0, |t| t.data.lock_or_recover().handle);
+        let h = self_t.as_ref().map_or(0, |t| t.handle);
         host_log(&format!(
             "arb: thread {h:x} waits on {addr:x} type {wait_type} value {value} (memory {}) timeout {timeout}",
             // SAFETY: guest addresses come from the recompiled code; the guest address space is one identity-mapped region that stays mapped for the life of the process, and the access is atomic or unaligned-safe.
@@ -217,13 +263,13 @@ pub(crate) fn svc_wait_for_address(
     if timeout == 0 {
         return RC_TIMEOUT;
     }
-    let is_main = {
+    {
         let mut d = self_t.data.lock_or_recover();
         d.wake = false;
         d.wait_addr = addr;
         d.wait_result = 0;
-        d.id == MAIN_THREAD_ID
-    };
+    }
+    let is_main = self_t.id == MAIN_THREAD_ID;
     let wait_start = if is_main {
         MAIN_WAIT_ACTIVE_LR.store(caller_lr, Ordering::Relaxed);
         MAIN_WAIT_ACTIVE_ADDR.store(addr, Ordering::Relaxed);
@@ -256,6 +302,11 @@ pub(crate) fn svc_wait_for_address(
     res
 }
 
+/// Pure Horizon state-transition rule for `svcSignalToAddress` (`SignalType` 0, 1, 2).
+///
+/// `SignalType == 2` (`ModifyByWaitingCountAndSignalIfEqual`) encodes `nn::os::LightEvent`
+/// transitions by adjusting `value` based on whether any threads remain waiting after `count`
+/// threads are woken.
 pub fn compute_signal_to_address_update(
     wait_type: u32,
     value: i32,
@@ -287,9 +338,11 @@ pub fn compute_signal_to_address_update(
     }
 }
 
+/// `SVC 0x35` (`svcSignalToAddress`): atomically updates `*addr` according to `sig_type` and wakes
+/// up to `count` (`<= 0` = all) threads parked in `svcWaitForAddress(addr, ...)`.
 pub(crate) fn svc_signal_to_address(addr: u64, sig_type: u32, value: i32, count: i32) -> u32 {
     if addr == trace_addr() && addr != 0 {
-        let h = current_thread().map_or(0, |t| t.data.lock_or_recover().handle);
+        let h = current_thread().map_or(0, |t| t.handle);
         host_log(&format!(
             "arb: thread {h:x} signals {addr:x} type {sig_type} value {value} count {count} (memory {})",
             // SAFETY: guest addresses come from the recompiled code; the guest address space is one identity-mapped region that stays mapped for the life of the process, and the access is atomic or unaligned-safe.
@@ -338,12 +391,12 @@ pub(crate) fn svc_signal_to_address(addr: u64, sig_type: u32, value: i32, count:
     RC_OK
 }
 
-/// Park `self_t` on its condvar until `sync_seq` advances (from `notify_all_locked`), `cancel` is set, or
-/// `deadline` expires. Returns `true` only if `deadline` expired with no wake/cancel.
+/// Parks `self_t` on its condvar until `sync_seq` advances (from `notify_all_locked`), `cancel` is
+/// set, or `deadline` expires. Returns `true` only if `deadline` expired with no wake/cancel.
 ///
-/// Re-checking `sync_seq` and `cancel` under `self_t.data` after releasing `KERNEL_LOCK` closes the lost-wakeup
-/// window where `notify_all_locked()` or `svcCancelSynchronization` ran between `KERNEL_LOCK.unlock_all()` and
-/// `cv.wait`.
+/// Re-checking `sync_seq` and `cancel` under `self_t.data` after releasing `KERNEL_LOCK` closes
+/// the lost-wakeup window where `notify_all_locked()` or `svcCancelSynchronization` ran between
+/// `KERNEL_LOCK.unlock_all()` and `cv.wait`.
 pub(crate) fn wait_sync_park(self_t: &Arc<KThread>, seq: u64, deadline: Option<Instant>) -> bool {
     let mut d = self_t.data.lock_or_recover();
     if let Some(dl) = deadline {
@@ -367,6 +420,9 @@ pub(crate) fn wait_sync_park(self_t: &Arc<KThread>, seq: u64, deadline: Option<I
     }
 }
 
+/// `SVC 0x18` (`svcWaitSynchronization`): waits until at least one handle in
+/// `handles_ptr[0..count]` becomes signaled (writing its index to `c.x[1]` and consuming auto-clear
+/// events), `svcCancelSynchronization` cancels the thread, or `timeout` expires.
 pub(crate) fn svc_wait_synchronization(
     c: &mut AcnhCpu,
     handles_ptr: u64,
@@ -450,64 +506,51 @@ pub(crate) fn svc_wait_synchronization(
     }
 }
 
-// ---- Threads -----------------------------------------------------------------------------------
+// ---- Guest Thread Lifecycle --------------------------------------------------------------------
 
+/// Host OS thread entry point passed to `host().start_thread` on `svcStartThread` (`SVC 0x09`).
 extern "C-unwind" fn thread_main_trampoline(p: *mut c_void) {
-    // SAFETY: p came from Arc::into_raw on a KThread when the handle was created, and the handle table holds that strong count until the handle is closed.
+    // SAFETY: p came from Arc::into_raw on a KThread when StartThread ran, handing one strong count to this OS thread.
     let t = unsafe { Arc::from_raw(p as *const KThread) };
     set_current_thread(Some(Arc::clone(&t)));
-    let (id, entry, host_tid) = {
+    {
         let mut d = t.data.lock_or_recover();
-        let tid = (host().current_thread_id)();
-        d.host_tid = tid;
-        (d.id, d.entry, tid)
-    };
-    let _ = host_tid;
-    let name = format!("g{id:x}");
+        d.host_tid = (host().current_thread_id)();
+    }
+    let name = format!("g{:x}", t.id);
     if let Ok(c_name) = CString::new(name) {
         (host().set_thread_name)(c_name.as_ptr());
         (host().cpu_profile_register)(c_name.as_ptr());
     }
     let mut ctx_copy = t.data.lock_or_recover().ctx;
-    (host().call_guest)(&mut ctx_copy, entry);
+    (host().call_guest)(&mut ctx_copy, t.entry);
     t.data.lock_or_recover().ctx = ctx_copy;
 
     let _kl = KERNEL_LOCK.lock();
-    let handle = {
-        let mut d = t.data.lock_or_recover();
-        d.exited = true;
-        d.handle
-    };
-    (host().on_thread_exited)(handle);
+    t.data.lock_or_recover().exited = true;
+    (host().on_thread_exited)(t.handle);
     notify_all_locked();
 }
 
+/// Allocates a guest `0x1000`-byte Thread-Local Region (`TPIDRRO_EL0`) and `0x4000`-byte C++ TLS
+/// block (`TPIDR_EL0`, linked at `tls + 0x1F0`), registers a new `KThread`, and notifies the C++
+/// host wrapper so `KThread` is waitable via `svcWaitSynchronization`.
 pub(crate) fn new_thread(entry: u64, arg: u64, sp: u64, prio: i32, core: i32) -> Arc<KThread> {
     let id = NEXT_THREAD_ID.fetch_add(1, Ordering::SeqCst);
     let tls = (host().kernel_alloc)(0x1000, 0x1000);
     let block = (host().kernel_alloc)(0x4000, 0x1000);
     (host().init_tls_block)(block);
-    // SAFETY: guest addresses come from the recompiled code; the guest address space is one identity-mapped region that stays mapped for the life of the process, and the access is atomic or unaligned-safe.
+    // SAFETY: `tls` is a freshly committed 0x1000-byte kernel page; `+0x1F0` is within bounds.
     unsafe { st_u64(tls + 0x1F0, block) };
     let handle = alloc_handle();
     let t = KThread::new(handle, id, entry, arg, sp, tls, block, prio, core);
-    {
-        let _kl = KERNEL_LOCK.lock();
-        kstate()
-            .lock_or_recover()
-            .threads
-            .insert(handle, Arc::clone(&t));
-    }
+    threads().write_or_recover().insert(handle, Arc::clone(&t));
     all_threads().lock_or_recover().push(Arc::clone(&t));
     (host().on_thread_created)(handle, id, entry, tls, prio, core);
     t
 }
 
-pub(crate) fn alloc_handle() -> u32 {
-    let _kl = KERNEL_LOCK.lock();
-    kstate().lock_or_recover().alloc_handle_locked()
-}
-
+/// Bumps `sync_seq` and wakes every thread currently inside `svcWaitSynchronization`.
 pub(crate) fn notify_all_locked() {
     let waiters: Vec<Arc<KThread>> = kstate().lock_or_recover().sync_waiters.clone();
     for t in waiters {
@@ -519,18 +562,19 @@ pub(crate) fn notify_all_locked() {
     }
 }
 
+/// Resolves a thread handle (or [`PSEUDO_CURRENT_THREAD`]) under a shared read lock.
 pub(crate) fn get_thread(handle: u32) -> Option<Arc<KThread>> {
     if handle == PSEUDO_CURRENT_THREAD {
         return current_thread();
     }
-    let _kl = KERNEL_LOCK.lock();
-    kstate().lock_or_recover().threads.get(&handle).cloned()
+    threads().read_or_recover().get(&handle).cloned()
 }
 
-// ---- SVC Dispatch ------------------------------------------------------------------------------
+// ---- Decomposed SVC Domain Handlers ------------------------------------------------------------
 
+/// Serializes a 40-byte Horizon `MemoryInfo` struct into guest memory at `p` for `svcQueryMemory`.
 pub(crate) fn write_meminfo(p: u64, addr: u64, size: u64, state: u32, perm: u32) {
-    // SAFETY: `p` is a guest-supplied MemoryInfo output slot of 0x20 bytes, mapped for the life of the process; the stores are unaligned-safe.
+    // SAFETY: `p` is a guest-supplied MemoryInfo output slot of 0x28 bytes, mapped for the life of the process; the stores are unaligned-safe.
     unsafe {
         st_u64(p, addr);
         st_u64(p + 8, size);
@@ -543,48 +587,42 @@ pub(crate) fn write_meminfo(p: u64, addr: u64, size: u64, state: u32, perm: u32)
     }
 }
 
-pub(crate) fn svc_impl(c: &mut AcnhCpu, imm: u32, pc: u64) {
-    if (host().get_trace)() {
-        host_log(&format!("svc {imm:#x} from {}", host_describe(pc)));
-    }
-    let mut rc = RC_OK;
-    if imm != 0x0B {
-        if let Some(t) = current_thread() {
-            t.data.lock_or_recover().yb_run = 0;
-        }
-    }
+/// Handles virtual/physical/shared/transfer memory SVCs (`0x01..0x06`, `0x13..0x15`, `0x2C..0x2D`,
+/// `0x51..0x52`).
+fn svc_memory_op(c: &mut AcnhCpu, imm: u32) -> u32 {
     let bounds = region_bounds();
     match imm {
         0x01 => {
-            // SetHeapSize(size) -> addr
+            // svcSetHeapSize(out_addr, size x1)
             let size = c.x[1];
             if size > bounds.heap_max {
-                rc = RC_OUT_OF_MEMORY;
-            } else {
-                let prev = kstate().lock_or_recover().heap_size;
-                if size > prev {
-                    (host().commit)(bounds.heap_base + prev, size - prev);
-                }
-                (host().vm_set)(bounds.heap_base, bounds.heap_max, MEM_INACCESSIBLE, 0);
-                if size > 0 {
-                    (host().vm_set)(bounds.heap_base, size, MEM_HEAP, 3);
-                }
-                if size != prev {
-                    host_log(&format!(
-                        "svcSetHeapSize({size:#x}) from {}",
-                        host_describe(c.x[30])
-                    ));
-                }
-                kstate().lock_or_recover().heap_size = size;
-                c.x[1] = bounds.heap_base;
+                return RC_OUT_OF_MEMORY;
             }
+            let _kl = KERNEL_LOCK.lock();
+            let prev = kstate().lock_or_recover().heap_size;
+            if size > prev {
+                (host().commit)(bounds.heap_base + prev, size - prev);
+            }
+            (host().vm_set)(bounds.heap_base, bounds.heap_max, MEM_INACCESSIBLE, 0);
+            if size > 0 {
+                (host().vm_set)(bounds.heap_base, size, MEM_HEAP, 3);
+            }
+            if size != prev {
+                host_log(&format!(
+                    "svcSetHeapSize({size:#x}) from {}",
+                    host_describe(c.x[30])
+                ));
+            }
+            kstate().lock_or_recover().heap_size = size;
+            c.x[1] = bounds.heap_base;
+            RC_OK
         }
-        0x02 | 0x03 => {}
+        0x02 | 0x03 | 0x14 => RC_OK,
         0x04 => {
-            // MapMemory(dst, src, size)
+            // svcMapMemory(dst x0, src x1, size x2)
             let (dst, src, size) = (c.x[0], c.x[1], c.x[2]);
             (host().commit)(dst, size);
-            // SAFETY: the range is guest or caller memory of the length passed, mapped for the life of the process; the C++ dispatcher is stopped while this call runs, so nothing else writes it.
+            // SAFETY: `src` and `dst` are non-overlapping guest memory ranges of `size` bytes committed above.
             unsafe {
                 std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, size as usize);
             }
@@ -594,233 +632,328 @@ pub(crate) fn svc_impl(c: &mut AcnhCpu, imm: u32, pc: u64) {
                 MEM_ALIAS
             };
             (host().vm_set)(dst, size, st, 3);
+            RC_OK
         }
         0x05 => {
-            // UnmapMemory(dst, src, size)
+            // svcUnmapMemory(dst x0, src x1, size x2)
             let (dst, src, size) = (c.x[0], c.x[1], c.x[2]);
-            // SAFETY: the range is guest or caller memory of the length passed, mapped for the life of the process; the C++ dispatcher is stopped while this call runs, so nothing else writes it.
+            // SAFETY: `dst` and `src` are non-overlapping guest memory ranges of `size` bytes mapped before decommit.
             unsafe {
                 std::ptr::copy_nonoverlapping(dst as *const u8, src as *mut u8, size as usize);
             }
             (host().decommit)(dst, size);
             (host().vm_set)(dst, size, MEM_FREE, 0);
+            RC_OK
         }
         0x06 => {
-            // QueryMemory(meminfo*, pageinfo*, addr)
+            // svcQueryMemory(meminfo* x0, pageinfo* x1, addr x2)
             let (mut addr, mut size, mut state, mut perm) = (0, 0, 0, 0);
             (host().vm_query)(c.x[2], &mut addr, &mut size, &mut state, &mut perm);
             write_meminfo(c.x[0], addr, size, state, perm);
             c.x[1] = 0;
+            RC_OK
         }
-        0x07 => {
-            host_log("svcExitProcess");
-            (host().exit_process)(0);
+        0x13 => (host().shared_mem_map)(c.x[0] as u32, c.x[1], c.x[2]),
+        0x15 => {
+            // svcCreateTransferMemory(out_handle, addr x1, size x2, perm w3)
+            let h = alloc_handle();
+            (host().on_transfer_memory_created)(h, c.x[1], c.x[2]);
+            c.x[1] = h as u64;
+            RC_OK
         }
+        0x2C => {
+            // svcMapPhysicalMemory(addr x0, size x1)
+            (host().commit)(c.x[0], c.x[1]);
+            (host().vm_set)(c.x[0], c.x[1], MEM_HEAP, 3);
+            RC_OK
+        }
+        0x2D => {
+            // svcUnmapPhysicalMemory(addr x0, size x1)
+            (host().decommit)(c.x[0], c.x[1]);
+            let st = if c.x[0].wrapping_sub(bounds.alias_base) < bounds.alias_size {
+                MEM_FREE
+            } else {
+                MEM_INACCESSIBLE
+            };
+            (host().vm_set)(c.x[0], c.x[1], st, 0);
+            RC_OK
+        }
+        0x51 => (host().map_transfer_memory)(c.x[0] as u32, c.x[1], c.x[2]),
+        0x52 => (host().unmap_transfer_memory)(c.x[0] as u32, c.x[1], c.x[2]),
+        _ => RC_OK,
+    }
+}
+
+/// Handles `SVC 0x0B` (`svcSleepThread`), distinguishing positive nanosecond sleeps from `ns <= 0`
+/// yield hints (`YieldType_WithoutCoreMigration` / `WithCoreMigration` / `ToAnyThread`) and
+/// applying progress-aware yield back-off when a guest thread spins without changing `x19..x28`.
+fn svc_sleep_or_yield(c: &AcnhCpu) {
+    let ns = c.x[0] as i64;
+    if ns > 0 {
+        SLEEP_CALLS.fetch_add(1, Ordering::Relaxed);
+        if let Some(t) = current_thread() {
+            t.data.lock_or_recover().yb_run = 0;
+        }
+        (host().sleep_ns)(ns);
+        return;
+    }
+
+    YIELD_CALLS.fetch_add(1, Ordering::Relaxed);
+    let Some(t) = current_thread() else {
+        (host().yield_thread)();
+        return;
+    };
+    let now = (host().monotonic_ns)();
+    let (yb_on, start_ns, cap_ns) = yb_config();
+    if !spin_naps_enabled() && yb_on {
+        let mut regs = [0u64; 10];
+        regs.copy_from_slice(&c.x[19..29]);
+        let action = {
+            let mut d = t.data.lock_or_recover();
+            if d.yb_run == 0 || yield_backoff_progress(&d.yb_regs, &regs) {
+                d.yb_run = now;
+                d.yb_regs = regs;
+                0
+            } else {
+                yield_backoff_sleep_ns(now.saturating_sub(d.yb_run), start_ns, cap_ns)
+            }
+        };
+        if action > 0 {
+            YIELD_NAPS.fetch_add(1, Ordering::Relaxed);
+            (host().sleep_ns)(action as i64);
+        } else {
+            (host().yield_thread)();
+        }
+        return;
+    }
+
+    let do_yield = {
+        let mut d = t.data.lock_or_recover();
+        if now.saturating_sub(d.last_yield) > 2_000_000 {
+            d.yields = 0;
+        }
+        if !spin_naps_enabled() {
+            true
+        } else {
+            d.yields += 1;
+            d.yields <= 32
+        }
+    };
+    if do_yield {
+        (host().yield_thread)();
+    } else {
+        (host().sleep_ns)(500_000);
+    }
+    t.data.lock_or_recover().last_yield = (host().monotonic_ns)();
+}
+
+/// Handles thread creation, startup, exit, priority, affinity, and ID SVCs (`0x08..0x10`, `0x25`).
+///
+/// Returns `None` when the SVC writes its return value directly into `x0` (`0x10`
+/// `GetCurrentProcessorNumber`) rather than a Horizon `Result`.
+fn svc_thread_op(c: &mut AcnhCpu, imm: u32) -> Option<u32> {
+    match imm {
         0x08 => {
-            // CreateThread(entry x1, arg x2, stack_top x3, prio w4, core w5) -> handle
-            let t = new_thread(c.x[1], c.x[2], c.x[3], c.x[4] as i32, c.x[5] as i32);
-            let h = t.data.lock_or_recover().handle;
+            // svcCreateThread(out_handle, entry x1, arg x2, stack_top x3, prio w4, core w5)
+            let entry = c.x[1];
+            let t = new_thread(entry, c.x[2], c.x[3], c.x[4] as i32, c.x[5] as i32);
+            let h = t.handle;
             c.x[1] = h as u64;
             if (host().get_trace)() {
                 host_log(&format!(
                     "CreateThread {} handle {h:x}",
-                    host_describe(c.x[1])
+                    host_describe(entry)
                 ));
             }
+            Some(RC_OK)
         }
         0x09 => {
-            // StartThread(handle)
+            // svcStartThread(handle x0)
             if let Some(t) = get_thread(c.x[0] as u32) {
                 t.data.lock_or_recover().started = true;
                 let raw = Arc::into_raw(t) as *mut c_void;
                 (host().start_thread)(thread_main_trampoline, raw, 64usize << 20);
+                Some(RC_OK)
             } else {
-                rc = RC_INVALID_HANDLE;
+                Some(RC_INVALID_HANDLE)
             }
         }
         0x0A => {
-            // ExitThread
+            // svcExitThread()
             if let Some(t) = current_thread() {
                 let _kl = KERNEL_LOCK.lock();
-                let handle = {
-                    let mut d = t.data.lock_or_recover();
-                    d.exited = true;
-                    d.handle
-                };
-                (host().on_thread_exited)(handle);
+                t.data.lock_or_recover().exited = true;
+                (host().on_thread_exited)(t.handle);
                 notify_all_locked();
             }
             (host().exit_thread)();
-        }
-        0x0B => {
-            // SleepThread(ns)
-            let ns = c.x[0] as i64;
-            if ns > 0 {
-                SLEEP_CALLS.fetch_add(1, Ordering::Relaxed);
-                if let Some(t) = current_thread() {
-                    t.data.lock_or_recover().yb_run = 0;
-                }
-                (host().sleep_ns)(ns);
-                return;
-            }
-            YIELD_CALLS.fetch_add(1, Ordering::Relaxed);
-            let Some(t) = current_thread() else {
-                (host().yield_thread)();
-                return;
-            };
-            let now = (host().monotonic_ns)();
-            let (yb_on, start_ns, cap_ns) = yb_config();
-            if !spin_naps_enabled() && yb_on {
-                let mut regs = [0u64; 10];
-                regs.copy_from_slice(&c.x[19..29]);
-                let action = {
-                    let mut d = t.data.lock_or_recover();
-                    if d.yb_run == 0 || yield_backoff_progress(&d.yb_regs, &regs) {
-                        d.yb_run = now;
-                        d.yb_regs = regs;
-                        0
-                    } else {
-                        yield_backoff_sleep_ns(now.saturating_sub(d.yb_run), start_ns, cap_ns)
-                    }
-                };
-                if action > 0 {
-                    YIELD_NAPS.fetch_add(1, Ordering::Relaxed);
-                    (host().sleep_ns)(action as i64);
-                } else {
-                    (host().yield_thread)();
-                }
-                return;
-            }
-            let do_yield = {
-                let mut d = t.data.lock_or_recover();
-                if now.saturating_sub(d.last_yield) > 2_000_000 {
-                    d.yields = 0;
-                }
-                if !spin_naps_enabled() {
-                    true
-                } else {
-                    d.yields += 1;
-                    d.yields <= 32
-                }
-            };
-            if do_yield {
-                (host().yield_thread)();
-            } else {
-                (host().sleep_ns)(500_000);
-            }
-            t.data.lock_or_recover().last_yield = (host().monotonic_ns)();
-            return;
+            Some(RC_OK)
         }
         0x0C => {
-            // GetThreadPriority(handle) -> prio
+            // svcGetThreadPriority(out_prio, handle x1)
             c.x[1] = get_thread(c.x[1] as u32)
                 .map_or(44u64, |t| t.data.lock_or_recover().prio as u32 as u64);
+            Some(RC_OK)
         }
         0x0D => {
-            // SetThreadPriority(handle, prio)
+            // svcSetThreadPriority(handle x0, prio x1)
             if let Some(t) = get_thread(c.x[0] as u32) {
                 t.data.lock_or_recover().prio = c.x[1] as i32;
             }
+            Some(RC_OK)
         }
         0x0E => {
-            // GetThreadCoreMask(handle) -> core, mask
+            // svcGetThreadCoreMask(out_core, out_mask, handle x2)
             c.x[1] = get_thread(c.x[2] as u32)
                 .map_or(0u64, |t| t.data.lock_or_recover().core as u32 as u64);
             c.x[2] = 0xF;
+            Some(RC_OK)
         }
         0x0F => {
-            // SetThreadCoreMask(handle, ideal core, mask)
+            // svcSetThreadCoreMask(handle x0, ideal_core w1, affinity_mask x2)
             let h = c.x[0] as u32;
             let mut core_out = 0i32;
-            rc = (host().set_thread_core_mask)(h, c.x[1] as i32, c.x[2], &mut core_out);
+            let rc = (host().set_thread_core_mask)(h, c.x[1] as i32, c.x[2], &mut core_out);
             if let Some(t) = get_thread(h) {
                 t.data.lock_or_recover().core = core_out;
             }
+            Some(rc)
         }
         0x10 => {
-            // GetCurrentProcessorNumber
+            // svcGetCurrentProcessorNumber() -> core index in x0
             c.x[0] = current_thread().map_or(0u64, |t| t.data.lock_or_recover().core.max(0) as u64);
-            return;
+            None
         }
+        0x25 => {
+            // svcGetThreadId(out_id, handle x1) — lock-free read of immutable `t.id`
+            c.x[1] = get_thread(c.x[1] as u32).map_or(0, |t| t.id);
+            Some(RC_OK)
+        }
+        _ => Some(RC_OK),
+    }
+}
+
+/// Handles synchronization, event, handle, system-tick, and IPC SVCs (`0x11..0x12`, `0x16..0x22`,
+/// `0x34..0x36`, `0x45`).
+///
+/// Returns `None` for `0x1E` (`svcGetSystemTick`), which places its 64-bit tick result directly in
+/// `x0`.
+fn svc_sync_or_ipc_op(c: &mut AcnhCpu, imm: u32) -> Option<u32> {
+    match imm {
         0x11 => {
-            // SignalEvent(handle)
+            // svcSignalEvent(w_handle x0)
             let h = c.x[0] as u32;
             let _kl = KERNEL_LOCK.lock();
-            rc = (host().event_signal)(h);
+            let rc = (host().event_signal)(h);
             if rc == RC_OK {
                 notify_all_locked();
             }
+            Some(rc)
         }
         0x12 | 0x17 => {
-            // ClearEvent(handle) / ResetSignal(handle)
+            // svcClearEvent(w_handle x0) / svcResetSignal(r_handle x0)
             let h = c.x[0] as u32;
             let _kl = KERNEL_LOCK.lock();
-            rc = (host().event_clear)(h, imm == 0x17);
-        }
-        0x13 => {
-            // MapSharedMemory(handle, addr, size, perm)
-            rc = (host().shared_mem_map)(c.x[0] as u32, c.x[1], c.x[2]);
-        }
-        0x14 => {}
-        0x15 => {
-            // CreateTransferMemory(addr x1, size x2, perm w3) -> handle
-            let h = alloc_handle();
-            (host().on_transfer_memory_created)(h, c.x[1], c.x[2]);
-            c.x[1] = h as u64;
+            Some((host().event_clear)(h, imm == 0x17))
         }
         0x16 => {
-            // CloseHandle
+            // svcCloseHandle(handle x0)
             close_handle(c.x[0] as u32);
+            Some(RC_OK)
         }
-        0x18 => {
-            // WaitSynchronization
-            rc = svc_wait_synchronization(c, c.x[1], c.x[2] as i32, c.x[3] as i64);
-        }
+        0x18 => Some(svc_wait_synchronization(
+            c,
+            c.x[1],
+            c.x[2] as i32,
+            c.x[3] as i64,
+        )),
         0x19 => {
-            // CancelSynchronization(thread handle)
+            // svcCancelSynchronization(thread_handle x0)
             let _kl = KERNEL_LOCK.lock();
             if let Some(t) = get_thread(c.x[0] as u32) {
                 t.data.lock_or_recover().cancel = true;
             }
             notify_all_locked();
+            Some(RC_OK)
         }
-        0x1A => rc = svc_arbitrate_lock(c.x[0] as u32, c.x[1], c.x[2] as u32),
-        0x1B => rc = svc_arbitrate_unlock(c.x[0]),
-        0x1C => rc = svc_wait_process_wide_key(c.x[0], c.x[1], c.x[2] as u32, c.x[3] as i64),
-        0x1D => rc = svc_signal_process_wide_key(c.x[0], c.x[1] as i32),
+        0x1A => Some(svc_arbitrate_lock(c.x[0] as u32, c.x[1], c.x[2] as u32)),
+        0x1B => Some(svc_arbitrate_unlock(c.x[0])),
+        0x1C => Some(svc_wait_process_wide_key(
+            c.x[0],
+            c.x[1],
+            c.x[2] as u32,
+            c.x[3] as i64,
+        )),
+        0x1D => Some(svc_signal_process_wide_key(c.x[0], c.x[1] as i32)),
         0x1E => {
+            // svcGetSystemTick() -> 19.2 MHz tick count in x0
             c.x[0] = compute_system_tick((host().monotonic_ns)());
-            return;
+            None
         }
         0x1F => {
-            // ConnectToNamedPort(name x1) -> handle
+            // svcConnectToNamedPort(out_session, name_ptr x1)
             let mut out_h = 0u64;
-            rc = ipc_connect_ptr(
+            let rc = ipc_connect_ptr(
                 c.x[1] as *const c_char,
                 if c.x[1] != 0 { Some(&mut out_h) } else { None },
             );
             if c.x[1] != 0 {
                 c.x[1] = out_h;
             }
+            Some(rc)
         }
         0x21 => {
-            // SendSyncRequest(handle)
-            let tls = current_thread().map_or(0, |t| t.data.lock_or_recover().tls);
-            rc = ipc_request_inner(c, c.x[0] as u32, tls, 0x100);
+            // svcSendSyncRequest(session_handle x0) — reads immutable `t.tls` lock-free
+            let tls = current_thread().map_or(0, |t| t.tls);
+            Some(ipc_request_inner(c, c.x[0] as u32, tls, 0x100))
         }
         0x22 => {
-            // SendSyncRequestWithUserBuffer(buf, size, handle)
-            rc = ipc_request_inner(c, c.x[2] as u32, c.x[0], c.x[1]);
+            // svcSendSyncRequestWithUserBuffer(buf x0, size x1, session_handle x2)
+            Some(ipc_request_inner(c, c.x[2] as u32, c.x[0], c.x[1]))
+        }
+        0x34 => Some(svc_wait_for_address(
+            c.x[0],
+            c.x[1] as u32,
+            c.x[2] as i32,
+            c.x[3] as i64,
+            c.x[30],
+        )),
+        0x35 => Some(svc_signal_to_address(
+            c.x[0],
+            c.x[1] as u32,
+            c.x[2] as i32,
+            c.x[3] as i32,
+        )),
+        0x36 => Some(RC_OK),
+        0x45 => {
+            // svcCreateEvent(out_write x1, out_read x2)
+            let w = alloc_handle();
+            let r = alloc_handle();
+            (host().on_event_created)(w, r);
+            c.x[1] = w as u64;
+            c.x[2] = r as u64;
+            Some(RC_OK)
+        }
+        _ => Some(RC_OK),
+    }
+}
+
+/// Handles process info, debug logging, exception abort, and unknown SVC fallbacks (`0x07`,
+/// `0x24`, `0x26..0x2A`).
+fn svc_info_or_debug_op(c: &mut AcnhCpu, imm: u32, pc: u64) -> u32 {
+    match imm {
+        0x07 => {
+            host_log("svcExitProcess");
+            (host().exit_process)(0);
+            RC_OK
         }
         0x24 => {
+            // svcGetProcessId(out_pid, handle x1)
             c.x[1] = 0x51;
-        }
-        0x25 => {
-            // GetThreadId(handle) -> id
-            c.x[1] = get_thread(c.x[1] as u32).map_or(0, |t| t.data.lock_or_recover().id);
+            RC_OK
         }
         0x26 => {
-            // Break
+            // svcBreak(reason x0, arg x1, size x2)
             if c.x[2] == 4 && c.x[1] != 0 {
                 // SAFETY: guest addresses come from the recompiled code; the guest address space is one identity-mapped region that stays mapped for the life of the process, and the access is atomic or unaligned-safe.
                 let r = unsafe { ld_u32(c.x[1]) };
@@ -840,54 +973,27 @@ pub(crate) fn svc_impl(c: &mut AcnhCpu, imm: u32, pc: u64) {
             ));
         }
         0x27 => {
-            // OutputDebugString(str, len)
+            // svcOutputDebugString(str x0, len x1)
             if c.x[0] != 0 {
+                // SAFETY: `c.x[0]..c.x[0] + c.x[1]` is a guest debug string buffer mapped for the call duration.
                 let slice =
-                    // SAFETY: the range is guest or caller memory of the length passed, mapped for the life of the process; the C++ dispatcher is stopped while this call runs, so nothing else writes it.
                     unsafe { std::slice::from_raw_parts(c.x[0] as *const u8, c.x[1] as usize) };
                 let s = String::from_utf8_lossy(slice);
                 let trimmed = s.trim_end_matches(['\n', '\r']);
                 host_log(&format!("[guest] {trimmed}"));
             }
+            RC_OK
         }
         0x28 => {
             host_fatal(&format!("svcReturnFromException({:x})", c.x[0]));
         }
         0x29 => {
-            // GetInfo(type w1, handle w2, sub x3) -> x1
+            // svcGetInfo(out_val x1, info_type w1, handle w2, sub_id x3)
+            let mut rc = RC_OK;
             c.x[1] = (host().get_info)(c.x[1] as u32, c.x[2] as u32, c.x[3], &mut rc);
+            rc
         }
-        0x2A => {}
-        0x2C => {
-            // MapPhysicalMemory
-            (host().commit)(c.x[0], c.x[1]);
-            (host().vm_set)(c.x[0], c.x[1], MEM_HEAP, 3);
-        }
-        0x2D => {
-            // UnmapPhysicalMemory
-            (host().decommit)(c.x[0], c.x[1]);
-            let st = if c.x[0].wrapping_sub(bounds.alias_base) < bounds.alias_size {
-                MEM_FREE
-            } else {
-                MEM_INACCESSIBLE
-            };
-            (host().vm_set)(c.x[0], c.x[1], st, 0);
-        }
-        0x34 => {
-            rc = svc_wait_for_address(c.x[0], c.x[1] as u32, c.x[2] as i32, c.x[3] as i64, c.x[30])
-        }
-        0x35 => rc = svc_signal_to_address(c.x[0], c.x[1] as u32, c.x[2] as i32, c.x[3] as i32),
-        0x36 => {}
-        0x45 => {
-            // CreateEvent -> write handle x1, read handle x2
-            let w = alloc_handle();
-            let r = alloc_handle();
-            (host().on_event_created)(w, r);
-            c.x[1] = w as u64;
-            c.x[2] = r as u64;
-        }
-        0x51 => rc = (host().map_transfer_memory)(c.x[0] as u32, c.x[1], c.x[2]),
-        0x52 => rc = (host().unmap_transfer_memory)(c.x[0] as u32, c.x[1], c.x[2]),
+        0x2A => RC_OK,
         _ => {
             host_log(&format!(
                 "unhandled svc {imm:#x} from {} (x0 {:x} x1 {:x} x2 {:x})",
@@ -896,23 +1002,54 @@ pub(crate) fn svc_impl(c: &mut AcnhCpu, imm: u32, pc: u64) {
                 c.x[1],
                 c.x[2]
             ));
-            rc = 0;
+            RC_OK
         }
     }
-    c.x[0] = rc as u64;
 }
 
-pub(crate) fn close_handle(h: u32) {
-    let released = {
-        let _kl = KERNEL_LOCK.lock();
-        let mut ks = kstate().lock_or_recover();
-        ks.threads.remove(&h);
-        ks.take_host_object_locked(h)
+// ---- Top-Level SVC Router & Handle Teardown ----------------------------------------------------
+
+/// Routes a guest AArch64 `svc #imm` trap at guest program counter `pc` to its subsystem handler.
+pub(crate) fn svc_impl(c: &mut AcnhCpu, imm: u32, pc: u64) {
+    if (host().get_trace)() {
+        host_log(&format!("svc {imm:#x} from {}", host_describe(pc)));
+    }
+    if imm != 0x0B {
+        // Only reset yield-backoff run state when one was actually active, avoiding a mutex lock
+        // on every non-yielding SVC in the normal steady state.
+        if let Some(t) = current_thread() {
+            let mut d = t.data.lock_or_recover();
+            if d.yb_run != 0 {
+                d.yb_run = 0;
+            }
+        }
+    }
+
+    let rc = match imm {
+        0x01..=0x06 | 0x13..=0x15 | 0x2C..=0x2D | 0x51..=0x52 => Some(svc_memory_op(c, imm)),
+        0x0B => {
+            svc_sleep_or_yield(c);
+            None
+        }
+        0x08..=0x10 | 0x25 => svc_thread_op(c, imm),
+        0x11..=0x12 | 0x16..=0x1F | 0x21..=0x22 | 0x34..=0x36 | 0x45 => svc_sync_or_ipc_op(c, imm),
+        _ => Some(svc_info_or_debug_op(c, imm, pc)),
     };
+
+    if let Some(code) = rc {
+        c.x[0] = code as u64;
+    }
+}
+
+/// Closes any kernel handle `h` (thread, C++ host object, or IPC session) without holding
+/// `KERNEL_LOCK` across C++ object destructors.
+pub(crate) fn close_handle(h: u32) {
+    threads().write_or_recover().remove(&h);
+    let released = take_host_object(h);
     ipc_close_session(h);
     if let Some(obj) = released {
         // SAFETY: the pointer is the box C++ allocated for this handle and `release` is the C++
-        // deleter for that box; taking it out of the table first means this runs exactly once.
+        // deleter for that box; taking it out of `HOST_OBJECTS` first ensures this runs once.
         unsafe { (obj.release)(obj.ptr as *mut c_void) };
     }
 }

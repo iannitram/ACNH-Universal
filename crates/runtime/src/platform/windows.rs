@@ -764,22 +764,33 @@ pub extern "C" fn acnh_platform_wait_vblank() -> u64 {
         // AddRef from the factory/adapter enumeration. The interfaces are used only under this mutex.
         unsafe {
             // SAFETY (`is_current`): `factory` is null or a live IDXGIFactory1 from CreateDXGIFactory1.
-            let factory_current = state.factory.is_null()
-                || ((*state.factory).vtbl.as_ref().unwrap().is_current)(state.factory) != 0;
+            let factory_current = if state.factory.is_null() {
+                true
+            } else if let Some(vtbl) = (*state.factory).vtbl.as_ref() {
+                (vtbl.is_current)(state.factory) != 0
+            } else {
+                false
+            };
             if !state.factory.is_null() && !factory_current {
                 // Monitors changed: this factory still lists the earlier ones.
-                ((*state.factory).vtbl.as_ref().unwrap().release)(state.factory);
+                if let Some(vtbl) = (*state.factory).vtbl.as_ref() {
+                    (vtbl.release)(state.factory);
+                }
                 state.factory = std::ptr::null_mut();
                 state.monitor = std::ptr::null_mut();
             }
             if state.factory.is_null() {
                 let mut factory: *mut c_void = std::ptr::null_mut();
-                if CreateDXGIFactory1(&IID_IDXGIFACTORY1, &mut factory) < 0 {
+                if CreateDXGIFactory1(&IID_IDXGIFACTORY1, &mut factory) < 0 || factory.is_null() {
                     state.factory = std::ptr::null_mut();
                     return 0;
                 }
                 state.factory = factory.cast::<IDXGIFactory1>();
             }
+            let Some(factory_vtbl) = (*state.factory).vtbl.as_ref() else {
+                state.factory = std::ptr::null_mut();
+                return 0;
+            };
             let hwnd: HWND = crate::platform::sdl::acnh_platform_sdl_native_window();
             let monitor = if !hwnd.is_null() {
                 MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY)
@@ -791,44 +802,43 @@ pub extern "C" fn acnh_platform_wait_vblank() -> u64 {
                 let mut a = 0u32;
                 while found.is_null() {
                     let mut adapter: *mut IDXGIAdapter1 = std::ptr::null_mut();
-                    if ((*state.factory).vtbl.as_ref().unwrap().enum_adapters1)(
-                        state.factory,
-                        a,
-                        &mut adapter,
-                    ) == DXGI_ERROR_NOT_FOUND
+                    if (factory_vtbl.enum_adapters1)(state.factory, a, &mut adapter)
+                        == DXGI_ERROR_NOT_FOUND
+                        || adapter.is_null()
                     {
                         break;
                     }
-                    if adapter.is_null() {
-                        break;
+                    if let Some(adapter_vtbl) = (*adapter).vtbl.as_ref() {
+                        let mut k = 0u32;
+                        while found.is_null() {
+                            let mut output: *mut IDXGIOutput = std::ptr::null_mut();
+                            if (adapter_vtbl.enum_outputs)(adapter, k, &mut output)
+                                == DXGI_ERROR_NOT_FOUND
+                                || output.is_null()
+                            {
+                                break;
+                            }
+                            if let Some(out_vtbl) = (*output).vtbl.as_ref() {
+                                let mut desc = DxgiOutputDesc::default();
+                                if (out_vtbl.get_desc)(output, &mut desc) >= 0
+                                    && desc.monitor == monitor
+                                {
+                                    found = output;
+                                } else {
+                                    (out_vtbl.release)(output);
+                                }
+                            }
+                            k += 1;
+                        }
+                        (adapter_vtbl.release)(adapter);
                     }
-                    let mut k = 0u32;
-                    while found.is_null() {
-                        let mut output: *mut IDXGIOutput = std::ptr::null_mut();
-                        if ((*adapter).vtbl.as_ref().unwrap().enum_outputs)(adapter, k, &mut output)
-                            == DXGI_ERROR_NOT_FOUND
-                        {
-                            break;
-                        }
-                        if output.is_null() {
-                            break;
-                        }
-                        let mut desc = DxgiOutputDesc::default();
-                        if ((*output).vtbl.as_ref().unwrap().get_desc)(output, &mut desc) >= 0
-                            && desc.monitor == monitor
-                        {
-                            found = output;
-                        } else {
-                            ((*output).vtbl.as_ref().unwrap().release)(output);
-                        }
-                        k += 1;
-                    }
-                    ((*adapter).vtbl.as_ref().unwrap().release)(adapter);
                     a += 1;
                 }
                 if !found.is_null() {
                     if !state.output.is_null() {
-                        ((*state.output).vtbl.as_ref().unwrap().release)(state.output);
+                        if let Some(old_vtbl) = (*state.output).vtbl.as_ref() {
+                            (old_vtbl.release)(state.output);
+                        }
                         // Seen here first: what was measured is another monitor's (services/fonts_vi.rs).
                         crate::platform::sdl::acnh_platform_display_changed();
                         state.generation = crate::platform::sdl::acnh_platform_display_generation();
@@ -843,11 +853,19 @@ pub extern "C" fn acnh_platform_wait_vblank() -> u64 {
         }
     }
     // SAFETY: `output` is a live IDXGIOutput (the lookup above returns 0 when it is not).
-    if unsafe { ((*state.output).vtbl.as_ref().unwrap().wait_for_vblank)(state.output) } < 0 {
+    let wait_rc = unsafe {
+        (*state.output)
+            .vtbl
+            .as_ref()
+            .map_or(-1, |vtbl| (vtbl.wait_for_vblank)(state.output))
+    };
+    if wait_rc < 0 {
         // Gone: looked up again at the next call.
         // SAFETY: `output` is the live interface this call failed on.
         unsafe {
-            ((*state.output).vtbl.as_ref().unwrap().release)(state.output);
+            if let Some(vtbl) = (*state.output).vtbl.as_ref() {
+                (vtbl.release)(state.output);
+            }
         }
         state.output = std::ptr::null_mut();
         return 0;

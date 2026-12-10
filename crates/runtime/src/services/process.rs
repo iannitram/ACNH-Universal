@@ -1,4 +1,6 @@
-//! Split from the old `services.rs` (issue #356).
+//! Process capability & address-space metadata (`svcGetInfo`), thread CPU core-mask selection,
+//! `KTransferMemory` backing tracking, and guest `.tdata` TLS block initialization (split from
+//! `services.rs` in issue #356).
 
 use super::*;
 #[allow(unused_imports)]

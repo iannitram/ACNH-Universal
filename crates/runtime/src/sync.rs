@@ -1,27 +1,72 @@
-//! Locking policy (issue #402). The runtime keeps unwinding panics (no `panic = "abort"` in any
-//! profile) and tolerates poisoned locks, so one panicking thread never cascades into an abort
-//! at every later `lock()`. See `docs/code-map.md`, "Panics and locks".
+//! Poison-tolerant synchronization primitives (issue #402, issue #852).
+//!
+//! # Why Poison Recovery Instead of `.unwrap()`?
+//!
+//! Standard Rust `Mutex::lock()` and `RwLock::{read, write}()` return `Err(PoisonError)` whenever
+//! another thread panicked while holding the lock. In a multi-threaded game runtime—where
+//! background workers (cloud save-relay, audio, file prefetch, or an isolated HLE service call)
+//! unwind on panic rather than aborting (`panic = "unwind"` in all profiles)—calling `.unwrap()` on
+//! every lock acquisition would turn a single recoverable worker fault into a cascading process
+//! crash on the main render or kernel thread.
+//!
+//! The extension traits in this module—[`LockExt`], [`RwLockExt`], and [`CondvarExt`]—extract the
+//! inner guard via `PoisonError::into_inner()`, preserving lock usability after caught panics:
+//!
+//! - Use [`Mutex`] + [`LockExt::lock_or_recover`] for short, write-heavy or single-owner state
+//!   (such as per-thread scheduler state or audio ring buffers).
+//! - Use [`RwLock`] + [`RwLockExt::read_or_recover`] / [`RwLockExt::write_or_recover`] for
+//!   read-dominated lookup tables (such as IPC session tables, host kernel-object handle tables,
+//!   and installed host callback vtables) so concurrent guest threads never serialize on reads.
 
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
-/// `lock()` that recovers the guard when another thread panicked while holding the lock.
+/// Extension trait on [`Mutex<T>`] providing poison-tolerant exclusive locking.
 pub trait LockExt<T> {
-    /// The guard, poisoned or not: the data is what the panicking thread left behind.
+    /// Acquires the mutex, recovering the underlying [`MutexGuard`] even if a previous holder
+    /// panicked while modifying the protected value.
     fn lock_or_recover(&self) -> MutexGuard<'_, T>;
 }
 
 impl<T> LockExt<T> for Mutex<T> {
+    #[inline]
     fn lock_or_recover(&self) -> MutexGuard<'_, T> {
         self.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// `Condvar` waits that recover the guard when the mutex was poisoned, like `lock_or_recover`.
+/// Extension trait on [`RwLock<T>`] providing poison-tolerant shared-read and exclusive-write
+/// locking for read-dominated runtime registries.
+pub trait RwLockExt<T> {
+    /// Acquires a shared read guard, recovering the inner [`RwLockReadGuard`] if a prior writer
+    /// panicked while holding the lock.
+    fn read_or_recover(&self) -> RwLockReadGuard<'_, T>;
+
+    /// Acquires an exclusive write guard, recovering the inner [`RwLockWriteGuard`] if a prior
+    /// writer panicked while holding the lock.
+    fn write_or_recover(&self) -> RwLockWriteGuard<'_, T>;
+}
+
+impl<T> RwLockExt<T> for RwLock<T> {
+    #[inline]
+    fn read_or_recover(&self) -> RwLockReadGuard<'_, T> {
+        self.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[inline]
+    fn write_or_recover(&self) -> RwLockWriteGuard<'_, T> {
+        self.write().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Extension trait on [`Condvar`] providing poison-tolerant condition-variable waits.
 pub trait CondvarExt {
-    /// `wait()`, returning the guard even if the mutex is poisoned.
+    /// Parks the current thread on the condition variable and recovers the [`MutexGuard`] on wake
+    /// even if the associated mutex was poisoned while parked.
     fn wait_or_recover<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T>;
-    /// `wait_timeout()`, returning the guard and result even if the mutex is poisoned.
+
+    /// Parks the current thread on the condition variable for at most `dur`, recovering both the
+    /// [`MutexGuard`] and [`std::sync::WaitTimeoutResult`] if the mutex was poisoned.
     fn wait_timeout_or_recover<'a, T>(
         &self,
         guard: MutexGuard<'a, T>,
@@ -64,6 +109,23 @@ mod tests {
         assert_eq!(*m.lock_or_recover(), 2);
         *m.lock_or_recover() = 3;
         assert_eq!(*m.lock_or_recover(), 3);
+    }
+
+    #[test]
+    fn rwlock_poisoned_by_a_panicking_writer_is_still_readable_and_writable() {
+        let rw = Arc::new(RwLock::new(10u32));
+        let rw_writer = Arc::clone(&rw);
+        let joined = std::thread::spawn(move || {
+            let mut w = rw_writer.write_or_recover();
+            *w = 42;
+            panic!("writer panics mid-update");
+        })
+        .join();
+        assert!(joined.is_err(), "the writer thread panicked");
+        assert!(rw.is_poisoned());
+        assert_eq!(*rw.read_or_recover(), 42);
+        *rw.write_or_recover() = 99;
+        assert_eq!(*rw.read_or_recover(), 99);
     }
 
     #[test]

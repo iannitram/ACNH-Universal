@@ -1,5 +1,28 @@
-//! Guest address space (`memory.cpp`), write watches (`write_watch.cpp`), and memory guard
-//! (`memguard_*.cpp`) in Rust.
+//! 39-bit Horizon guest virtual address space (`memory.cpp`), page-fault GPU texture write watches
+//! (`write_watch.cpp`), and platform OOM memory guard (`memguard_*.cpp`).
+//!
+//! # Three Core Responsibilities
+//!
+//! 1. **39-Bit Virtual Memory Map (`VM_STATE`, [`acnh_memory_init`])**:
+//!    Retail Switch games expect a contiguous 39-bit (`512 GiB`) virtual address space partitioned
+//!    into `modules` (`.text`/`.rodata`/`.data`/`.bss`), `heap` (`svcSetHeapSize`), `alias`
+//!    (`svcMapMemory`), `stack`, `kernel` (TLS pages & shared memory), and `thunk` (synthetic
+//!    16-byte HLE addresses). On Linux/Windows/Android we reserve those virtual windows directly;
+//!    on macOS we add [`crate::APPLE_GUEST_SHIFT`] (`0xC0_0000_0000`) to clear `__PAGEZERO`; and
+//!    on iOS (`compact_layout`) everything packs into a single contiguous window within iOS's
+//!    smaller user VA limit. `vm_set_locked` maintains exact non-overlapping intervals in a
+//!    `BTreeMap` so `svcQueryMemory` returns authentic Horizon `MemoryInfo` records.
+//! 2. **Lock-Free GPU Write Watches (`WATCHES`, [`acnh_write_watch_fault`])**:
+//!    When ACNH uploads procedural textures (villager patterns, custom designs, JPEG album
+//!    thumbnails) by writing directly to CPU-mapped GPU memory, protecting watched pages read-only
+//!    (`mprotect_ro` / Win32 `VirtualProtect`) triggers a fault handler calling
+//!    [`acnh_write_watch_fault`]. The handler records the dirty `[lo, hi)` byte span atomically,
+//!    re-opens the page read-write (`mprotect_rw`), and records a second time after opening so a
+//!    concurrent renderer [`acnh_write_watch_take`] never misses trailing writes.
+//! 3. **OOM Memory Guard ([`acnh_memguard_start`])**:
+//!    Polls resident / PSS footprint every 250 ms on a dedicated background thread and terminates
+//!    gracefully with diagnostics before mobile jetsam/LMKD or desktop swap thrashing hard-freezes
+//!    the host device.
 
 use crate::ffi::host_log;
 use crate::sync::LockExt;

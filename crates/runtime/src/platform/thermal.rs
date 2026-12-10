@@ -1,4 +1,29 @@
-//! The thermal governor and frame timing (`thermal.cpp`).
+//! Closed-loop DVFS thermal governor, frame-time P90 analyzer, and dynamic render-scale controller
+//! (`runtime/src/thermal.cpp`).
+//!
+//! # Why ACNH Needs an Application-Level Thermal Governor on Mobile
+//!
+//! Default mobile OS schedulers react poorly to fixed-cadence 30/60 FPS console workloads: a brief
+//! frame burst drives big-core CPU and GPU clocks to boost frequencies that quickly saturate the
+//! chassis thermal envelope (`> 80 °C` SoC / `> 42 °C` battery), triggering severe OS thermal
+//! throttling (`SSRM` / `thermal-engine`).
+//!
+//! Once per decision window (~1 s), `ThermalState::decide` runs a 4-stage control loop against
+//! one of three `MODES` (`0` = `performance`, `1` = `balanced`, `2` = `cool`):
+//!
+//! 1. **Window Telemetry (`ThermalState::sample_window_metrics`)**: Drains the lock-free 80-bin
+//!    frame-CPU histogram (`THERMAL_BINS`) to compute `cpu_p90` (fraction of frame budget) and
+//!    missed-frame ratio (`late`), compensating for completely dropped vsync periods.
+//! 2. **Thermal Hysteresis (`ThermalState::update_thermal_drop`)**: Steps `drop` (ceiling clock
+//!    reduction) up after 5 hot windows (`temp >= temp_hot`, Android `ADPF` headroom, or battery
+//!    limit) and releases it only after 10 cooled windows (`4 °C` / `0.10` headroom deadband).
+//! 3. **Asymmetric Clock Control (`ThermalState::adjust_clocks_for_window`)**: Ramps GPU/CPU
+//!    caps **up immediately** (with a 5-window hold) on late frames, while stepping clocks **down
+//!    conservatively** only after 3 consecutive spare-headroom votes, alternating GPU and CPU turns
+//!    so neither domain oscillates.
+//! 4. **Dynamic Render Scale (`ThermalState::update_dynamic_resolution`)**: Drops render scale
+//!    from `1.0` to `5/6` (`~83%`) when GPU-bound at the thermal ceiling for 2 windows, restoring
+//!    `1.0` after 10 roomy windows subject to a 60-second anti-flicker cooldown.
 
 use super::*;
 use crate::sync::LockExt;
@@ -596,9 +621,9 @@ impl AcnhThermalGovernor {
         }
     }
 
-    pub fn decide(&mut self, mode_idx: i32, now_ns: u64, headroom: f32, dyn_res_on: bool) {
-        let mode_idx = mode_idx.clamp(0, 2) as usize;
-        let m = &MODES[mode_idx];
+    /// Stage 1: drains atomic frame counters, missed-deadline estimates, and the 80-bin CPU frame
+    /// histogram (`THERMAL_BINS`) into `cpu_p90`, `late`, `busy`, and `clk`.
+    fn sample_window_metrics(&mut self, now_ns: u64, headroom: f32) {
         self.frames = THERMAL_FRAMES.swap(0, Ordering::Relaxed);
         self.late_n = THERMAL_LATE.swap(0, Ordering::Relaxed);
 
@@ -651,14 +676,11 @@ impl AcnhThermalGovernor {
         self.clk_sum = 0.0;
         self.busy_n = 0;
         self.headroom = headroom;
+    }
 
-        if mode_idx == 0 {
-            self.gpu_idx = self.top();
-            self.cpu_level = 0;
-            self.drop = 0;
-            return;
-        }
-
+    /// Stage 2: applies hysteresis to `self.drop` (thermal ceiling step-down) using SoC
+    /// temperature (or ADPF headroom) and battery temperature thresholds, and ages hold counters.
+    fn update_thermal_drop(&mut self, m: &ThermalModeSpec, headroom: f32) {
         let have_temp = self.temp > 0;
         let mut hot = if have_temp {
             self.temp >= m.temp_hot
@@ -686,10 +708,11 @@ impl AcnhThermalGovernor {
         }
         self.gpu_hold = (self.gpu_hold - 1).max(0);
         self.cpu_hold = (self.cpu_hold - 1).max(0);
-        if self.frames < 20 {
-            return;
-        }
+    }
 
+    /// Stage 3: chooses `gpu_idx` and `cpu_level` within `[lo, hi]` / `[min_l, max_l]` based on
+    /// missed-frame ratio (`late`) and GPU/CPU utilization, returning `(hi, work)`.
+    fn adjust_clocks_for_window(&mut self, m: &ThermalModeSpec) -> (usize, f64) {
         let gpu = !self.gpu_path.is_empty();
         let lo = if gpu { self.floor_idx(m) } else { 0 };
         let hi = if gpu {
@@ -708,10 +731,9 @@ impl AcnhThermalGovernor {
         } else {
             -1.0
         };
-        let share_at = |idx: usize| -> f64 { work / (self.steps[idx] as f64) };
 
         if self.late > m.late_max && self.late_n >= 2 {
-            let gpu_full = work >= 0.0 && share_at(self.gpu_idx.min(hi)) > 0.9;
+            let gpu_full = work >= 0.0 && work / (self.steps[self.gpu_idx.min(hi)] as f64) > 0.9;
             let cpu_full = self.cpu_p90 > m.cpu_target;
             let cpu_top = self.cpu_level <= min_l;
             let raise_gpu = gpu && (gpu_full || cpu_top || !cpu_full);
@@ -742,7 +764,7 @@ impl AcnhThermalGovernor {
         } else {
             if work >= 0.0 {
                 let mut need = lo;
-                while need < self.top() && share_at(need) > m.gpu_target {
+                while need < self.top() && work / (self.steps[need] as f64) > m.gpu_target {
                     need += 1;
                 }
                 if need > self.gpu_idx {
@@ -785,14 +807,26 @@ impl AcnhThermalGovernor {
                 self.turn_gpu = true;
             }
         }
+
         self.gpu_idx = if gpu {
             self.gpu_idx.clamp(lo, self.top())
         } else {
             0
         };
         self.cpu_level = self.cpu_level.clamp(min_l, max_l);
+        (hi, work)
+    }
 
-        // Dynamic resolution
+    /// Stage 4: toggles dynamic render resolution (`1.0` <-> `5/6`) with a 60-second anti-flicker
+    /// cooldown when the GPU is pinned against its thermal ceiling.
+    fn update_dynamic_resolution(
+        &mut self,
+        m: &ThermalModeSpec,
+        now_ns: u64,
+        dyn_res_on: bool,
+        hi: usize,
+        work: f64,
+    ) {
         if !dyn_res_on || m.gpu_target >= 1.0 {
             THERMAL_DYN_SCALE_BITS.store(1.0f32.to_bits(), Ordering::Relaxed);
             return;
@@ -806,7 +840,7 @@ impl AcnhThermalGovernor {
             && self.late_n == 0
             && self.busy >= 0.0
             && !self.steps.is_empty()
-            && share_at(hi) * 1.35 < m.gpu_target;
+            && (work / (self.steps[hi] as f64)) * 1.35 < m.gpu_target;
         self.dyn_roomy = if roomy { self.dyn_roomy + 1 } else { 0 };
         if self.dyn_changed_ns != 0 && now_ns.saturating_sub(self.dyn_changed_ns) < 60_000_000_000 {
             return;
@@ -822,6 +856,28 @@ impl AcnhThermalGovernor {
             self.dyn_starved = 0;
             self.dyn_roomy = 0;
         }
+    }
+
+    /// Runs one decision interval of the DVFS thermal governor and dynamic resolution controller.
+    pub fn decide(&mut self, mode_idx: i32, now_ns: u64, headroom: f32, dyn_res_on: bool) {
+        let mode_idx = mode_idx.clamp(0, 2) as usize;
+        let m = &MODES[mode_idx];
+        self.sample_window_metrics(now_ns, headroom);
+
+        if mode_idx == 0 {
+            self.gpu_idx = self.top();
+            self.cpu_level = 0;
+            self.drop = 0;
+            return;
+        }
+
+        self.update_thermal_drop(m, headroom);
+        if self.frames < 20 {
+            return;
+        }
+
+        let (hi, work) = self.adjust_clocks_for_window(m);
+        self.update_dynamic_resolution(m, now_ns, dyn_res_on, hi, work);
     }
 
     pub fn build_apply(&mut self, mode_idx: i32) -> (String, String) {

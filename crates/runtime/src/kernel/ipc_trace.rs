@@ -1,9 +1,11 @@
-//! `NX_IPC_TRACE`: once a second, report the IPC (service, command) pairs that took the most time.
+//! `NX_IPC_TRACE`: once a second, report the IPC `(service, command)` pairs that took the most
+//! time (issues #726, #852).
 //!
-//! The brief is issue #726: the game falls to ~25 fps after the day-1 tent and the game thread sits in
-//! `SendSyncRequest`. With the switch off this module does nothing beyond one cached environment read;
-//! with it on, every request time (including the wait for the global IPC lock) is charged to the
-//! service and command it ran for, and a request of 2 ms or more is logged as it happens.
+//! Originally introduced for issue #726 to diagnose `SendSyncRequest` frame stalls, this profiler
+//! adds zero overhead beyond one cached environment-variable check when `NX_IPC_TRACE` is unset.
+//! When enabled, each request's duration—split across `lock` (waiting for the session tree's
+//! `ReentrantMutex`), `parse`, `dispatch` (C++ handler execution), and `reply`—is charged to its
+//! `(service, command)` pair, and any single request taking 2 ms or more is logged immediately.
 
 use super::*;
 #[allow(unused_imports)]
@@ -184,8 +186,9 @@ fn window() -> &'static Mutex<Window> {
     WINDOW.get_or_init(|| Mutex::new(Window::new(0)))
 }
 
-/// Times one request. Drop records it, so every return path is covered, including a request that fails
-/// before a command is known. Declared before `IPC_LOCK` so the timing includes waiting for that lock.
+/// Times one IPC request. `Drop` records it automatically so every return path is covered,
+/// including refusals before a command ID is decoded. Constructed at the top of
+/// `ipc_request_inner` so `lock_ns` captures any wait for the session tree's `ReentrantMutex`.
 pub(crate) struct Request {
     start_ns: u64,
     service: Option<String>,

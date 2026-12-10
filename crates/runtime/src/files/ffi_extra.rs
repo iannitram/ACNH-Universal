@@ -1,4 +1,5 @@
-//! Split from the old `files.rs` (issue #356).
+//! Add-On Content (`nn::aoc` DLC enumeration & mounts), bundled `SpeedFix` mod extraction, and
+//! platform dynamic-library game loader diagnostics (split from `files.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;

@@ -1,4 +1,6 @@
-//! Split from the old `input.rs` (issue #356).
+//! Public `extern "C"` `acnh_input_*` boundary implementing `nn::hid` Npad state ring buffers,
+//! keyboard/mouse/touch-screen polling, vibration pass-through, and touch-overlay layout editor
+//! hooks (split from `input.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;

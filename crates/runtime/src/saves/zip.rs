@@ -1,4 +1,18 @@
-//! Split from the old `saves.rs` (issue #356).
+//! Zero-dependency PKZIP archive reader, path-traversal sanitizer, ACNH save-root locator, and
+//! store-mode ZIP writer (split from `saves.rs` in issue #356).
+//!
+//! # Archive Structure & Security Guarantees
+//!
+//! - **Central Directory Parsing (`zip_list`)**: Scans backward from EOF for the End of Central
+//!   Directory signature (`0x0605_4b50`), validates 32-bit offsets (rejecting Zip64 archives), and
+//!   parses Central Directory records (`0x0201_4b50`).
+//! - **Zip-Slip & Zip-Bomb Hardening (`safe_name`, `zip_extract`)**: Rejects absolute paths,
+//!   Windows drive letters (`:`), and `..` parent segments, skips `__MACOSX/` resource forks,
+//!   enforces `MAX_ZIP_BYTES` across cumulative uncompressed sizes, and verifies IEEE CRC-32
+//!   (`0xEDB8_8320`) on every extracted file.
+//! - **Flexible Island Root Discovery (`zip_find_root`)**: Locates the unique folder containing
+//!   `main.dat`, `mainHeader.dat`, and `Villager0/personal.dat` up to 2 directory levels deep so
+//!   users can import ZIPs packed either at the save root or inside a wrapper folder.
 
 #[allow(unused_imports)]
 use super::*;

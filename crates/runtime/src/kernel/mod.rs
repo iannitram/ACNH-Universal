@@ -1,64 +1,159 @@
-//! Horizon kernel, synchronization, IPC (HIPC/CMIF/TIPC), and diagnostics in Rust.
-//! Replaces `runtime/src/kernel.cpp`, `runtime/src/ipc.cpp`, and `runtime/src/kernel_watch.cpp`.
+//! Horizon OS microkernel emulation: CPU context, `SVC` traps, synchronization primitives,
+//! HIPC/CMIF/TIPC inter-process communication, and hang/stall diagnostics.
+//!
+//! Replaces upstream's `runtime/src/kernel.cpp`, `runtime/src/ipc.cpp`, and
+//! `runtime/src/kernel_watch.cpp`.
+//!
+//! # Horizon Microkernel Primer
+//!
+//! On retail Nintendo Switch hardware, games run in unprivileged EL0 user space atop Nintendo's
+//! **Horizon** microkernel (reimplemented in open source by Atmosphere's *mesosphere*). Even basic
+//! facilities such as file I/O (`fsp-srv`), audio output (`audout:u`), controller polling (`hid`),
+//! and display presentation (`vi:m` / `nvdrv`) live in separate user-space system processes.
+//!
+//! Consequently, recompiled guest code interacts with the kernel through two hot paths:
+//!
+//! 1. **Supervisor Calls (`SVC`, `svc.rs`)**: In AArch64 assembly, `svc #imm` traps into EL1 with
+//!    arguments in `x0..x7` and writes a 32-bit Horizon `Result` code back into `x0` (except for
+//!    fast register queries like `svcGetSystemTick` and `svcGetCurrentProcessorNumber`). Our AOT
+//!    recompiler lowers `svc #imm` into a direct C-ABI call to [`acnh_kernel_svc`].
+//! 2. **Horizon IPC (`HIPC` / `CMIF` / `TIPC`, `ipc.rs`)**: To invoke an OS service, a guest thread
+//!    writes a serialized command block into the first `0x100` bytes of its Thread-Local Region
+//!    (`TPIDRRO_EL0`) and executes `svcSendSyncRequest(session_handle)` (`SVC 0x21`).
+//!
+//! # Result Code Encoding
+//!
+//! Horizon `Result` values pack a 9-bit **module** (`bits 0..9`) and a 13-bit **description**
+//! (`bits 9..22`): `(description << 9) | module`, with `0` ([`RC_OK`]) denoting success. Kernel
+//! results always carry `module == 1`, so `ResultInvalidHandle` (description 114) encodes as
+//! `(114 << 9) | 1 == 0xE401` ([`RC_INVALID_HANDLE`]).
+//!
+//! # Concurrency & Locking Architecture (Issue #852)
+//!
+//! Animal Crossing: New Horizons runs ~15 concurrent guest threads (main game loop, NVN render
+//! submission, 48 kHz audio DSP, filesystem streaming, worker jobs, vsync). To keep those threads
+//! from serializing on a single global mutex:
+//!
+//! - **Lock-Free Handle & Thread-ID Allocation**: Kernel handle numbers (`NEXT_HANDLE`, starting at
+//!   `0x10000`) and thread IDs (`NEXT_THREAD_ID`, starting at `0x50`) allocate via atomic
+//!   `fetch_add` with zero mutex acquisitions.
+//! - **Immutable `KThread` Identity**: Frequently queried thread attributes (`handle`, `id`,
+//!   `entry`, and `tls` address—read on *every* `svcSendSyncRequest`) sit directly on `KThread`
+//!   outside `Mutex<ThreadData>`.
+//! - **Read-Shared Handle Tables (`RwLock`)**: `THREADS`, `HOST_OBJECTS` (C++ `KEvent` /
+//!   `KSharedMemory` / `KTransferMemory` boxes), and `SESSIONS` use poison-tolerant `RwLock`s so
+//!   concurrent lookups share read access without blocking one another.
+//! - **Per-Session-Tree Reentrant IPC Locks**: Instead of holding one process-wide IPC lock across
+//!   every service call, each IPC session tree (a root session plus any `CloneCurrentObject` clones
+//!   and CMIF domain sub-objects) owns its own `Arc<ReentrantMutex>` and reference-counted
+//!   `ServiceBox` tokens. Audio (`audout:u`), input (`hid`), filesystem (`fsp-srv`), and graphics
+//!   (`vi:m`) HIPC calls therefore execute in parallel across CPU cores.
+//! - **Scheduler Wait-Queue Lock (`KERNEL_LOCK` + `KSTATE`)**: Reserved strictly for guest
+//!   wait-queue transitions (`mutex_waiters`, `cv_waiters`, `addr_waiters`, `sync_waiters`) and
+//!   `svcSetHeapSize`, and always released while a thread is parked on its condition variable.
 
 use crate::ffi::host_log;
 #[allow(unused_imports)]
-use crate::sync::{CondvarExt, LockExt};
+use crate::sync::{CondvarExt, LockExt, RwLockExt};
 use std::collections::{BTreeMap, HashMap, HashSet};
 #[allow(unused_imports)]
 use std::ffi::{c_char, c_void, CStr, CString};
 #[allow(unused_imports)]
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 #[allow(unused_imports)]
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 #[allow(unused_imports)]
 use std::time::{Duration, Instant};
 
 // ---- Constants & result codes ------------------------------------------------------------------
 
+/// Bit 30 (`0x4000_0000`) set inside a guest user-space mutex word whenever at least one other
+/// thread is queued inside the kernel (`svcArbitrateLock`) waiting for that mutex.
+///
+/// When the owner releases the mutex in user space, seeing `HANDLE_WAIT_MASK` forces it to trap
+/// into `svcArbitrateUnlock` instead of clearing the word purely with an atomic CAS.
 pub const HANDLE_WAIT_MASK: u32 = 0x4000_0000;
+
+/// Horizon pseudo-handle referring to the calling `KThread` (`nn::os::GetCurrentThreadHandle`).
 pub const PSEUDO_CURRENT_THREAD: u32 = 0xFFFF_8000;
+/// Horizon pseudo-handle referring to the calling `KProcess`.
 pub const PSEUDO_CURRENT_PROCESS: u32 = 0xFFFF_8001;
 
+/// Horizon `ResultSuccess` (`0`).
 pub const RC_OK: u32 = 0;
+/// `svc::ResultOutOfMemory` (module 1, description 104).
 pub const RC_OUT_OF_MEMORY: u32 = 0xD001;
+/// `svc::ResultInvalidHandle` (module 1, description 114).
 pub const RC_INVALID_HANDLE: u32 = 0xE401;
+/// `svc::ResultTimedOut` (module 1, description 117).
 pub const RC_TIMEOUT: u32 = 0xEA01;
+/// `svc::ResultCancelled` (module 1, description 118), returned when `svcCancelSynchronization`
+/// interrupts an in-progress `svcWaitSynchronization`.
 pub const RC_CANCELLED: u32 = 0xEC01;
 // Horizon kernel results are module 1: `(description << 9) | 1`. Values and names follow
 // switchbrew.org's Error codes page (module 1 table) and Atmosphere's
 // libvapours/include/vapours/results/svc_results.hpp (#750). 0xDC01 is description 110,
 // InvalidMemoryRegion, so it is not used for IPC size refusals.
-pub const RC_INVALID_SIZE: u32 = 0xCA01; // 101 InvalidSize
-pub const RC_OUT_OF_RANGE: u32 = 0xEE01; // 119 OutOfRange
-/// A reply that does not fit the receiver's message buffer. Horizon's kernel refuses it with
-/// svc::ResultMessageTooLarge (description 260) when it copies a message into a buffer that is
-/// too small: mesosphere `kern_k_server_session.cpp`, `R_UNLESS(dst_buffer_size >=
-/// src_end_offset * sizeof(u32), svc::ResultMessageTooLarge())` on both the request and the
-/// reply path (#750).
-pub const RC_MESSAGE_TOO_LARGE: u32 = 0x20801; // 260 MessageTooLarge
+/// `svc::ResultInvalidSize` (module 1, description 101).
+pub const RC_INVALID_SIZE: u32 = 0xCA01;
+/// `svc::ResultOutOfRange` (module 1, description 119).
+pub const RC_OUT_OF_RANGE: u32 = 0xEE01;
+/// `svc::ResultMessageTooLarge` (module 1, description 260), returned when an IPC request or reply
+/// exceeds the receiver's HIPC message buffer capacity (mesosphere `kern_k_server_session.cpp`,
+/// `R_UNLESS(dst_buffer_size >= src_end_offset * sizeof(u32), svc::ResultMessageTooLarge())`, #750).
+pub const RC_MESSAGE_TOO_LARGE: u32 = 0x20801;
+/// `svc::ResultInvalidEnumValue` (module 1, description 120).
 pub const RC_INVALID_ENUM: u32 = 0xF001;
+/// `svc::ResultNotFound` / missing CMIF domain object ID (module 1, description 123).
 pub const RC_IPC_DOMAIN_NOT_FOUND: u32 = 0xF601;
+/// `svc::ResultInvalidState` (module 1, description 125).
 pub const RC_INVALID_STATE: u32 = 0xFA01;
 
+/// Horizon `MemoryState_Free` (`0x00`): unmapped virtual memory.
 pub const MEM_FREE: u32 = 0x00;
+/// Horizon `MemoryState_Shared` (`0x06`): `KSharedMemory` (such as `hid` or font shared pages).
 pub const MEM_SHARED: u32 = 0x06;
+/// Horizon `MemoryState_Normal` / Heap (`0x05`): dynamic heap committed via `svcSetHeapSize`.
 pub const MEM_HEAP: u32 = 0x05;
+/// Horizon `MemoryState_Stack` (`0x0B`): mapped thread stack alias region.
 pub const MEM_STACK: u32 = 0x0B;
+/// Horizon `MemoryState_Alias` (`0x0E`): `svcMapMemory` alias window.
 pub const MEM_ALIAS: u32 = 0x0E;
+/// Horizon `MemoryState_Inaccessible` (`0x10`): reserved guard region outside active mappings.
 pub const MEM_INACCESSIBLE: u32 = 0x10;
 
+/// Little-endian `"SFCI"` (`0x4943_4653`): CMIF input payload magic header.
 pub const SFCI: u32 = 0x4943_4653;
+/// Little-endian `"SFCO"` (`0x4F43_4653`): CMIF output payload magic header.
 pub const SFCO: u32 = 0x4F43_4653;
 
 // ---- C-ABI structs -----------------------------------------------------------------------------
 
+/// 128-bit ARMv8 NEON / FP vector register (`V0..V31`), 16-byte aligned so host SIMD loads/stores
+/// emitted by recompiled C code can access `cpu->v[i]` without alignment faults.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AcnhV128 {
     pub u64: [u64; 2],
 }
 
+/// Complete architectural state of one virtualized AArch64 EL0 guest thread (832 bytes, 16-byte
+/// aligned).
+///
+/// Every AOT-recompiled guest function (`void fn_XXXXXXXX(CPU* c)`) takes a pointer to its
+/// thread's `AcnhCpu`. Layout offsets are frozen by compile-time assertions below because both
+/// C++ HLE wrappers and generated C translation units index fields directly:
+/// - `x[0..30]`: general-purpose 64-bit registers (`x29` = frame pointer `FP`, `x30` = link
+///   register `LR`), while `x[31]` holds the guest stack pointer (`SP`).
+/// - `v[0..31]`: 128-bit NEON / floating-point SIMD registers.
+/// - `nf`, `zf`, `cf`, `vf`: unpacked `NZCV` condition flags (one byte each for branchless C flag
+///   updates).
+/// - `fpcr`, `fpsr`: IEEE-754 rounding/FZ control and sticky status registers.
+/// - `tpidr` (`TPIDR_EL0`) & `tpidrro` (`TPIDRRO_EL0`): guest TLS base and Horizon's read-only
+///   `0x200`-byte Thread-Local Region (whose first `0x100` bytes carry HIPC messages, and whose
+///   slot at `+0x1F8` points to `nn::os::detail::InternalThread` / C++ TLS block).
+/// - `excl_addr`, `excl_val`, `excl_val_hi`: per-thread local monitor state backing `LDXR`/`STXR`
+///   and 128-bit `LDAXP`/`STLXP` atomic loops.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug)]
 pub struct AcnhCpu {
@@ -117,6 +212,8 @@ const _: () = {
     assert!(std::mem::size_of::<AcnhV128>() == 16);
 };
 
+/// Virtual address-space sub-region boundaries reported by the host memory manager to the kernel
+/// for `svcSetHeapSize`, `svcMapMemory`, `svcGetInfo`, and 39-bit HIPC pointer reconstruction.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AcnhRegionBounds {
@@ -131,6 +228,8 @@ pub struct AcnhRegionBounds {
     pub compact_layout: bool,
 }
 
+/// Decoded guest memory buffer `(addr, size)` extracted from a HIPC `X` (Pointer), `A` (Send),
+/// `B` (Receive), or `C` (ReceiveList) descriptor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AcnhIpcBuffer {
@@ -138,6 +237,8 @@ pub struct AcnhIpcBuffer {
     pub size: u64,
 }
 
+/// FFI envelope passed from Rust's HIPC/CMIF/TIPC parser (`ipc.rs`) into C++
+/// `host_service_dispatch` (`runtime/src/kernel_wrapper.cpp`).
 #[repr(C)]
 pub struct AcnhIpcDispatch {
     pub cpu: *mut AcnhCpu,
@@ -175,6 +276,8 @@ pub struct AcnhIpcDispatch {
     pub out_services_len: *mut usize,
 }
 
+/// Host callback vtable installed once at boot by `runtime/src/kernel_wrapper.cpp` via
+/// [`acnh_kernel_set_host`].
 #[repr(C)]
 pub struct AcnhKernelHost {
     pub monotonic_ns: extern "C" fn() -> u64,
@@ -244,7 +347,7 @@ pub struct AcnhKernelHost {
     pub shared_mem_map: extern "C" fn(handle: u32, addr: u64, size: u64) -> u32,
 }
 
-// Safety: AcnhKernelHost only contains plain C function pointers.
+// SAFETY: AcnhKernelHost only contains plain C function pointers.
 unsafe impl Send for AcnhKernelHost {}
 // SAFETY: the host table holds only plain function pointers installed once and never mutated afterwards, so sharing it across threads is sound.
 unsafe impl Sync for AcnhKernelHost {}
@@ -293,20 +396,26 @@ pub(crate) fn region_bounds() -> AcnhRegionBounds {
     b
 }
 
-// ---- Reentrant kernel lock ---------------------------------------------------------------------
+// ---- Reentrant lock ----------------------------------------------------------------------------
 
 pub(crate) struct ReentrantState {
     pub(crate) owner: Option<std::thread::ThreadId>,
     pub(crate) depth: usize,
 }
 
+/// Poison-tolerant reentrant mutex supporting recursive acquisition by the owning OS thread as well
+/// as temporary full release (`unlock_all` / `relock_all`) while a guest thread parks on a condvar.
+///
+/// Used both for `KERNEL_LOCK` (where host event callbacks can re-enter `acnh_kernel_notify_all`)
+/// and per-session-tree IPC locks (where a C++ service handler may invoke nested guest or kernel
+/// operations on the same session).
 pub(crate) struct ReentrantMutex {
     pub(crate) state: Mutex<ReentrantState>,
     pub(crate) cv: Condvar,
 }
 
 impl ReentrantMutex {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             state: Mutex::new(ReentrantState {
                 owner: None,
@@ -387,6 +496,8 @@ impl Drop for ReentrantGuard<'_> {
     }
 }
 
+/// Scheduler wait-queue lock protecting atomic transitions across guest user-space futex words and
+/// `KSTATE` waiter lists (`mutex_waiters`, `cv_waiters`, `addr_waiters`, `sync_waiters`).
 pub(crate) static KERNEL_LOCK: ReentrantMutex = ReentrantMutex::new();
 
 mod state;
@@ -455,6 +566,82 @@ mod tests {
     fn release_calls(ptr: *mut c_void) -> usize {
         // SAFETY: count_release never frees the counter, so the pointer is still valid here.
         unsafe { (*(ptr as *const AtomicUsize)).load(Ordering::SeqCst) }
+    }
+
+    #[test]
+    fn independent_ipc_session_trees_have_distinct_locks_while_clones_share_theirs() {
+        let h1 = new_session_handle(0);
+        let h2 = new_session_handle(0);
+        let lock1 = sessions()
+            .read_or_recover()
+            .get(&h1)
+            .map(|s| Arc::clone(&s.lock))
+            .unwrap();
+        let lock2 = sessions()
+            .read_or_recover()
+            .get(&h2)
+            .map(|s| Arc::clone(&s.lock))
+            .unwrap();
+
+        // While thread A holds session h1's lock, another thread can immediately acquire session h2's lock.
+        let _g1 = lock1.lock();
+        let acquired_h2 = std::thread::spawn(move || lock2.try_lock().is_some())
+            .join()
+            .unwrap();
+        assert!(
+            acquired_h2,
+            "independent IPC sessions must not block each other"
+        );
+        drop(_g1);
+
+        // Simulate ConvertCurrentObjectToDomain + CloneCurrentObject via CMIF control messages
+        // (msg_type = 5, SFCI at 16-byte aligned offset 0x10) without installing a global C++ host.
+        #[repr(C, align(16))]
+        struct AlignedMsg([u32; 0x40]);
+        let mut cpu = AcnhCpu::default();
+        let mut aligned = AlignedMsg([0u32; 0x40]);
+        let msg = &mut aligned.0;
+        let buf = msg.as_mut_ptr() as u64;
+        // ConvertCurrentObjectToDomain (control cmd 0)
+        msg[0] = 5;
+        msg[1] = 8;
+        msg[4] = SFCI;
+        msg[6] = 0;
+        assert_eq!(ipc_request_inner(&mut cpu, h1, buf, 0x100), RC_OK);
+
+        // CloneCurrentObject (control cmd 2) -> returns a new move handle sharing h1's lock & domain
+        msg.fill(0);
+        msg[0] = 5;
+        msg[1] = 8;
+        msg[4] = SFCI;
+        msg[6] = 2;
+        assert_eq!(ipc_request_inner(&mut cpu, h1, buf, 0x100), RC_OK);
+        let clone_h = msg[3];
+        assert_ne!(clone_h, 0);
+
+        let (root_arc, clone_arc, shared_lock) = {
+            let map = sessions().read_or_recover();
+            let s1 = map.get(&h1).unwrap();
+            let sc = map.get(&clone_h).unwrap();
+            assert!(Arc::ptr_eq(&s1.lock, &sc.lock));
+            assert!(Arc::ptr_eq(&s1.dom, &sc.dom));
+            assert!(sc.domain.load(Ordering::Acquire));
+            (
+                Arc::clone(&s1.service),
+                Arc::clone(&sc.service),
+                Arc::clone(&sc.lock),
+            )
+        };
+        assert!(Arc::ptr_eq(&root_arc, &clone_arc));
+        let _ = shared_lock;
+
+        // Closing the original handle leaves the cloned session and its root ServiceBox alive.
+        ipc_close_session(h1);
+        assert!(sessions().read_or_recover().contains_key(&clone_h));
+        assert!(Arc::strong_count(&clone_arc) >= 2);
+
+        ipc_close_session(clone_h);
+        ipc_close_session(h2);
     }
 
     #[test]

@@ -1,6 +1,20 @@
 //! `nn::audio` HLE (`AudioOut`, `AudioIn`, `AudioRenderer`, device enumeration, and I3DL2 reverb
 //! bypass), ported from `runtime/src/hle_audio.cpp`.
 //!
+//! # Audio Pipeline & Pacing Architecture
+//!
+//! Nintendo Switch games render audio in **240-sample DSP frames** (`5 ms` at `48 kHz`). Guest
+//! code interacts with two distinct `nn::audio` layers implemented here:
+//!
+//! 1. **`AudioOut` Raw Stream Submission**: Guest buffers queued via `AppendAudioOutBuffer` are
+//!    paced against wall-clock time (`48,000 Hz * 2 ch * 2 B = 192 KiB/s`), capped at
+//!    `MAX_IN_FLIGHT = 4`, and retired by signaling the `AudioOut` readable kernel event.
+//! 2. **`AudioRenderer` Command-List Mixer**: Parses the guest DSP command buffer each 5 ms frame
+//!    to locate the final 2-channel or 6-channel device sink (applying `CMD_DOWNMIX_6CH_TO_2CH` ITU
+//!    downmixing when surround output is folded to stereo), accumulates an 8-block (`40 ms`,
+//!    `PRIME_BLOCKS`) cushion before releasing playback after any underrun (#642), and optionally
+//!    patches out heavy guest I3DL2 convolution reverb when `audio.reverb == 0`.
+//!
 //! `runtime/src/audio_wrapper.cpp` provides the thin C++ host callbacks (`plat::audio_*`,
 //! `plat::monotonic_ns`, `plat::sleep_ns`, `nx::log`, kernel event signaling) and registers the
 //! `NX_HLE` entries for guest CPU/IPC dispatch.
@@ -723,7 +737,10 @@ fn render_submit() {
         o.priming = true;
         o.underruns += 1;
     }
-    let k = o.free.pop().unwrap();
+    let Some(k) = o.free.pop() else {
+        o.dropped += 1;
+        return;
+    };
     let block_samples = FRAME_SAMPLES * (chans as usize);
     let block_bytes = block_samples * std::mem::size_of::<i16>();
     o.blocks[k][..block_samples].copy_from_slice(&pcm[..block_samples]);

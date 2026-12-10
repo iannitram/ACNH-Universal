@@ -1,6 +1,22 @@
-//! Module loader and dynamic linker (what `rtld` does on Horizon), indirect-call dispatch,
-//! HLE thunks, logging, and boot sequence, ported from `runtime/src/loader.cpp`,
+//! Module loader and dynamic linker (Horizon `rtld`), lock-free indirect-call dispatch, HLE
+//! thunks, logging, and boot sequence, ported from `runtime/src/loader.cpp`,
 //! `runtime/src/main.cpp`, and `runtime/src/game_abi.cpp`.
+//!
+//! # Indirect-Call Dispatch & HLE Thunk Architecture
+//!
+//! Static AOT recompilation turns direct AArch64 `BL #imm` branches into direct C function calls,
+//! but virtual method calls (`BLR xN`), C++ vtables, and function pointers still carry **guest
+//! virtual addresses** in registers at runtime. To resolve `target_pc -> host fn(*mut AcnhCpu)` at
+//! near-native speed:
+//!
+//! - **Synthetic HLE Thunk Window (`thunk_base + idx * 16`)**: Every host HLE function registered
+//!   via `NX_HLE` receives a unique 16-byte aligned guest address inside `thunk_base..thunk_end`.
+//!   When dynamic linking writes that thunk address into a guest GOT/vtable slot, any indirect
+//!   `BLR` to that address hits the O(1) `FAST_THUNKS` array directly without touching guest RAM.
+//! - **64K Lock-Free Call Cache (`CALL_CACHE`)**: Maps `(guest_pc >> 2) & 0xFFFF` to a single
+//!   packed `AtomicU64` encoding both the guest PC tag and the host function-pointer delta from
+//!   `CALL_ANCHOR`, allowing multi-threaded vtable dispatch with zero locks on cache hits and
+//!   binary-search fallback over `FastModule` tables on misses.
 
 use crate::sync::{CondvarExt, LockExt};
 use std::cell::Cell;
@@ -745,7 +761,7 @@ fn hle_address_or_internal(name: &str, fallback: HleFn) -> u64 {
     let fn_ptr = fn_opt.unwrap_or(fallback);
     let leaf = fn_opt.is_some_and(is_leaf_fn);
     let addr = lay.thunk_base + (table.list.len() as u64) * 16;
-    let c_name = CString::new(name).unwrap_or_else(|_| CString::new("?").unwrap());
+    let c_name = CString::new(name).unwrap_or_else(|_| c"?".to_owned());
     let name_ptr = c_name.as_ptr(); // the CString's buffer: it stays put when the list grows
     let idx = table.list.len();
     table.list.push(Thunk {

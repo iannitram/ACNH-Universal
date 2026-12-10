@@ -1,4 +1,6 @@
-//! Split from the old `saves.rs` (issue #356).
+//! C-ABI `acnh_saves_*` exports bridging ACNH save discovery, recovery, ZIP import/export, manual
+//! and automatic backups, and island metadata inspection to C++, JNI, and UIKit callers (split
+//! from `saves.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;
