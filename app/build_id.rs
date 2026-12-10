@@ -1,4 +1,7 @@
-// The launcher's build id, picked by `build.rs` and tested from `src/vm/about.rs`.
+//! Build identifier selection shared between `app/build.rs` and `app/src/vm/about.rs`.
+//!
+//! Normalizes `ACNH_SOURCE_COMMIT` or `git rev-parse HEAD` to at most 12 lowercase ASCII
+//! alphanumeric characters, falling back to `"dev"` when neither source provides a valid hash.
 
 /// How many characters of a commit the build id keeps.
 pub const BUILD_ID_LEN: usize = 12;

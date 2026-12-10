@@ -1,3 +1,9 @@
+//! Pure `PlayEvent` reducer and save-relay conflict state machine for [`super::ContinuePageVm`].
+//!
+//! Folds background sync, backup, game-exit, and hub-update events from `crate::play::Session`
+//! into [`super::ContinueState`], ensuring save conflicts and held locks always require explicit
+//! player confirmation before replacing local or remote island data.
+
 use acnh_core::launch::{RelayStatus, Sync};
 use acnh_core::prepare::redact;
 use acnh_core::Error;

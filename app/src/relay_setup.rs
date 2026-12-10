@@ -681,20 +681,31 @@ pub mod fake {
 
         /// Every call it took, with the secrets left out.
         pub fn calls(&self) -> Vec<String> {
-            self.state.lock().unwrap().calls.clone()
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .calls
+                .clone()
         }
 
         /// A waiting sign-in noticed that the person backed out.
         pub fn saw_cancel(&self) -> bool {
-            self.state.lock().unwrap().saw_cancel
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .saw_cancel
         }
 
         pub fn set_account(&self, account: Option<Account>) {
-            self.state.lock().unwrap().account = account;
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).account = account;
         }
 
         fn note(&self, call: String) {
-            self.state.lock().unwrap().calls.push(call);
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .calls
+                .push(call);
         }
     }
 
@@ -704,7 +715,11 @@ pub mod fake {
         }
 
         fn account(&self) -> Option<Account> {
-            self.state.lock().unwrap().account.clone()
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .account
+                .clone()
         }
 
         fn setup_nextcloud(
@@ -752,7 +767,10 @@ pub mod fake {
             ));
             loop {
                 if cancelled() {
-                    self.state.lock().unwrap().saw_cancel = true;
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .saw_cancel = true;
                     return Err("The sign-in was cancelled.".into());
                 }
                 if self.released.load(Ordering::SeqCst) {

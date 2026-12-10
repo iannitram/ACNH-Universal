@@ -304,9 +304,7 @@ mod tests {
     use super::*;
 
     // The helper `build.rs` picks `ACNH_BUILD_ID` with (`app/build_id.rs`).
-    mod build_id {
-        include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build_id.rs"));
-    }
+    use crate::build_id;
 
     #[test]
     fn test_about_shows_version_and_build_id() {

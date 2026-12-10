@@ -1,3 +1,6 @@
+//! Unit tests verifying [`super::ContinuePageVm::view`] text, button visibility, and drift labels.
+#![cfg(test)]
+
 use acnh_core::launch::{Played, RelayStatus, Sync};
 use acnh_core::Error;
 

@@ -1,3 +1,8 @@
+//! Pure formatting and version-comparison helpers for [`super::ContinuePageVm`].
+//!
+//! Formats save-card device labels, relative/local timestamps, and semantic version ordering used
+//! to detect fleet version drift without touching the filesystem or system clock directly.
+
 use acnh_core::savecard::{self, SaveCard};
 
 use super::{CardLines, OffsetFn};

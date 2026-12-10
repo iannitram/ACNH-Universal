@@ -1,3 +1,6 @@
+//! Integration tests verifying [`acnh_cli::play_env`] environment resolution and legacy build
+//! folder adoption across operating systems.
+
 use acnh_core::platform::{AppDirs, Os, Vars};
 use std::fs;
 use std::path::{Path, PathBuf};

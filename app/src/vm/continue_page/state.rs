@@ -1,3 +1,8 @@
+//! State constructors, fleet drift evaluation, and status queries for [`super::ContinuePageVm`].
+//!
+//! Holds initialization, save-card updates, missing-build / CPU-level warnings, and busy-state
+//! predicates so [`super::ContinuePageVm`] stays decoupled from `crate::play::Session` I/O.
+
 use std::path::PathBuf;
 
 use acnh_core::fleet::{self, DeviceRecord, Drift};

@@ -1,3 +1,15 @@
+// AboutPage (`app/ui/about.slint`): pure presentation view for build metadata, open-source
+// licences, and project acknowledgements.
+//
+// MVVM & controller focus:
+// - Bound once at startup by `app/src/shell/about.rs::set_about` from pure data in
+//   `app/src/vm/about.rs` (`build-id`, `credits`, `fixes`), emitting `back()` to return to
+//   `ContinuePage`.
+// - Controller/D-pad focus is owned by Rust (`app/src/input.rs` -> `app/src/shell/input_wiring.rs`)
+//   rather than Slint tab traversal: `Back` is the page's single action (`focused: true`), while
+//   `MainWindow`'s root `FocusScope` intercepts `Nav::Back` / `Nav::Prev` / `Nav::Next` and
+//   `input-device` selects matching button glyphs in `InputHints`.
+
 import { InputHints } from "hints.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";

@@ -1,3 +1,9 @@
+//! Desktop binary entry point for the Slint launcher (`acnh-app`).
+//!
+//! Resolves platform directories, detects whether `--fullscreen`, `gamescope`, or Steam Game Mode
+//! requires borderless fullscreen layout, ensures the cached save-card thumbnail directory exists,
+//! and hands control to [`acnh_app::shell::run`].
+
 use acnh_app::shell::{run, ShellConfig};
 use acnh_app::vm::layout::WindowMode;
 use acnh_core::platform::{AppDirs, Os, Vars};

@@ -1,3 +1,15 @@
+// ContinuePage (`app/ui/continue.slint`): pure presentation view for the primary launcher screen,
+// island passport card, conflict chooser, drift banner, and bottom page navigation bar.
+//
+// MVVM & controller focus:
+// - Driven exclusively by `ContinueView` (`in property <ContinueView> view`) projected from
+//   `ContinuePageVm::view()` (`app/src/vm/continue_page/`) via `app/src/ui.rs::to_slint`; clicks
+//   emit `clicked(PadTarget)` back to `app/src/shell/input_wiring.rs` without mutating UI state.
+// - Controller/D-pad focus is owned in Rust (`ContinuePageVm` + `app/src/input.rs`), not Slint
+//   keyboard focus: `view.focus` highlights the active `PadButton` (`focused: root.view.focus == ...`)
+//   across Wide (60% card + side Play + bottom strip) and Narrow (stacked card + 2x2 page grid)
+//   layouts so gamepad, keyboard, mouse, and touch stay synchronized.
+
 import { InputHints } from "hints.slint";
 import { Theme } from "theme.slint";
 // The Continue page (docs/design/continue-screen.md): the island card, the one Play button,

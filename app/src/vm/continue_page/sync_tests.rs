@@ -1,3 +1,6 @@
+//! Unit tests for [`super::ContinuePageVm`] save-sync transitions, conflict resolution, and errors.
+#![cfg(test)]
+
 use std::path::PathBuf;
 
 use acnh_core::launch::{Keep, Played, RelayStatus, Sync};

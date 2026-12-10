@@ -1,3 +1,12 @@
+// Theme (`app/ui/theme.slint`): global responsive layout and typography tokens shared by every
+// Slint page (`Wide` vs `Narrow` form factor, UI scale, text-size multiplier, and 5% safe margins).
+//
+// MVVM & controller focus:
+// - Computed in pure Rust by `app/src/vm/layout.rs::choose` and pushed into `Theme` on startup,
+//   window resize, and text-size changes by `app/src/shell/layout.rs` (verified against Rust's
+//   formulas in `app/tests/launcher_layout.rs`).
+// - Provides `focus-border` and `focus-width` tokens used by every Rust-focused button and row so
+//   controller/D-pad focus rings remain legible across handhelds, TVs, and desktop monitors.
 // The launcher's sizes (docs/design/continue-screen.md, "Window and layout"). Rust sets the
 // inputs on every resize from `vm::layout::choose` (app/src/shell/layout.rs); every page reads
 // its font sizes, spacing, focus ring and safe margin from here. The formulas match

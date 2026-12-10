@@ -1,3 +1,14 @@
+// MainWindow (`app/ui/main.slint`): root window shell composing `ContinuePage`, `SavesPage`,
+// `FleetPage`, `SettingsPage`, `AboutPage`, and the modal `FirstRunPage` wizard/sign-in overlay.
+//
+// MVVM & controller focus:
+// - Acts as a stateless declarative surface wired in `app/src/shell/mod.rs`: all properties flow
+//   down from Rust view-models (`app/src/vm/`), and all user actions flow up via callbacks wired
+//   in `app/src/shell/{input_wiring,first_run,saves,fleet,settings,layout}.rs`.
+// - A single window-wide `TouchArea` reports pointer motion (`pointer-used`) and a single root
+//   `FocusScope` captures every key press (`key(event.text)`), forwarding them to Rust before any
+//   child widget can steal focus; `app/src/input.rs` and `app/src/shell/frame_loop.rs` (`gilrs`
+//   16 ms poll gated on `window-focused`) drive deterministic D-pad/controller focus in Rust.
 // The launcher's one font, Noto Sans (SIL OFL 1.1, NOTICE): English only for 1.0.
 import "fonts/NotoSans-Regular.ttf";
 import "fonts/NotoSans-Bold.ttf";

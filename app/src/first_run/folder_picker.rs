@@ -1,3 +1,9 @@
+//! Native Linux directory chooser (`kdialog` / `zenity`) and Windows drive-root enumeration for
+//! the first-run folder picker (`Step::PickFolder`).
+//!
+//! Kept outside `vm::first_run` so the setup state machine remains pure and deterministic in
+//! headless unit tests while desktop builds can still offer the OS folder dialog when available.
+
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]

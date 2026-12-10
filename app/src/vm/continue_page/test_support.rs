@@ -1,3 +1,6 @@
+//! Shared synthetic `SaveCard`, `DeviceRecord`, and clock helpers for `continue_page` unit tests.
+#![cfg(test)]
+
 use std::path::PathBuf;
 
 use acnh_core::fleet::DeviceRecord;

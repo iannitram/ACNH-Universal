@@ -12,15 +12,19 @@ use crate::hub::app_dirs;
 use crate::options::{scan, Accepts, BOOL_FLAGS, VALUE_FLAGS};
 use crate::NAME;
 
-/// Commands that take no options but `--json` and `--help`.
+/// Commands that take no options but `--json` and `--help` (`steam-add`, `fleet`, `help`).
 #[derive(Default)]
 pub(crate) struct PlainOptions {
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
 common!(PlainOptions);
 
+/// Parse arguments for parameterless subcommands (`steam-add`, `fleet`), rejecting any non-global
+/// flags or positional tokens.
 pub(crate) fn parse_plain(
     command: &str,
     args: &[String],
@@ -41,7 +45,8 @@ pub(crate) fn parse_plain(
     })
 }
 
-/// `help` and unknown commands keep the old open parser: the command is reported after.
+/// `help` and unknown commands keep the old open parser: `--keep` values and missing flag values
+/// are still checked first, while the unknown command name is reported with exit code 2 afterward.
 pub(crate) fn parse_other(
     command: &str,
     args: &[String],
@@ -62,6 +67,9 @@ pub(crate) fn parse_other(
     })
 }
 
+/// Execute `acnh-universal steam-add`: register the sibling `acnh-app` launcher executable (or
+/// enclosing `APPIMAGE`) as a non-Steam shortcut named `"Animal Crossing: New Horizons"` with
+/// grid artwork, refusing to overwrite `shortcuts.vdf` while Steam is running.
 pub(crate) fn steam_add(_options: &PlainOptions) -> Result<i32> {
     let os = Os::current();
     let vars = Vars::from_lookup(os, |name| std::env::var(name).ok())?;
@@ -96,6 +104,8 @@ pub(crate) fn steam_add(_options: &PlainOptions) -> Result<i32> {
     Ok(0)
 }
 
+/// Execute `acnh-universal fleet`: print one human-readable status line per paired device recorded
+/// in this hub's fleet registry, or `"Only this device so far"` when no peers have reported yet.
 pub(crate) fn fleet_command(_options: &PlainOptions) -> Result<i32> {
     let records = hub::read_fleet(&app_dirs()?)?;
     if records.is_empty() {

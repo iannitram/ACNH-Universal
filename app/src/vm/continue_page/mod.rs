@@ -307,11 +307,11 @@ pub enum PlayEvent {
 /// One save card as the page draws it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardLines {
-    /// "<device>, <date>" in local time; the device alone when the time is not known.
+    /// `"<device>, <date>"` in local time; the device alone when the time is not known.
     pub saved: String,
-    /// "<h> h <mm> min played".
+    /// `"<h> h <mm> min played"`.
     pub played: String,
-    /// "Version <name>".
+    /// `"Version <name>"`.
     pub version: String,
     /// "Newer", "Longer play" or both, in words; "" for neither.
     pub badges: String,

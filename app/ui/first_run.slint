@@ -1,3 +1,15 @@
+// FirstRunPage (`app/ui/first_run.slint`): pure presentation overlay for both the 6-step guided
+// setup wizard (`FirstRunVm`) and Settings' save-sync sign-in flow (`RelaySetupVm`).
+//
+// MVVM & controller focus:
+// - Populated by `app/src/shell/first_run.rs` (`draw_page` / `render_first_run`) from pure option
+//   slices, titles, progress strings, and `columns` computed in `app/src/vm/first_run.rs` and
+//   `app/src/vm/relay_setup.rs`; clicks emit `choose(index)` back to Rust.
+// - Controller/D-pad focus is owned in Rust (`focus-index` and `columns`, 1 column for menus,
+//   6 for the IP/port keypad, 10 for the on-screen text keyboard): `app/src/input.rs` translates
+//   D-pad/stick/keyboard presses into `vm::Nav`, Rust updates `focus-index`, and this component
+//   auto-scrolls `ScrollView` (`viewport-y`) to keep the focused row or keypad cell visible.
+
 import { InputHints } from "hints.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";

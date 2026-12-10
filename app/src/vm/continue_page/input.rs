@@ -1,3 +1,9 @@
+//! Pure D-pad, controller, keyboard, and click focus transitions for [`super::ContinuePageVm`].
+//!
+//! Computes which [`super::FocusTarget`] buttons are enabled in the current state and moves Rust's
+//! explicit focus cursor across Wide and Narrow layouts (`Play`, conflict cards, `Update`, and the
+//! bottom page strip) without relying on Slint's internal widget focus.
+
 use crate::vm::Nav;
 
 use super::{

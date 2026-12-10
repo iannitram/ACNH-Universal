@@ -20,18 +20,26 @@ use std::path::{Path, PathBuf};
 use crate::options::{scan, Accepts};
 use crate::{Context, RelaySource};
 
-/// `play [--profile <id>] [--keep relay|here] [--anyway]`.
+/// Parsed flags for `acnh-universal play [--profile <id>] [--keep relay|here] [--anyway]`.
 #[derive(Default)]
 pub(crate) struct PlayOptions {
+    /// Optional built-in device profile (`amd-handheld`, `strix-halo-tablet`, or `desktop`) whose
+    /// missing keys are seeded into `config.ini` before launch (`--profile`).
     pub(crate) profile: Option<String>,
+    /// Pre-authorized resolution for a pull save conflict (`--keep relay` or `--keep here`); never
+    /// applied automatically to a post-game push conflict.
     pub(crate) keep: Option<Keep>,
+    /// Override a remote active-session lock and pull/play regardless (`--anyway`).
     pub(crate) anyway: bool,
+    /// Emit machine-readable JSON error codes on failure (`--json`).
     pub(crate) json: bool,
+    /// Print CLI usage and exit 0 (`--help` / `-h`).
     pub(crate) help: bool,
 }
 
 common!(PlayOptions);
 
+/// Parse arguments for `play`, accepting `--profile`, `--keep relay|here`, and `--anyway`.
 pub(crate) fn parse_play(
     command: &str,
     args: &[String],
@@ -67,6 +75,17 @@ pub(crate) fn play_game_root(os: Os, dirs: &AppDirs, launcher: &Path) -> Option<
         .filter(|folder| folder.join("analysis/main.bin").is_file())
 }
 
+/// Execute `acnh-universal play` (used directly by the Steam Game Mode shortcut and CLI scripts):
+/// recover any interrupted bundle install, seed `--profile` defaults if asked, pull the latest
+/// island save under [`Guard`], run the recompiled player, and push the updated island on exit.
+///
+/// Distinct exit codes let non-interactive callers tell save-sync states apart from crashes:
+/// - `0`: game exited cleanly and save sync succeeded (or is turned off);
+/// - `1`: runtime setup error or the game itself exited non-zero;
+/// - `3`: pull save conflict without `--keep relay|here` (game not started);
+/// - `4`: island lock held by another device without `--anyway` (game not started);
+/// - `5`: configured save relay could not be reached on pull or post-game push;
+/// - `6`: post-game push conflicted because the relay changed while playing (local save kept).
 pub(crate) fn play(options: &PlayOptions, cx: &mut Context<'_>) -> Result<i32> {
     let os = cx.os;
     let vars = Vars::from_lookup(os, cx.var)?;
@@ -209,6 +228,8 @@ impl Game for Ran<'_> {
     }
 }
 
+/// Open the desktop `save-relay` client (or `RelayOff` when unconfigured), failing hard on broken
+/// credentials rather than silently launching without save sync.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn open_relay(cx: &Context<'_>) -> Result<Box<dyn Relay>> {
     // An error opening save sync stops play: there is no quiet fall back to no sync.
@@ -221,6 +242,7 @@ pub(crate) fn open_relay(_cx: &Context<'_>) -> Result<Box<dyn Relay>> {
     Ok(Box::new(RelayOff))
 }
 
+/// Format one side (`"relay"` or `"here"`) of a save-conflict comparison for terminal output.
 pub(crate) fn print_card(out: &mut dyn Write, side: &str, card: &savecard::SaveCard) -> Result<()> {
     let [saved, played] = savecard::side_by_side(card);
     let device = if card.device.is_empty() {
@@ -268,6 +290,9 @@ pub(crate) struct Guard<'a> {
 type Retry<'a> = &'a dyn Fn(Keep) -> Result<Sync>;
 
 impl Guard<'_> {
+    /// Resolve a [`Sync::Conflict`] when `--keep` authorizes it (backing up the local save first
+    /// whenever the remote save will overwrite it), or record [`Stop::Conflict`] and abort so data
+    /// is never silently clobbered.
     fn settle(&self, save_dir: &Path, step: Step, first: Sync, retry: Retry<'_>) -> Result<Sync> {
         let keep = match step {
             Step::Push if !self.answer_push => None,
@@ -305,6 +330,8 @@ impl Guard<'_> {
         }
     }
 
+    /// Convert an unapproved [`Sync::Held`] lock into [`Stop::Held`] so `play` exits 4 instead of
+    /// launching concurrently with another device.
     fn held(&self, result: Sync) -> Result<Sync> {
         match result {
             Sync::Held { device, since } => {
@@ -352,6 +379,8 @@ impl Relay for Guard<'_> {
     }
 }
 
+/// Seed missing `config.ini` settings from `chosen` without overwriting keys the player already
+/// customized on disk.
 fn apply_profile(root: &Path, chosen: &profile::DeviceProfile) -> Result<()> {
     let path = root.join("config.ini");
     let mut config = if path.is_file() {
@@ -369,6 +398,7 @@ fn apply_profile(root: &Path, chosen: &profile::DeviceProfile) -> Result<()> {
     Ok(())
 }
 
+/// Print a single human-readable summary line for a completed `pull` or `push` [`Sync`] outcome.
 pub(crate) fn report_sync(out: &mut dyn Write, step: &str, sync: &Sync) -> Result<()> {
     match sync {
         Sync::Done(message) | Sync::Resolved { message, .. } => writeln!(out, "{step}: {message}")?,
