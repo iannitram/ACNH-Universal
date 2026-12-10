@@ -121,7 +121,15 @@ SOFTWARE.
     ([lucide.dev](https://lucide.dev)) holding only the glyphs the menus use, Copyright Lucide Icons and Contributors,
     ISC, with the icons taken from Feather under MIT (`assets/fonts/LICENSE-Lucide.txt`). SHA-256
     `dace26e92c21ef999eaab5087216595e70061ca67f223cf0bb8e6ddb7c03aae8`.
-- The release file-list check (`tools/check_release_files.sh`, SPEC.md M14) lets through exactly these five font
+  - Noto Sans SC and Noto Sans KR UI subsets, `assets/fonts/NotoSansSC-ui.ttf` and `assets/fonts/NotoSansKR-ui.ttf`:
+    CFF subsets built by `tools/fonts/make_ui_cjk_font.py` from `notofonts/noto-cjk` release `Sans2.004`
+    ([notofonts/noto-cjk](https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004)) holding the settings menu's
+    Simplified Chinese, Japanese, punctuation, and Hangul glyphs, Copyright 2014-2021 Adobe (with Reserved Font Name
+    'Source') and Copyright 2012 Google LLC, SIL Open Font License 1.1 (`assets/fonts/OFL-Noto.txt`, SHA-256
+    `1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9`). SHA-256:
+    - `NotoSansSC-ui.ttf`: `a68f62ba0352e543d06d17b96661bc775e6f1a22ebaa9f4b4435d3e38c51813b`
+    - `NotoSansKR-ui.ttf`: `8ff3ec5c7d45d467aca08ceed2bcc0389a694a7a659676cb002d28b230f65b25`
+- The release file-list check (`tools/check_release_files.sh`, SPEC.md M14) lets through exactly these seven font
   files, by path inside a package's `source/` folder, and refuses every other font file (#847).
 
 ## Shipped with the desktop preparation

@@ -95,7 +95,8 @@ pass "the release check reads the same list"
 # The repo's own fonts in a package's source/ folder pass the release check (#847), on each OS's package layout and
 # in the publish job's zip listings, Windows backslashes too; each is tracked in the repo and named in NOTICE.
 own_fonts=(app/ui/fonts/NotoSans-Regular.ttf app/ui/fonts/NotoSans-Bold.ttf assets/fonts/Fredoka-600.ttf
-           assets/fonts/Nunito-700.ttf assets/fonts/Lucide-launcher.ttf)
+           assets/fonts/Nunito-700.ttf assets/fonts/Lucide-launcher.ttf
+           assets/fonts/NotoSansSC-ui.ttf assets/fonts/NotoSansKR-ui.ttf)
 for font in "${own_fonts[@]}"; do
   [ -f "$root/$font" ] || fail "an allowed font is not in the repo: $font"
   grep -qF "\`$font\`" "$root/NOTICE" || fail "an allowed font has no NOTICE entry: $font"

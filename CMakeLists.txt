@@ -959,6 +959,9 @@ if(EXISTS "${NX_IMGUI_DIR}/imgui.cpp")
         configure_file("${NX_UI_FONTS_GEN}/${font}.tmp" "${NX_UI_FONTS_GEN}/${font}.inc" COPYONLY)
     endforeach()
     target_include_directories(${NX_GAME} PRIVATE ${NX_UI_FONTS_GEN})
+    set_source_files_properties(runtime/src/ui/ui_cjk_font.cpp PROPERTIES
+        COMPILE_DEFINITIONS "NX_CJK_SC_TTF_PATH=\"${CMAKE_SOURCE_DIR}/assets/fonts/NotoSansSC-ui.ttf\";NX_CJK_KR_TTF_PATH=\"${CMAKE_SOURCE_DIR}/assets/fonts/NotoSansKR-ui.ttf\""
+        OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/assets/fonts/NotoSansSC-ui.ttf;${CMAKE_SOURCE_DIR}/assets/fonts/NotoSansKR-ui.ttf")
 else()
     message(STATUS "Dear ImGui not found in ${NX_IMGUI_DIR}: no settings screen")
     target_sources(${NX_GAME} PRIVATE runtime/src/ui/ui_stub.cpp runtime/src/ui/i18n.cpp)

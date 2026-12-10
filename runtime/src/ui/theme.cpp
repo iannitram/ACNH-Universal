@@ -32,14 +32,9 @@
 #include "ui/i18n.h"
 #include "imgui_internal.h"  // the last item's flags and focus (theme_button, theme_nav_focused)
 #include "ui/IconsLucide.h"  // IconFontCppHeaders: the codepoints of assets/fonts/Lucide-launcher.ttf
+#include "ui/ui_cjk_font.h"
 
 namespace nx::ui {
-
-// Subset of Noto Sans (SIL OFL 1.1): the menu's CJK glyphs when the system face is missing or unreadable.
-extern const unsigned char kUiCjkTtf[];
-extern const int kUiCjkTtfSize;
-extern const unsigned char kUiHangulTtf[];
-extern const int kUiHangulTtfSize;
 
 namespace {
 
@@ -301,17 +296,23 @@ ThemeFonts theme_build_fonts(float scale, const std::string& user_font) {
             io.Fonts->AddFontFromFileTTF(under.c_str(), px, &m, ranges.Data);
         }
         auto merge_embedded = [&] {
-            ImFontConfig m;
-            m.MergeMode = true;
-            m.OversampleH = 1;
-            m.FontDataOwnedByAtlas = false;
-            io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(kUiCjkTtf), kUiCjkTtfSize, px, &m, cjk_ranges.Data);
-            if (kUiHangulTtfSize > 0) {
+            int cjk_size = 0;
+            const unsigned char* cjk_ttf = ui_cjk_ttf(&cjk_size);
+            if (cjk_ttf && cjk_size > 0) {
+                ImFontConfig m;
+                m.MergeMode = true;
+                m.OversampleH = 1;
+                m.FontDataOwnedByAtlas = false;
+                io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(cjk_ttf), cjk_size, px, &m, cjk_ranges.Data);
+            }
+            int hangul_size = 0;
+            const unsigned char* hangul_ttf = ui_hangul_ttf(&hangul_size);
+            if (hangul_ttf && hangul_size > 0) {
                 ImFontConfig h;
                 h.MergeMode = true;
                 h.OversampleH = 1;
                 h.FontDataOwnedByAtlas = false;
-                io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(kUiHangulTtf), kUiHangulTtfSize, px, &h,
+                io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(hangul_ttf), hangul_size, px, &h,
                                                cjk_ranges.Data);
             }
         };
@@ -356,7 +357,9 @@ ThemeFonts theme_build_fonts(float scale, const std::string& user_font) {
         fonts.title = add(std::round(30.0f * scale), g_embedded_title);
         fonts.icons = add_icons();
     } else if (embed) {
-        THEME_LOG("ui: no system CJK font stb can draw: the embedded Noto subset (%d bytes)", kUiCjkTtfSize);
+        int cjk_size = 0;
+        ui_cjk_ttf(&cjk_size);
+        THEME_LOG("ui: no system CJK font stb can draw: the embedded Noto subset (%d bytes)", cjk_size);
     }
     if (!built()) {
         THEME_LOG("ui: the fonts did not build (%s, %s, %s): the built-in font instead", latin.c_str(), cover.c_str(),

@@ -11,7 +11,7 @@
 mods_prefix='^/([^/]+\.app/contents/resources|payload/acnh\.app)/mods/(ptbr|speedfix60)/romfs/'
 #
 # The repo's own fonts (issue #847): tools/package_source.sh copies app/ and assets/ into every launcher package's
-# source/ folder, and with them the five open-licensed fonts below, each with its licence in NOTICE. Exactly these
+# source/ folder, and with them the seven open-licensed fonts below, each with its licence in NOTICE. Exactly these
 # paths, as named (case and all), directly under a source/ folder, pass the file-type rule; the folder rules still
 # apply to the rest of the path, and every other font file (another name, folder or case, any .otf or game font) is
 # still refused. A new font in the repo goes on this list and in NOTICE (tests/no_game_data_test.sh checks both).
@@ -21,6 +21,8 @@ own_fonts=(
   assets/fonts/Fredoka-600.ttf
   assets/fonts/Nunito-700.ttf
   assets/fonts/Lucide-launcher.ttf
+  assets/fonts/NotoSansSC-ui.ttf
+  assets/fonts/NotoSansKR-ui.ttf
 )
 own_font() {
   local p
