@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for toolchain discovery, packaged source trees, SpeedFix 60 FPS mods, and user mod staging.
 // Prepare runner tests: the toolchain, a packaged source, speedfix and mods. Split from prepare_runner.rs.
 mod common;
 

@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for macOS-hosted iOS `.ipa` + SideStore/Dropbox delivery packaging.
 // Prepare runner tests: the iOS delivery. Split from prepare_runner.rs.
 // Prepare needs the recompiler: a core without `recomp` (the phone players', #778) stops it.
 #![cfg(feature = "recomp")]

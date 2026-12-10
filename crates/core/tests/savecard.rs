@@ -1,3 +1,4 @@
+//! Integration tests for `SaveCard` metadata parsing, UTC/local conflict timestamps, and Continue-screen island summaries (`SPEC.md` M10).
 // Locked tests for savecard (issue 1.09: the island card on the Continue screen, SPEC.md M10).
 use acnh_core::savecard::{
     latest, read_card, readable_stamp_with, side_by_side, side_by_side_with, SaveCard,

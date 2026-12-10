@@ -1,3 +1,4 @@
+//! Integration tests for `SARC`/`SFAT`/`SFNT` archive parsing, little-to-big-endian header rewriting, and shader-archive grouping.
 // Tests for SARC archives and the shaders stage (issue 1.29): made-up archives, the same
 // bytes upstream's `sarc_endian.py` writes, and the grouping/cleanup of `extract_shaders.py`.
 use acnh_core::sarc::{big_endian, check, parse, read, rewrite, Endian};

@@ -1,3 +1,4 @@
+//! `Prepare` runner integration tests for subprocess execution logging and pure-Rust asset/font/pack stages.
 // Prepare runner tests: the process runner and the Rust stages. Split from prepare_runner.rs.
 // Prepare needs the recompiler: a core without `recomp` (the phone players', #778) stops it.
 #![cfg(feature = "recomp")]

@@ -1,3 +1,4 @@
+//! End-to-end integration tests for `SaveRelay` pull/push/checkpoint/remark leases, OAuth loopback/code sign-in, Nextcloud setup, and ranged downloads.
 #![cfg(feature = "relay")]
 
 use acnh_core::launch::{Keep, Relay, Sync};

@@ -1,3 +1,4 @@
+//! Integration tests for built-in hardware display/controller profiles (Steam Deck, Strix Halo tablet, 4K desktop; `SPEC.md` M2).
 // Locked tests for profile (issue 1.06: the built-in device profiles, SPEC.md M2).
 use acnh_core::profile::{builtin, by_id, detect};
 
