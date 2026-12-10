@@ -14,4 +14,8 @@ pub mod shell;
 pub mod ui;
 pub mod vm;
 
+#[cfg(test)]
+#[path = "../build_id.rs"]
+pub(crate) mod build_id;
+
 slint::include_modules!();

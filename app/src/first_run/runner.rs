@@ -1,3 +1,9 @@
+//! Background worker thread executing outbound [`crate::vm::first_run::Request`] side effects.
+//!
+//! Runs filesystem scans, native folder dialogs, UDP/TCP hub discovery, six-digit pairing,
+//! local `acnh_core::prepare` builds, Dropbox cloud downloads, and Steam shortcut registration off
+//! the Slint UI thread, sending [`crate::vm::first_run::Event`] updates back over `mpsc` channels.
+
 use super::cloud_install::cloud_download_and_sync;
 use super::device;
 use super::folder_picker::{drive_roots, pick_folder_native};

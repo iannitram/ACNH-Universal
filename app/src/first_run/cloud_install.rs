@@ -1,3 +1,9 @@
+//! Cloud-first game download and initial island save sync for the first-run wizard.
+//!
+//! Streams the prepared Linux game bundle from Dropbox `/acnh-universal-game/<os>/` using the
+//! configured `save-relay` credentials, verifies per-file sizes and SHA-256 digests before atomic
+//! placement so cancelled downloads can resume cleanly, and pulls the latest island save.
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::runner::{os_slug, sync_island};
 use crate::vm::first_run::Event;

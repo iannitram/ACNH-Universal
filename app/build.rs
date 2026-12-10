@@ -1,3 +1,9 @@
+//! Cargo build script for `acnh-app`.
+//!
+//! Computes the 12-character build identifier (`ACNH_BUILD_ID`) for the About page, compiles the
+//! Slint UI tree (`ui/main.slint`) with debug element names enabled in test/debug profiles, and
+//! embeds the Windows application icon resource when targeting Windows.
+
 mod build_id;
 
 use std::path::Path;
