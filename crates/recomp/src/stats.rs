@@ -1,4 +1,15 @@
-//! Module overview and instruction histogram.
+//! NSO module structural summary and AArch64 instruction frequency histogram (`stats`).
+//!
+//! # Purpose & Why It Exists
+//! When bringing up a new game update or auditing instruction coverage across `main`, `sdk`, and
+//! `subsdk0`, developers need a fast way to inspect segment layouts, dynamic symbol/relocation
+//! counts, and which ARMv8/AdvSIMD mnemonics appear most frequently.
+//!
+//! Notice how vector mnemonics are tagged with a `.v` suffix whenever their operand string uses
+//! lane-arrangement specifiers (`.4s`, `.16b`, `.s[`, etc.): in AArch64 assembly, scalar and SIMD
+//! instructions often share the same mnemonic (`add`, `fadd`, `mla`), so separating `add` from
+//! `add.v` shows whether an unhandled instruction belongs in `emit/integer.rs` (`emit/fp.rs`) or
+//! `emit/neon.rs`.
 
 use crate::driver::DriverError;
 use crate::load::{load_file, plt_imports};
@@ -8,11 +19,17 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
+/// Operand substrings that distinguish AdvSIMD vector arrangements and lane-indexed forms from
+/// scalar GP/FP instructions sharing the same base mnemonic.
 const VECTOR_SUFFIXES: &[&str] = &[
     ".4s", ".2s", ".8b", ".16b", ".4h", ".8h", ".2d", ".1d", ".s[", ".d[", ".h[", ".b[",
 ];
 
-/// Write an overview and instruction histogram for the NSO at `nso_path` to `out`.
+/// Loads the Switch NSO binary at `nso_path` and writes a human-readable structural report and
+/// descending mnemonic frequency table to `out`.
+///
+/// Enabling Capstone's `skipdata` mode ensures inline data pools or unallocated words embedded inside
+/// `.text` are counted as `.byte` (`undecodable words`) instead of aborting linear disassembly.
 pub fn stats(nso_path: &Path, out: &mut dyn Write) -> Result<(), DriverError> {
     let m = load_file(nso_path)?;
     writeln!(
@@ -20,6 +37,7 @@ pub fn stats(nso_path: &Path, out: &mut dyn Write) -> Result<(), DriverError> {
         "text 0x{:x}+0x{:x}  ro 0x{:x}+0x{:x}  data 0x{:x}+0x{:x}  bss 0x{:x}+0x{:x}",
         m.text.0, m.text.1, m.ro.0, m.ro.1, m.data.0, m.data.1, m.bss.0, m.bss.1
     )?;
+
     let imports = m
         .symbols
         .iter()
@@ -37,6 +55,8 @@ pub fn stats(nso_path: &Path, out: &mut dyn Write) -> Result<(), DriverError> {
         imports,
         exports
     )?;
+
+    // Group dynamic relocations by ELF relocation type ID (e.g., R_AARCH64_RELATIVE = 1027).
     let mut kinds: BTreeMap<u32, usize> = BTreeMap::new();
     for r in &m.relocs {
         *kinds.entry(r.r#type).or_default() += 1;
@@ -93,6 +113,8 @@ pub fn stats(nso_path: &Path, out: &mut dyn Write) -> Result<(), DriverError> {
         "instructions {total}, undecodable words {invalid}, distinct mnemonics {}",
         hist.len()
     )?;
+
+    // Sort by descending frequency first, breaking ties alphabetically for deterministic output.
     let mut sorted: Vec<(&String, &usize)> = hist.iter().collect();
     sorted.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
     for (mnem, n) in sorted {

@@ -1,8 +1,31 @@
-//! AdvSIMD structured transfers.
+//! AdvSIMD multi-structure interleaved loads and stores (`ld1`–`ld4`, `st1`–`st4`, `ld1r`–`ld4r`).
+//!
+//! # Purpose & Why It Exists
+//! Audio DSP, RGBA pixel unpacking, and matrix/quaternion math in Switch games frequently use
+//! ARMv8's structured SIMD transfers (`ld2`–`ld4` / `st2`–`st4`) to de-interleave or interleave
+//! AoS (Array-of-Structures, e.g. `R,G,B,A, R,G,B,A`) memory directly into SoA (Structure-of-Arrays)
+//! SIMD registers (`v0 = R...`, `v1 = G...`, `v2 = B...`, `v3 = A...`).
+//!
+//! Two subtle ARMv8 invariants handled here:
+//! 1. **Aliased Multi-Register Loads (`commits`)**: When `ld2`–`ld4` loads into registers, staging
+//!    into temporaries `t0..tN` before committing `c.v[reg] = t<slot>` prevents partial clobbers if
+//!    anything aliases or inspects intermediate state.
+//! 2. **Capstone Implicit Post-Index Quirk**: On certain post-indexed structured forms (such as
+//!    `ld1 {v0.16b, v1.16b}, [x0]` with implicit stride post-increment), Capstone sets
+//!    `insn.writeback = true` without appending an explicit immediate operand after `[x0]`. Lines
+//!    38–49 compute the exact byte stride (`per_register * registers.len()`) from the vector
+//!    arrangement so `xBase` advances accurately.
+
 use super::{unsupported, Emitter, Instruction, Result};
 use capstone::arch::arm64::Arm64OperandType;
 
 impl Emitter<'_> {
+    /// Emits C++ for AdvSIMD structured memory transfers:
+    /// - Single-lane indexed (`ld1 {v0.s}[2], [x0]` / `st3 {v0.h, v1.h, v2.h}[1], [x0]`),
+    /// - Replicating load-all-lanes (`ld1r`–`ld4r`),
+    /// - Contiguous `ld1`/`st1` (`std::memcpy` per vector register, clearing bits `127:64` on 64-bit
+    ///   `D`-arrangement loads), and
+    /// - Strided de-interleaving / interleaving loops (`ld2`–`ld4` / `st2`–`st4`).
     pub(super) fn structured(&self, i: &Instruction<'_>) -> Result<Option<String>> {
         let (store, structures, replicate) = match i.mnemonic.as_bytes() {
             [b'l', b'd', n @ b'1'..=b'4'] => (false, n - b'0', false),
@@ -30,7 +53,8 @@ impl Emitter<'_> {
         let element = bits / 8;
         let size = element * lanes;
         if i.writeback && after.is_none() {
-            // Capstone omits immediate post-index on some structured forms.
+            // Capstone omits the implicit byte-count post-index operand on register-list `ldN`/`stN`
+            // forms without an explicit register offset; compute total transferred bytes directly.
             let per_register = if first.vector_index.is_some() || replicate {
                 element
             } else {
@@ -41,6 +65,8 @@ impl Emitter<'_> {
             address = format!("c.x[{base}]");
             writeback = Some(format!("c.x[{base}] += {bytes};"));
         }
+        // Fallback parser when Capstone attaches `[lane]` to the brace list text (`}...[lane]`)
+        // instead of `first.vector_index`.
         let lane = first.vector_index.or_else(|| {
             let (_, suffix) = i.op_str.split_once("}[")?;
             suffix.split_once(']')?.0.parse().ok()

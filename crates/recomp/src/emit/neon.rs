@@ -1,20 +1,47 @@
-//! AdvSIMD lane operations and common helpers.
+//! AdvSIMD (`NEON`) lane-wise arithmetic, shifts, comparisons, moves, and Clang vector helpers.
+//!
+//! # Purpose & Why It Exists
+//! Switch games compile with ARMv8 AdvSIMD (`NEON`) enabled by default for 3D transforms, physics,
+//! skinning, culling, and audio mixing. Emitting naive scalar `for (int k = 0; k < 16; k++)` loops
+//! for every vector instruction can hinder host auto-vectorization or bloat compile times.
+//!
+//! Therefore, `neon` uses a **two-tier lowering strategy**:
+//! 1. **Native Clang Vector Extensions (`nx::Vec<T>`, `__builtin_shufflevector`,
+//!    `__builtin_convertvector`)**: Whenever a multi-lane operation is pure arithmetic/bitwise/
+//!    comparison ([`whole`]) on `u8`/`u16`/`u32`/`u64`/`f32`/`f64`, [`Emitter::v_bin`],
+//!    [`Emitter::v_un`], [`Emitter::v_shift_whole`], and [`Emitter::v_shuffle`] emit a single
+//!    128-bit Clang vector expression (`nx::vget<T>` / `nx::vput`) that compiles straight down to a
+//!    single `SSE`/`AVX2` or native `ARM64 NEON` hardware instruction!
+//! 2. **Explicit Per-Lane Loops**: Used for FP16 (`f16`) lanes (stored as `uint16_t` in `V128` so
+//!    x86 hosts without native `_Float16` hardware match IEEE semantics), 64-bit `2S` float forms
+//!    where evaluating all 4 `f32` lanes could raise spurious FP exceptions on the unused upper
+//!    lanes, saturating/rounding math, and scalar single-lane SIMD forms (`1D`).
+//!
+//! Note: Every 64-bit AdvSIMD arrangement (`8B`, `4H`, `2S`, `1D`) clears bits `127:64` of the
+//! destination `V` register (`r.u64[1] = 0;`, see [`Emitter::v_whole`]).
+
 use super::{unsupported, Emitter, Instruction, Result};
 use capstone::arch::arm64::{Arm64Operand, Arm64OperandType, Arm64Shift, Arm64Vas};
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// Matches single-letter lane template variables (`a`, `b`, `o`) inside lane expression templates.
 static LANE_VARIABLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[abo]\b").expect("valid lane variable pattern"));
+
+/// Recognizes pure arithmetic/bitwise expressions (`+`, `-`, `*`, `&`, `|`, `^`, `~`) that apply
+/// identically across a whole Clang `ext_vector_type` (`nx::Vec<T>`) without casts or calls.
 static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[abo()+*&|~ -]+$").expect("valid whole-vector expression pattern")
 });
 
-/// A lane expression that means the same on whole vectors: no calls, casts or conditions.
+/// Returns `true` when `expr` contains only whole-vector-safe operators (no function calls, casts,
+/// or ternary branches).
 fn whole(expr: &str) -> bool {
     WHOLE.is_match(expr)
 }
 
+/// Replaces whole-word occurrences of `a`, `b`, and `o` in `expr` with the C++ expressions in `pairs`.
 pub(super) fn substitute(expr: &str, pairs: &[(&str, String)]) -> String {
     LANE_VARIABLE
         .replace_all(expr, |c: &regex::Captures<'_>| {
@@ -25,14 +52,18 @@ pub(super) fn substitute(expr: &str, pairs: &[(&str, String)]) -> String {
         })
         .into_owned()
 }
+
 impl Emitter<'_> {
-    /// `r = expr`, a V128 computed for all 128 bits; the 64-bit forms clear the upper half.
+    /// Assigns a 128-bit `nx::V128` `expr` into `c.v[d]`, clearing the upper 64 bits (`r.u64[1] = 0`)
+    /// whenever the instruction uses a 64-bit `D`-register vector arrangement (`bits * n == 64`).
     pub(super) fn v_whole(&self, d: u8, bits: u32, n: u32, expr: &str) -> String {
         let hi = if bits * n == 64 { " r.u64[1] = 0;" } else { "" };
         format!("{{ nx::V128 r = {expr};{hi} c.v[{d}] = r; }}")
     }
 
-    /// Lane j of the result is lane `pick(j, lanes).1` of source operand `pick(j, lanes).0`.
+    /// Lowers a fixed lane permutation (`zip1`/`zip2`, `uzp1`/`uzp2`, `trn1`/`trn2`, `rev16`/`32`/`64`)
+    /// directly to Clang's `__builtin_shufflevector`, which compiles to optimal `pshufb`/`punpck`/
+    /// `zip` SIMD instructions on every target architecture.
     pub(super) fn v_shuffle(
         &self,
         i: &Instruction<'_>,
@@ -60,6 +91,8 @@ impl Emitter<'_> {
         Ok(self.v_whole(d, bits, n, &expr))
     }
 
+    /// Returns `(lane_width_bits, lane_count)` from a Capstone [`Arm64Vas`] arrangement specifier
+    /// (or `(reg.bits, 1)` for scalar AdvSIMD forms like `sqadd d0, d1, d2`).
     pub(super) fn vinfo(&self, op: &Arm64Operand) -> Result<(u32, u32)> {
         use Arm64Vas::*;
         Ok(match op.vas {
@@ -86,6 +119,12 @@ impl Emitter<'_> {
             }
         })
     }
+
+    /// Emits a binary vector operation `expr` over `(a, b, o)`, choosing native whole-vector
+    /// `nx::Vec<T>` arithmetic when safe and falling back to an explicit `n`-lane loop otherwise.
+    ///
+    /// Setting `bytes = true` normalizes bitwise logical ops (`and`, `orr`, `eor`, `bsl`, `bit`,
+    /// `bif`) to `8`-bit lanes regardless of arrangement syntax.
     pub(super) fn v_bin(
         &self,
         i: &Instruction<'_>,
@@ -148,6 +187,9 @@ impl Emitter<'_> {
             "{{ nx::V128 S0 = c.v[{a}]; nx::V128 S1 = c.v[{b}]; nx::V128 O = c.v[{d}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {n}; k++) r.{kind}{bits}[k] = {ty}({e}); c.v[{d}] = r; }}"
         ))
     }
+
+    /// Emits a unary vector operation `expr` over `a` (using `__builtin_convertvector` for unscaled
+    /// 32-bit `scvtf`/`ucvtf` int-to-float vector conversions when applicable).
     pub(super) fn v_un(
         &self,
         i: &Instruction<'_>,
@@ -204,6 +246,9 @@ impl Emitter<'_> {
             "{{ nx::V128 S = c.v[{a}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {n}; k++) r.{kind}{bits}[k] = {ty}({e}); c.v[{d}] = r; }}"
         ))
     }
+
+    /// Emits a per-lane immediate-shift loop (`{a}`, `{n}`, `{bits}`, `{o}`), preserving existing
+    /// destination lanes first when `acc == true` (`ssra`, `usra`, `sli`, `sri`).
     pub(super) fn v_shift_imm(
         &self,
         i: &Instruction<'_>,
@@ -236,7 +281,9 @@ impl Emitter<'_> {
             "{{ nx::V128 S = c.v[{a}]; nx::V128 r = {init}; for (int k = 0; k < {n}; k++) r.{kind}{bits}[k] = {ty}{bits}_t({e}); {clear}c.v[{d}] = r; }}"
         ))
     }
-    /// A shift by less than the lane's size as one vector operation; None for the one-lane (scalar) forms.
+
+    /// Fast path for immediate vector shifts (`shl`, `ushr`, `sshr`) when `0 <= imm < bits` on a
+    /// multi-lane vector: emits a single Clang whole-vector shift (`nx::vget<T>(v) << imm`).
     fn v_shift_whole(&self, i: &Instruction<'_>, op: &str, signed: bool) -> Result<Option<String>> {
         let (bits, n) = self.vinfo(i.op(0)?)?;
         let imm = i.immediate(2)?;
@@ -254,10 +301,11 @@ impl Emitter<'_> {
         )))
     }
 
+    /// Top-level AdvSIMD lane-operation dispatcher; delegates to focused family helpers and returns
+    /// `Ok(None)` for pure GP scalar instructions.
     pub(super) fn neon(&self, i: &Instruction<'_>) -> Result<Option<String>> {
-        let d_op = match i.operands.first() {
-            Some(x) => x,
-            None => return Ok(None),
+        let Some(d_op) = i.operands.first() else {
+            return Ok(None);
         };
         let vector = d_op.vas != Arm64Vas::ARM64_VAS_INVALID
             || d_op.vector_index.is_some()
@@ -268,6 +316,31 @@ impl Emitter<'_> {
         {
             return Ok(None);
         }
+
+        if let Some(stmt) = self.neon_binary(i, d_op)? {
+            return Ok(Some(stmt));
+        }
+        if let Some(stmt) = self.neon_unary(i, d_op)? {
+            return Ok(Some(stmt));
+        }
+        if let Some(stmt) = self.neon_convert_or_count(i, d_op)? {
+            return Ok(Some(stmt));
+        }
+        let bits = self.vinfo(d_op).map_or(0, |v| v.0);
+        if let Some(stmt) = self.neon_saturating_or_var_shift(i, bits)? {
+            return Ok(Some(stmt));
+        }
+        if let Some(stmt) = self.neon_imm_shift(i, bits)? {
+            return Ok(Some(stmt));
+        }
+        if let Some(stmt) = self.neon_compare(i, d_op)? {
+            return Ok(Some(stmt));
+        }
+        self.neon_misc(i)
+    }
+
+    /// Emits 2- and 3-input AdvSIMD lane-wise integer, bitwise, halving, min/max, and FP arithmetic.
+    fn neon_binary(&self, i: &Instruction<'_>, d_op: &Arm64Operand) -> Result<Option<String>> {
         let bin = match i.mnemonic {
             "add" => Some(("a + b", "u", false)),
             "sub" => Some(("a - b", "u", false)),
@@ -308,18 +381,25 @@ impl Emitter<'_> {
             "frecps" => Some(("nx::frecps(a, b)", "f", false)),
             _ => None,
         };
-        if let Some((expr, kind, bytes)) = bin {
-            if kind == "f" && d_op.vas == Arm64Vas::ARM64_VAS_INVALID {
-                return Ok(None);
-            }
-            if i.operands.len() > 2
-                && matches!(i.op(1)?.op_type, Arm64OperandType::Reg(_))
-                && matches!(i.op(2)?.op_type, Arm64OperandType::Reg(_))
-            {
-                return self.v_bin(i, expr, kind, bytes).map(Some);
-            }
+        let Some((expr, kind, bytes)) = bin else {
+            return Ok(None);
+        };
+        if kind == "f" && d_op.vas == Arm64Vas::ARM64_VAS_INVALID {
+            return Ok(None); // Scalar FP belongs to `emit/fp.rs`.
         }
-        // neg/abs compute in the unsigned type so INT_MIN does not overflow (signed overflow is UB in C++).
+        if i.operands.len() > 2
+            && matches!(i.op(1)?.op_type, Arm64OperandType::Reg(_))
+            && matches!(i.op(2)?.op_type, Arm64OperandType::Reg(_))
+        {
+            return self.v_bin(i, expr, kind, bytes).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Emits 1-input AdvSIMD unary lane operations (`neg`, `abs`, `cnt`, `not`/`mvn`, `fneg`,
+    /// `fabs`, `fsqrt`, `frint*`, `frecpe`, `frsqrte`), computing integer `neg`/`abs` in unsigned
+    /// width to avoid `INT_MIN` signed-overflow UB.
+    fn neon_unary(&self, i: &Instruction<'_>, d_op: &Arm64Operand) -> Result<Option<String>> {
         let ubits = self.vinfo(d_op).map_or(0, |v| v.0);
         let neg_expr = format!("uint{ubits}_t(0) - uint{ubits}_t(a)");
         let abs_expr = format!("a < 0 ? uint{ubits}_t(0) - uint{ubits}_t(a) : uint{ubits}_t(a)");
@@ -340,12 +420,22 @@ impl Emitter<'_> {
             "frsqrte" => Some(("1.0f / std::sqrt(a)", "f", false)),
             _ => None,
         };
-        if let Some((expr, kind, bytes)) = un {
-            if kind == "f" && d_op.vas == Arm64Vas::ARM64_VAS_INVALID {
-                return Ok(None);
-            }
-            return self.v_un(i, expr, kind, kind, bytes).map(Some);
+        let Some((expr, kind, bytes)) = un else {
+            return Ok(None);
+        };
+        if kind == "f" && d_op.vas == Arm64Vas::ARM64_VAS_INVALID {
+            return Ok(None);
         }
+        self.v_un(i, expr, kind, kind, bytes).map(Some)
+    }
+
+    /// Emits vector float<->int conversions (`fcvt*s`/`fcvt*u`, `scvtf`/`ucvtf`) and per-lane
+    /// leading-zero/sign-bit counts (`clz`, `cls`).
+    fn neon_convert_or_count(
+        &self,
+        i: &Instruction<'_>,
+        d_op: &Arm64Operand,
+    ) -> Result<Option<String>> {
         if d_op.vas != Arm64Vas::ARM64_VAS_INVALID
             && matches!(
                 i.mnemonic,
@@ -414,8 +504,17 @@ impl Emitter<'_> {
             };
             return self.v_un(i, &expression, "u", "u", false).map(Some);
         }
-        // 64-bit lanes have no wider native type: saturate through 128-bit intermediates (and detect the unsigned
-        // carry by wrap-around), because int64_t arithmetic would overflow (UB) and nx::sat<int64_t> is a no-op.
+        Ok(None)
+    }
+
+    /// Emits saturating add/sub/multiply-high (`sqadd`, `sqsub`, `uqadd`, `uqsub`, `sqdmulh`) and
+    /// variable signed-register shifts (`sshl`, `ushl`), promoting 64-bit lanes through 128-bit
+    /// intermediates (`__int128`) so saturation never overflows `int64_t`.
+    fn neon_saturating_or_var_shift(
+        &self,
+        i: &Instruction<'_>,
+        bits: u32,
+    ) -> Result<Option<String>> {
         let wide = bits == 64;
         let dynamic = match i.mnemonic {
             "sqadd" if wide => Some((
@@ -460,11 +559,16 @@ impl Emitter<'_> {
             )),
             _ => None,
         };
-        if let Some((expr, kind)) = dynamic {
-            return self.v_bin(i, &expr, kind, false).map(Some);
+        match dynamic {
+            Some((expr, kind)) => self.v_bin(i, &expr, kind, false).map(Some),
+            None => Ok(None),
         }
-        // Rounding shifts of 64-bit lanes add the rounding constant in 128 bits so the carry out of bit 63 is kept
-        // and a shift by #64 is legal; accumulation wraps in the unsigned type (signed overflow is UB).
+    }
+
+    /// Emits immediate vector shifts (`shl`, `ushr`, `sshr`), rounding right shifts (`srshr`,
+    /// `urshr`), and shift-and-accumulate variants (`ssra`, `usra`, `srsra`, `ursra`), using 128-bit
+    /// rounding intermediates on 64-bit lanes so carry out of bit 63 and shifts by `#64` remain legal.
+    fn neon_imm_shift(&self, i: &Instruction<'_>, bits: u32) -> Result<Option<String>> {
         let mut shift = match i.mnemonic {
             "shl" => Some(("{a} << {n}", false, false)),
             "ushr" => Some(("({n} >= {bits}) ? 0 : ({a} >> {n})", false, false)),
@@ -525,9 +629,19 @@ impl Emitter<'_> {
                 return Ok(Some(stmt));
             }
         }
-        if let Some((expr, signed, acc)) = shift {
-            return self.v_shift_imm(i, expr, signed, acc).map(Some);
+        match shift {
+            Some((expr, signed, acc)) => self.v_shift_imm(i, expr, signed, acc).map(Some),
+            None => Ok(None),
         }
+    }
+
+    /// Emits lane-wise integer and floating-point mask comparisons (`cmeq`, `cmgt`, `cmge`, `cmhi`,
+    /// `cmhs`, `cmlt`, `cmle`, `fcmeq`, `fcmgt`, `fcmge`, `fcmlt`, `fcmle`) producing all-ones
+    /// (`~0`) on true lanes and `0` on false lanes.
+    ///
+    /// Notice that Clang's `ext_vector_type` comparison operators natively yield `-1` (all-ones
+    /// bitmask) per true lane, matching ARMv8 NEON's mask convention directly!
+    fn neon_compare(&self, i: &Instruction<'_>, d_op: &Arm64Operand) -> Result<Option<String>> {
         let cmp = match i.mnemonic {
             "cmeq" => Some(("==", "u")),
             "cmgt" => Some((">", "s")),
@@ -543,55 +657,56 @@ impl Emitter<'_> {
             "fcmle" => Some(("<=", "f")),
             _ => None,
         };
-        if let Some((op, kind)) = cmp {
-            let d = self.reg_at(i, 0)?.index()?;
-            let a = self.reg_at(i, 1)?.index()?;
-            let o = i.op(2)?;
-            let b = if matches!(o.op_type, Arm64OperandType::Reg(_)) {
-                Some(self.reg(o)?.index()?)
-            } else {
-                None
-            };
-            if i.mnemonic == "cmeq" && d_op.vas == Arm64Vas::ARM64_VAS_INVALID {
-                let b = b.map_or("0".to_owned(), |v| format!("c.v[{v}].u64[0]"));
-                return Ok(Some(format!(
-                    "{{ uint64_t r_ = c.v[{a}].u64[0] == {b} ? ~0ull : 0; nx::V128 t_ = nx::vzero(); t_.u64[0] = r_; c.v[{d}] = t_; }}"
-                )));
-            }
-            let (bits, n) = self.vinfo(d_op)?;
-            if n > 1
-                && (bits * n == 128 || kind != "f")
-                && (kind != "f" || bits == 32 || bits == 64)
-            {
-                let t = match (kind, bits) {
-                    ("f", 32) => "float".to_owned(),
-                    ("f", 64) => "double".to_owned(),
-                    ("s", _) => format!("int{bits}_t"),
-                    _ => format!("uint{bits}_t"),
-                };
-                let rhs = match b {
-                    Some(b) => format!("nx::vget<{t}>(c.v[{b}])"),
-                    None => format!("nx::Vec<{t}>{{}}"),
-                };
-                return Ok(Some(self.v_whole(
-                    d,
-                    bits,
-                    n,
-                    &format!("nx::vput(nx::vget<{t}>(c.v[{a}]) {op} {rhs})"),
-                )));
-            }
-            let expr = if b.is_some() {
-                format!("T.{kind}{bits}[k]")
-            } else {
-                "0".to_owned()
-            };
-            let b = b.unwrap_or(a);
+        let Some((op, kind)) = cmp else {
+            return Ok(None);
+        };
+        let d = self.reg_at(i, 0)?.index()?;
+        let a = self.reg_at(i, 1)?.index()?;
+        let o = i.op(2)?;
+        let b = if matches!(o.op_type, Arm64OperandType::Reg(_)) {
+            Some(self.reg(o)?.index()?)
+        } else {
+            None
+        };
+        if i.mnemonic == "cmeq" && d_op.vas == Arm64Vas::ARM64_VAS_INVALID {
+            let b = b.map_or("0".to_owned(), |v| format!("c.v[{v}].u64[0]"));
             return Ok(Some(format!(
-                "{{ nx::V128 S = c.v[{a}]; nx::V128 T = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {n}; k++) r.u{bits}[k] = (S.{kind}{bits}[k] {op} {expr}) ? uint{bits}_t(~0ull) : 0; c.v[{d}] = r; }}"
+                "{{ uint64_t r_ = c.v[{a}].u64[0] == {b} ? ~0ull : 0; nx::V128 t_ = nx::vzero(); t_.u64[0] = r_; c.v[{d}] = t_; }}"
             )));
         }
-        self.neon_misc(i)
+        let (bits, n) = self.vinfo(d_op)?;
+        if n > 1 && (bits * n == 128 || kind != "f") && (kind != "f" || bits == 32 || bits == 64) {
+            let t = match (kind, bits) {
+                ("f", 32) => "float".to_owned(),
+                ("f", 64) => "double".to_owned(),
+                ("s", _) => format!("int{bits}_t"),
+                _ => format!("uint{bits}_t"),
+            };
+            let rhs = match b {
+                Some(b) => format!("nx::vget<{t}>(c.v[{b}])"),
+                None => format!("nx::Vec<{t}>{{}}"),
+            };
+            return Ok(Some(self.v_whole(
+                d,
+                bits,
+                n,
+                &format!("nx::vput(nx::vget<{t}>(c.v[{a}]) {op} {rhs})"),
+            )));
+        }
+        let expr = if b.is_some() {
+            format!("T.{kind}{bits}[k]")
+        } else {
+            "0".to_owned()
+        };
+        let b = b.unwrap_or(a);
+        Ok(Some(format!(
+            "{{ nx::V128 S = c.v[{a}]; nx::V128 T = c.v[{b}]; nx::V128 r = nx::vzero(); for (int k = 0; k < {n}; k++) r.u{bits}[k] = (S.{kind}{bits}[k] {op} {expr}) ? uint{bits}_t(~0ull) : 0; c.v[{d}] = r; }}"
+        )))
     }
+
+    /// Emits lane insertions/extractions (`mov`, `ins`, `umov`, `smov`), broadcast splats (`dup`),
+    /// immediate bitwise vector masks (`orr`/`bic #imm`), and immediate splats (`movi`/`mvni`,
+    /// including ones-shifted `MSL` immediates).
     fn neon_misc(&self, i: &Instruction<'_>) -> Result<Option<String>> {
         let d = self.reg_at(i, 0)?;
         let dn = d.n.unwrap_or(0);
