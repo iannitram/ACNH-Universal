@@ -1,5 +1,26 @@
-//! Whole-module analysis: functions, PLT stubs, jump tables.
-//! Instructions are decoded on demand from the image (`decode.rs`) instead of held in a table.
+//! Whole-module control-flow discovery: function boundaries, PLT stubs, and jump tables.
+//!
+//! # Purpose & Why It Exists
+//! Before C++ can be emitted, the recompiler must partition `.text` into discrete functions and
+//! know every intra-function branch target. Because compilers employ tail calls (`B` to another
+//! function), shared function epilogues ("shared tails"), and compressed `.rodata` jump tables
+//! (`BR xN`), discovering functions and discovering jump tables are mutually dependent:
+//!
+//! 1. **Seed Collection**: Gathers known function entrypoints from DWARF `.eh_frame` FDEs
+//!    ([`crate::ehframe`]), 4-instruction PLT trampolines, exported `.dynsym` names,
+//!    `.init_array`/`.fini_array`, `R_AARCH64_RELATIVE` pointer relocations into `.text`, `BL` call
+//!    targets, and `ADR` code pointers.
+//! 2. **Inner Fixed-Point (`fixpoint`)**: Computes `[start, end)` ranges for every current entry,
+//!    resolves straightforward linear jump tables (`jump_table`), and promotes any branch or
+//!    jump-table target that lands *outside* its caller's `[start, end)` range into a brand-new
+//!    function entry (handling tail calls and outlined cold blocks) until no new entries appear.
+//! 3. **Outer Reaching-Definitions Loop (`more_targets`)**: Runs the multi-path abstract
+//!    interpreter in [`crate::jumptables`] to solve complex `BR` tables whose base register is
+//!    loaded along multiple branches or loops, feeding any newly uncovered cross-function targets
+//!    back into `fixpoint` until global convergence.
+//!
+//! Instructions are decoded lazily on demand via [`Insns`] (backed by [`crate::decode`]) rather than
+//! stored in a huge `HashMap`, keeping peak memory low even on multi-megabyte `.text` segments.
 
 use crate::decode::{decode, Insn};
 use crate::ehframe::{self, Fde};
@@ -9,14 +30,17 @@ use crate::load::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// The module's text as an address -> instruction map.
+/// Zero-allocation view over a module's `.text` segment as an `address -> Insn` map.
 pub struct Insns<'a> {
     m: &'a Module,
+    /// Module-relative byte offset where `.text` begins.
     t0: u64,
+    /// Number of 4-byte AArch64 instruction words inside `.text`.
     n: u64,
 }
 
 impl<'a> Insns<'a> {
+    /// Wraps `m`'s `.text` segment for on-demand 4-byte-aligned instruction decoding.
     pub fn new(m: &'a Module) -> Self {
         Insns {
             m,
@@ -25,6 +49,8 @@ impl<'a> Insns<'a> {
         }
     }
 
+    /// Decodes the instruction at 4-byte-aligned `.text` address `a`, or `None` if out of range
+    /// or in reserved/unallocated encoding space.
     pub fn get(&self, a: u64) -> Option<Insn> {
         if a < self.t0 || a & 3 != 0 || (a - self.t0) >> 2 >= self.n {
             return None;
@@ -36,11 +62,12 @@ impl<'a> Insns<'a> {
         decode(self.m.u32(a), a)
     }
 
+    /// Returns `true` when `a` lies inside `.text` and decodes to a valid AArch64 instruction.
     pub fn contains(&self, a: u64) -> bool {
         self.get(a).is_some()
     }
 
-    /// Every instruction in address order.
+    /// Iterates over every valid `(address, Insn)` pair in `.text` in ascending address order.
     pub fn items(&self) -> impl Iterator<Item = (u64, Insn)> + '_ {
         (0..self.n).filter_map(move |i| {
             let a = self.t0 + 4 * i;
@@ -49,42 +76,60 @@ impl<'a> Insns<'a> {
     }
 }
 
+/// Discovered guest function span `[start, end)` ready for C++ emission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
+    /// Module-relative entry address (4-byte aligned).
     pub start: u64,
+    /// Exclusive end address (`start < end`). Note that multiple `Function` entries may share the
+    /// same `end` when secondary entrypoints jump into a shared FDE tail.
     pub end: u64,
+    /// `true` if `start` and `end` came directly from a DWARF `.eh_frame` FDE record.
     pub fde: bool,
+    /// Exported `.dynsym` symbol name if one exists at `start`, or empty for internal functions.
     pub name: String,
 }
 
+/// Complete whole-module control-flow and symbol-resolution results consumed by [`crate::emit`]
+/// and [`crate::clobbers`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Analysis {
-    /// Sorted by start.
+    /// All discovered functions, sorted strictly by ascending [`Function::start`].
     pub functions: Vec<Function>,
-    /// Stub address -> import name.
+    /// PLT trampoline start address -> imported symbol name (or `"got_<addr>"` fallback).
     pub plt: BTreeMap<u64, String>,
+    /// GOT slot address -> external imported symbol name.
     pub got_imports: BTreeMap<u64, String>,
+    /// GOT slot address -> intra-module defined symbol name.
     pub got_local: BTreeMap<u64, String>,
+    /// PLT trampoline start address -> intra-module defined symbol name.
     pub plt_local: BTreeMap<u64, String>,
-    /// `br` address -> sorted targets.
+    /// `BR` instruction address -> sorted, deduplicated target addresses from resolved jump tables.
     pub jump_tables: BTreeMap<u64, Vec<u64>>,
-    /// `br` address -> sorted targets a table may have besides, when its address is not known. Only those in the
-    /// function being emitted count; none becomes an entry.
+    /// `BR` instruction address -> conservative candidate targets `[anchor, anchor + span)` when
+    /// the table's `.rodata` base pointer could not be proven constant on all paths. Filtered to
+    /// the enclosing function's `[start, end)` at emission time and never promoted to new functions.
     pub jump_windows: BTreeMap<u64, Vec<u64>>,
+    /// Function address -> defined `.dynsym` symbol name.
     pub names: BTreeMap<u64, String>,
+    /// `BR` addresses that are neither PLT jumps nor resolved jump tables (e.g. indirect tail calls
+    /// through function pointers or C++ vtables).
     pub unresolved_br: Vec<u64>,
-    /// `br` address -> what is not known of its jump table, for the report; it may go elsewhere than its targets.
+    /// `BR` address -> human-readable warning recorded in `report.txt` whenever a jump table was
+    /// only partially bounded or unresolved.
     pub jump_notes: BTreeMap<u64, String>,
 }
 
 impl Analysis {
+    /// Binary-searches `self.functions` for a function whose `[start, end)` span contains `addr`.
     pub fn function_at(&self, addr: u64) -> Option<&Function> {
         let i = self.functions.partition_point(|f| f.start <= addr);
         let f = self.functions.get(i.checked_sub(1)?)?;
         (addr < f.end).then_some(f)
     }
 
-    /// The addresses `f`'s `br` at `a` is known to go to, sorted: its table's, and its window's that `f` holds.
+    /// Returns the sorted union of concrete jump-table targets and intra-function window targets
+    /// reachable from the `BR` at `a` when emitting function `f`.
     pub fn br_targets(&self, f: &Function, a: u64) -> Vec<u64> {
         let mut out = self.jump_tables.get(&a).cloned().unwrap_or_default();
         if let Some(window) = self.jump_windows.get(&a) {
@@ -101,8 +146,12 @@ impl Analysis {
     }
 }
 
-/// `patched`: addresses a variant patch wrote; a function whose patched code runs on past the end its
-/// FDE gives keeps those words.
+/// Runs whole-module function and jump-table discovery over `m`.
+///
+/// `patched` lists instruction addresses overwritten by an optional `--variant` `.pchtxt` patch:
+/// if a patch appends instructions immediately past a function's original FDE end (into padding
+/// bytes before the next entry), the FDE end bound is extended so the patched instructions remain
+/// part of the function.
 pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result<Analysis, Error> {
     let insns = Insns::new(m);
     let (t0, tn) = m.text;
@@ -126,7 +175,11 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
         }
     }
 
-    // PLT stubs: adrp x16, page / ldr x17, [x16, #off] / add x16, x16, #off / br x17
+    // Match standard AArch64 16-byte PLT stubs:
+    //   a + 0:  adrp x16, <got_page>
+    //   a + 4:  ldr  x17, [x16, #got_off]
+    //   a + 8:  add  x16, x16, #got_off
+    //   a + 12: br   x17
     for (a, ins) in insns.items() {
         if let Insn::Adrp { rd: 16, page } = ins {
             if let (
@@ -154,7 +207,8 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
         }
     }
 
-    // Seeds.
+    // Collect initial entrypoint seeds from DWARF FDEs, PLT stubs, symbols, init/fini arrays,
+    // relative data relocations pointing into `.text` (vtables/callbacks), `BL` calls, and `ADR`s.
     let fdes: Vec<Fde> = ehframe::parse(m)?
         .into_iter()
         .filter(|f| t0 <= f.start && f.start < text_end)
@@ -212,10 +266,8 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
         entries.len()
     ));
 
-    // The targets the reaching-definitions search finds that the old one does not, with the paths they open, until
-    // there is no other.
-    // A table depends only on the function's bounds and the (fixed) image, so a function that
-    // keeps its bounds across passes keeps its tables instead of resolving them again.
+    // Memoize linear jump-table lookups by `(func_start, func_end, br_addr)` so functions whose
+    // bounds do not change between iterations are never re-solved.
     let mut resolved: HashMap<(u64, u64, u64), Option<Vec<u64>>> = HashMap::new();
     let mut extra: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let words: Vec<u32> = (0..tn / 4).map(|i| m.u32(t0 + 4 * i)).collect();
@@ -267,8 +319,8 @@ pub fn analyse(m: &Module, log: &mut dyn FnMut(&str), patched: &[u64]) -> Result
     Ok(an)
 }
 
-/// The functions and their jump tables (`an.functions`, `an.jump_tables`), from and into `entries`.
-/// `extra`: `br` -> targets its table has too.
+/// Iteratively recomputes function `[start, end)` ranges, resolves direct jump tables, and promotes
+/// out-of-range intra-procedural branch targets into new function entries until fixed point.
 #[allow(clippy::too_many_arguments)]
 fn fixpoint(
     m: &Module,
@@ -281,7 +333,6 @@ fn fixpoint(
     resolved: &mut HashMap<(u64, u64, u64), Option<Vec<u64>>>,
     log: &mut dyn FnMut(&str),
 ) -> Result<(), Error> {
-    // Fixpoint: build ranges, resolve jump tables, promote out-of-range branch targets to entries.
     let mut converged = false;
     for it in 0..400 {
         let sorted: Vec<u64> = entries.iter().copied().collect();
@@ -340,7 +391,8 @@ fn fixpoint(
     Ok(())
 }
 
-/// The jump table targets outside a function that holds their `br`, which are no entries yet.
+/// Collects any jump-table target that escapes its enclosing function's `[start, end)` span and has
+/// not yet been registered as a standalone function entrypoint.
 fn outside(an: &Analysis, insns: &Insns, entries: &BTreeSet<u64>) -> BTreeSet<u64> {
     let mut out = BTreeSet::new();
     for f in &an.functions {
@@ -355,8 +407,8 @@ fn outside(an: &Analysis, insns: &Insns, entries: &BTreeSet<u64>) -> BTreeSet<u6
     out
 }
 
-/// What the reaching-definitions search finds for the functions as they are, into `an.jump_tables` (and `extra`, for
-/// the next `fixpoint`) and `an.jump_windows`: how many targets are new.
+/// Invokes [`jumptables::resolve_tables`] (forward reaching-definitions solver) on every function
+/// containing `BR` instructions and returns the count of newly discovered jump targets.
 fn more_targets(
     m: &Module,
     insns: &Insns,
@@ -411,7 +463,8 @@ fn more_targets(
     fresh
 }
 
-/// Merge `got` into `into`; also records the result in `extra` when given.
+/// Merges newly discovered target sets `got` into `into` (and optionally `extra`), returning how
+/// many unique `(br, target)` pairs were added.
 fn add_targets(
     into: &mut BTreeMap<u64, Vec<u64>>,
     got: &BTreeMap<u64, BTreeSet<u64>>,
@@ -436,19 +489,25 @@ fn add_targets(
     fresh
 }
 
+/// Returns `true` if `a` lies inside one of the 16-byte PLT trampolines recorded in `an.plt`.
 fn in_plt(an: &Analysis, a: u64) -> bool {
     [a.wrapping_sub(12), a.wrapping_sub(8), a.wrapping_sub(4), a]
         .iter()
         .any(|s| an.plt.contains_key(s))
 }
 
-/// An `adr` used for a jump-table anchor is followed by an `add ..., lsl #2`; those are not functions.
+/// Distinguishes `ADR` instructions taking a callback function pointer from `ADR` instructions
+/// computing a jump-table anchor (`adr xA, anchor` followed within 3 instructions by
+/// `add xA, xA, xE, lsl #2`).
 fn looks_like_code_pointer(insns: &Insns, a: u64) -> bool {
     !(1..4).any(|k| matches!(insns.get(a + 4 * k), Some(Insn::AddReg { shift: 2, .. })))
 }
 
-/// Function ranges: FDE bounds when known, otherwise up to the next entry. Entries inside an FDE
-/// function become separate functions that run to that FDE's end (shared tails).
+/// Assigns `[start, end)` bounds to each sorted entrypoint:
+/// - PLT stubs are always 16 bytes (`4` instructions).
+/// - Exact FDE starts keep their DWARF FDE end bound.
+/// - Secondary entries landing *inside* an enclosing FDE run to that FDE's end (shared tails).
+/// - Non-FDE assembly helpers run up to the next entry or next FDE start.
 fn ranges(
     m: &Module,
     an: &Analysis,
@@ -488,7 +547,8 @@ fn ranges(
     funcs
 }
 
-/// Last instruction in `f` before `before` (linear, backwards) that writes register `reg`.
+/// Scans linearly backwards inside `f` from `before` to find the nearest preceding instruction that
+/// writes general register `reg`.
 fn find_def(insns: &Insns, f: &Function, before: u64, reg: u32) -> Option<(u64, Insn)> {
     if reg >= 31 {
         return None;
@@ -505,7 +565,8 @@ fn find_def(insns: &Insns, f: &Function, before: u64, reg: u32) -> Option<(u64, 
     None
 }
 
-/// Constant value of `reg` at `before` if it comes from adrp[+add] / adr / mov.
+/// Evaluates `reg` at `before` to a compile-time constant address/integer when defined by a short
+/// chain (`depth <= 4`) of `ADR`, `ADRP`, `ADD #imm`, or `MOV`.
 fn constant(insns: &Insns, f: &Function, before: u64, reg: u32, depth: u32) -> Option<i64> {
     let (a, ins) = find_def(insns, f, before, reg)?;
     if depth > 4 {
@@ -524,7 +585,12 @@ fn constant(insns: &Insns, f: &Function, before: u64, reg: u32, depth: u32) -> O
     }
 }
 
-/// Targets of a compressed clang jump table ending at `br`, or None.
+/// Fast backward-slice jump-table resolver for standard Clang/LLVM relative offset tables:
+/// `target = anchor + (table[idx] << shift)`.
+///
+/// Handles 1-byte (`ldrb`/`ldrsb`), 2-byte (`ldrh`/`ldrsh`), and 4-byte (`ldr`/`ldrsw`) tables;
+/// multi-path or loop-carried tables that evade linear backward scan are caught afterwards by
+/// [`jumptables::resolve_tables`].
 fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u64>> {
     let Some(Insn::Br(reg)) = insns.get(br) else {
         return None;
@@ -533,7 +599,7 @@ fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u6
     let Insn::AddReg { rn, rm, shift, .. } = add else {
         return None;
     };
-    // Either operand can be the loaded entry; the other one is the anchor (anchor + entry << shift).
+    // Either `rn` or `rm` may hold the loaded table entry while the other holds the anchor.
     let mut found = None;
     for (ent, anc, anc_is_rm) in [(rm, rn, false), (rn, rm, true)] {
         if let Some((a, ld @ Insn::Ldr { ldr_name: true, .. })) = find_def(insns, f, a_add, ent) {
@@ -567,7 +633,6 @@ fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u6
     let count = bound(insns, f, a_ld, idx);
 
     let entries = |table: i64| -> (Vec<u64>, u32) {
-        // Without a bound, take every entry that lands on an instruction of this function (up to 256).
         let limit = count.unwrap_or(256);
         let (mut out, mut misses) = (Vec::new(), 0u32);
         for k in 0..limit as i64 {
@@ -585,7 +650,7 @@ fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u6
             }
             let t = anchor.wrapping_add(v.wrapping_shl(shift));
             if t == f.end as i64 {
-                continue; // an unreachable default's empty block: no miss (as jumptables::read_entries)
+                continue; // Empty unreachable `default:` block sitting right at `f.end`.
             }
             if !(f.start as i64 <= t && t < f.end as i64) || !insns.contains(t as u64) {
                 misses += 1;
@@ -606,8 +671,10 @@ fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u6
         out.dedup();
         return (!out.is_empty()).then_some(out);
     }
-    // The base register's last definition in address order is not a constant: try every constant the
-    // function puts in that register and keep the entries of those whose entries all land in this function.
+
+    // Fallback when multiple branches set `base_reg` to different `.rodata` tables before merging
+    // into one shared dispatch `BR`: test every constant assigned to `base_reg` inside `f` and keep
+    // tables where all `count` entries land cleanly on valid instructions inside `f`.
     count?;
     let mut candidates: Vec<i64> = Vec::new();
     let mut a = f.start;
@@ -636,8 +703,9 @@ fn jump_table(m: &Module, insns: &Insns, f: &Function, br: u64) -> Option<Vec<u6
     (!found.is_empty()).then(|| found.into_iter().collect())
 }
 
-/// Number of table entries from `cmp idx, #N` + b.hi/b.hs before the load. The index may be a
-/// zero/sign extended copy of the compared register.
+/// Recovers the exact entry count of a jump table by scanning backwards up to 40 instructions for
+/// `cmp idx, #N` followed by `b.hi` (`N + 1` entries: `0..=N`) or `b.hs` (`N` entries: `0..N`),
+/// tracking `mov` and 32-bit zero/sign-extension aliases of `idx`.
 fn bound(insns: &Insns, f: &Function, before: u64, idx: u32) -> Option<u32> {
     let mut regs: BTreeSet<u32> = BTreeSet::new();
     regs.insert(idx);
