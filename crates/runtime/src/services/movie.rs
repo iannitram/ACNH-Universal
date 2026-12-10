@@ -1,4 +1,6 @@
-//! Split from the old `services.rs` (issue #356).
+//! Horizon `movie::Decoder` HLE bridge: multi-slot VP8/VP9 video and Vorbis audio packet queues,
+//! host codec delegation, output buffer ring management, and 1 Hz playback diagnostics (split from
+//! `services.rs` in issue #356).
 //!
 //! The game's `movie::Decoder` (an Android MediaCodec-style API) for the codecs we decode in software: VP8 and VP9
 //! (libvpx) and Vorbis (libvorbis), through the C++ host. The C++ side (`services_wrapper.cpp`) does every guest
@@ -1587,16 +1589,16 @@ mod tests {
         struct HostGuard(Option<AcnhServicesHost>);
         impl Drop for HostGuard {
             fn drop(&mut self) {
-                *HOST.lock_or_recover() = self.0.take();
+                *HOST.write_or_recover() = self.0.take();
             }
         }
-        let _host_guard = HostGuard(HOST.lock_or_recover().take());
+        let _host_guard = HostGuard(HOST.write_or_recover().take());
         // SAFETY: AcnhServicesHost is a repr(C) struct of Option<fn> pointers, so all-zero is all-None.
         let mut h: AcnhServicesHost = unsafe { std::mem::zeroed() };
         h.movie_codec_open = Some(test_open);
         h.movie_codec_close = Some(test_close);
         h.movie_codec_decode_video = Some(test_decode_video);
-        *HOST.lock_or_recover() = Some(h);
+        *HOST.write_or_recover() = Some(h);
 
         let addr = 0x5234_5678u64;
         acnh_movie_create(addr, MOVIE_CODEC_VP9, 4);
