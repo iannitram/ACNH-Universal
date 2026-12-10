@@ -1,9 +1,14 @@
-//! The NSO header of `exefs/main`: just enough to read its build id (SPEC.md M1). Replaces
-//! the header read in upstream's `tools/acnh_version.py` and `launcher/files.cpp`
-//! (`build_id`). Reads the first 0x100 bytes only; never reads, copies or logs the code.
+//! Minimal Switch `NSO0` header reader for `exefs/main` build-ID fingerprinting (`SPEC.md` M1).
 //!
-//! An NSO starts with the magic `NSO0` (bytes 0x4E 0x53 0x4F 0x30) at 0x00; its build id (the
-//! module id) is the 32 bytes at 0x40, of which the game's version table uses the first 16.
+//! Reads at most [`HEADER_LEN`] (`0x60`) bytes from disk so game code is never loaded, copied, or
+//! logged during folder verification:
+//!
+//! ```text
+//! Offset  Size  Field
+//! 0x00    0x04  Magic "NSO0" (0x4E 0x53 0x4F 0x30)
+//! 0x04    0x3C  Version, flags, and .text / .rodata / .data segment descriptors
+//! 0x40    0x20  32-byte GNU build-id / ModuleId (first 16 bytes -> 32 uppercase hex digits)
+//! ```
 
 use crate::error::{Error, Result};
 use std::fs::File;
@@ -29,10 +34,11 @@ pub fn build_id(header: &[u8]) -> Result<String> {
         ));
     }
 
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut build_id = String::with_capacity(32);
-    for byte in &header[0x40..0x50] {
-        use std::fmt::Write;
-        write!(&mut build_id, "{byte:02X}").expect("writing to a String cannot fail");
+    for &byte in &header[0x40..0x50] {
+        build_id.push(HEX[(byte >> 4) as usize] as char);
+        build_id.push(HEX[(byte & 0x0F) as usize] as char);
     }
     Ok(build_id)
 }

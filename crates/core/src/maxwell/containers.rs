@@ -1,11 +1,20 @@
-//! Switch shader containers: the Rust port of `tools/maxwell/containers.py`'s readers.
+//! Switch Maxwell shader container parser (`BNSH`, `FSHA`, `VFXB`, `BAHS`, `SARC`, `Yaz0`).
 //!
-//! Every parser here is a straight port of the Python one, including what it rejects and how
-//! `open_blob` nests (Yaz0 inside a SARC member, a SARC member inside a container, a BNSH or
-//! FSHA inside a VFXB section, and so on). The text [`list`] returns is what
-//! `containers.py <file> --list` prints: `describe`, then one line per stage.
+//! Pure-Rust port of `tools/maxwell/containers.py` with byte-identical diagnostics and recursive
+//! `open_blob` unwrapping (for example, `Yaz0` inside a `SARC` member, or `BNSH`/`FSHA` embedded
+//! inside a `VFXB` visual-effect section).
 //!
-//! Nothing here reads or writes game data: the parsers only look at the bytes they are given.
+//! # Binary Magic & Shader Stage Identification
+//!
+//! - **Outer Containers**: `BNSH\0\0\0\0` (NintendoWare binary shader), `FSHA    ` (res shader
+//!   archive), `VFXB    ` (particle/VFX binary), and nested `SARC`/`Yaz0` envelopes.
+//! - **Stage Headers**: Graphics stages (`vertex`, `hull`, `domain`, `geometry`, `pixel`) carry a
+//!   `0x30`-byte prefix starting with `0x1234_5678`; `compute` stages start with `0x1234_5679`;
+//!   companion NVN control sections start with `0x9876_1234`.
+//! - **Stage Hash**: First 16 lowercase hex digits of `SHA-1(code_bytes)`, matching the runtime's
+//!   `spirv.pak` lookup keys.
+//!
+//! Operates strictly on caller-supplied byte slices without persisting or logging game assets.
 
 use crate::error::{Error, Result};
 use crate::maxwell::yaz0;

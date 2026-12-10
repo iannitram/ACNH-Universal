@@ -1,16 +1,22 @@
-//! An NSO as the flat image the recompiler reads (issue 1.28): read the segment table,
-//! LZ4-decompress each segment whose flag says it is compressed, and copy every segment to
-//! its memory offset. Replaces upstream's `tools/nso2bin.py`, byte for byte.
+//! Switch `NSO0` executable unpacker producing the flat memory image consumed by `acnh-recomp`.
 //!
-//! An NSO starts with `NSO0`. The flags are a u32 at 0x0C; bit `i` means segment `i` is an
-//! LZ4 raw block. The three segment entries start at 0x10, each 16 bytes: file offset,
-//! memory offset and decompressed size (u32 each); the bss size is at 0x3C; the sizes of the
-//! segments as stored in the file are at 0x60 (u32 each). The image ends after the last byte
-//! of the last segment, and gaps between segments are zero; bss is not part of the image.
+//! Replaces upstream's `tools/nso2bin.py` byte-for-byte using pure-Rust `lz4_flex` (`safe-decode`,
+//! `#![forbid(unsafe_code)]`, `SPEC.md` M13).
 //!
-//! LZ4 is decoded with `lz4_flex`, a pure-Rust block decoder: the core keeps its no-C-library,
-//! every-target rule (SPEC.md M13) and needs no `unsafe` of its own. The header's size is the
-//! decoder's output size, so NSO blocks carry no size prefix. Never logs segment contents.
+//! # `NSO0` Segment Header Layout (`0x00..0x6C`)
+//!
+//! ```text
+//! Offset  Size  Description
+//! 0x00    0x04  Magic "NSO0"
+//! 0x0C    0x04  Flags u32_le: bit 0 = .text LZ4, bit 1 = .rodata LZ4, bit 2 = .data LZ4
+//! 0x10    0x30  3 x 16-byte SegmentHeader { file_off: u32, mem_off: u32, decomp_size: u32, _ }
+//! 0x3C    0x04  .bss byte size (u32_le; recorded in Nso::bss_size, omitted from flat file)
+//! 0x60    0x0C  3 x u32_le compressed file sizes for .text, .rodata, .data
+//! ```
+//!
+//! Each compressed segment is a raw LZ4 block without an inline uncompressed-size prefix; the
+//! target output buffer is pre-sized from `decomp_size` and placed at `mem_off` with zero-filled
+//! inter-segment alignment gaps.
 
 use crate::error::{Error, Result};
 use std::fs;
