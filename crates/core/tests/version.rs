@@ -1,3 +1,4 @@
+//! Integration tests for supported ACNH `NSO0` build-ID version mapping and unsupported-patch gating (`SPEC.md` M1).
 // Locked tests for version (issue 1.02: the four versions we play and the gate, SPEC.md M1).
 use acnh_core::version::{from_build_id, Version, ALL, RECOMMENDED};
 use acnh_core::Error;

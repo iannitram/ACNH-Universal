@@ -1,3 +1,4 @@
+//! Integration tests for `vdf::write` binary KeyValues encoding and NUL-byte rejection in keys and string values.
 // Locked tests for vdf::write: Steam's binary KeyValues (shortcuts.vdf).
 use acnh_core::vdf::{write, Value};
 use acnh_core::Error;

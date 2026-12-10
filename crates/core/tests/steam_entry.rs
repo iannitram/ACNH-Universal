@@ -1,3 +1,4 @@
+//! Integration tests for non-Steam `shortcuts.vdf` entry construction and in-place launcher path replacement (`SPEC.md` M2).
 // Locked tests for steam: the shortcut entry and adding it to shortcuts.vdf (SPEC.md M2).
 use acnh_core::steam::{shortcut_entry, upsert, Shortcut};
 use acnh_core::vdf::Value;
