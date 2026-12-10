@@ -1,4 +1,6 @@
-//! Split from the old `services.rs` (issue #356).
+//! Horizon Local Wireless (`nn::ldn` / `ldn:u`) state machine: station/access-point lifecycle,
+//! 0x480-byte `NetworkInfo` beacon validation, virtual MAC/IPv4 assignment, and LAN island room
+//! bridging (split from `services.rs` in issue #356).
 
 use super::*;
 #[allow(unused_imports)]

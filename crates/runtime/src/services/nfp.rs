@@ -1,4 +1,6 @@
-//! Split from the old `services.rs` (issue #356).
+//! Horizon NFC / Amiibo (`nn::nfp` / `nfp:user`) state machine: virtual Npad reader lifecycle,
+//! tag detection/mount events, 0xD8-byte application-area reads/writes, and figure info population
+//! (split from `services.rs` in issue #356).
 
 #[allow(unused_imports)]
 use super::*;
