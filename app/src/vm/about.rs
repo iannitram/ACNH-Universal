@@ -165,6 +165,11 @@ pub const COPIED_PROJECTS: &[ProjectCredit] = &[
         role: "Nunito, a font of the players' menus",
     },
     ProjectCredit {
+        name: "notofonts/noto-cjk",
+        licence: "SIL OFL 1.1",
+        role: "Noto Sans SC and KR subsets, CJK fonts of the players' menus",
+    },
+    ProjectCredit {
         name: "Lucide",
         licence: "ISC (icons from Feather: MIT)",
         role: "Icons of the players' menus",

@@ -20,6 +20,7 @@
 #include <string>
 
 #include <nx/runtime.h>
+#include <acnh_runtime.h>
 
 #include "host/ffi_helpers.h"
 #include "host/platform_android_thermal.h"
@@ -28,7 +29,6 @@
 #if !defined(__ANDROID__)
 #include <SDL3/SDL.h>
 #include <nx/game.h>
-#include <acnh_runtime.h>
 
 #include "brand.h"
 #include "ui/ui.h"
